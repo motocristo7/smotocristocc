@@ -818,6 +818,10 @@ export interface PurchasePaymentRecord {
   paymentMethod: string; // Ej: 'Divisas ($ Efectivo)', 'USDT (Binance Pay)', 'Bolívares (Pago Móvil)', 'Bolívares (Transferencia)'
   reference?: string;
   notes?: string;
+  treasuryAccountId?: string; // Cuenta de Tesorería de la cual se descontó el abono
+  treasuryAccountName?: string; // Nombre de la cuenta de Tesorería descontada
+  treasuryMovementId?: string; // ID del movimiento espejo creado en Tesorería
+  deductedFromTreasury?: boolean; // Indica si este abono descontó liquidez en Tesorería
 }
 
 export type PurchaseOrderPaymentStatus = 'PENDIENTE' | 'PARCIAL' | 'PAGADO';
@@ -1017,6 +1021,8 @@ export interface TreasuryMovement {
   salaryAdvanceCommitmentId?: string; // Compromiso de sueldo/gasto fijo descontado por vale
   salaryAdvanceAppliedUSD?: number; // Monto USD descontado al compromiso por este vale
   debtId?: string; // ID de la deuda vinculada cuando es un abono o pago de deuda
+  purchaseOrderId?: string; // ID de la orden de compra vinculada al abono
+  purchasePaymentId?: string; // ID del abono específico dentro de la orden de compra
   linkedMovementId?: string; // ID del movimiento hermano (ej. compra de USDT o transferencia entre cuentas)
   transferGroupId?: string; // ID compartido por todos los movimientos de una transferencia (salida, ingreso y comisión bancaria)
   notes?: string;

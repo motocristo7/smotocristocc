@@ -423,6 +423,8 @@
         "salaryAdvanceCommitmentId": { "type": "string", "description": "ID del compromiso de sueldo descontado por vale" },
         "salaryAdvanceAppliedUSD": { "type": "number", "description": "Monto USD descontado del compromiso de sueldo" },
         "debtId": { "type": "string", "description": "ID de la deuda vinculada al pago o abono" },
+        "purchaseOrderId": { "type": "string", "description": "ID de la orden de compra vinculada al abono" },
+        "purchasePaymentId": { "type": "string", "description": "ID del abono específico de la orden de compra" },
         "linkedMovementId": { "type": "string", "description": "ID del movimiento vinculado (ej. compra de USDT o transferencia entre cuentas)" },
         "transferGroupId": { "type": "string", "description": "ID compartido por la salida, ingreso y comisión de una transferencia entre bancos" },
         "createdAt": { "type": "string", "description": "Fecha de creación ISO" }

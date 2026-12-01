@@ -32,6 +32,12 @@ import {
 import { downloadServiceOrderPDF } from '../../utils/pdfInvoice';
 import { uploadImageToCloudinary } from '../../services/storageService';
 import {
+  normalizeImageUrl,
+  isGoogleDriveUrl,
+  extractGoogleDriveId,
+  getGoogleDriveThumbnailUrl,
+} from '../../utils/imageUrl';
+import {
   Wrench,
   Plus,
   Search,
@@ -70,6 +76,7 @@ import {
   DollarSign,
   Wallet,
   CreditCard,
+  Link2,
 } from 'lucide-react';
 
 const SERVICE_PAYMENT_METHODS: PaymentMethod[] = [
@@ -1703,12 +1710,33 @@ const ServiceTechnicianSelector: React.FC<ServiceTechnicianSelectorProps> = ({
   );
 };
 
+const handleServicePhotoImgError = (
+  e: React.SyntheticEvent<HTMLImageElement>,
+  rawUrl?: string,
+  onFinalError?: () => void
+) => {
+  const target = e.currentTarget;
+  const step = target.dataset.fallbackStep || '0';
+  if (step === '0') {
+    const driveId = extractGoogleDriveId(target.src || rawUrl || '');
+    if (driveId && !target.src.includes('drive.google.com/thumbnail')) {
+      target.dataset.fallbackStep = '1';
+      target.src = getGoogleDriveThumbnailUrl(driveId, 1200);
+      return;
+    }
+  }
+  if (step !== 'done') {
+    target.dataset.fallbackStep = 'done';
+    onFinalError?.();
+  }
+};
+
 interface SeatPhotoUploaderProps {
   label: string;
   helperText: string;
   required?: boolean;
   value: string;
-  onChange: (dataUrl: string) => void;
+  onChange: (imageUrl: string) => void;
   onPreview?: (src: string, title: string) => void;
   accent?: 'purple' | 'emerald';
 }
@@ -1724,8 +1752,17 @@ const SeatPhotoUploader: React.FC<SeatPhotoUploaderProps> = ({
 }) => {
   const [isProcessing, setIsProcessing] = useState(false);
   const [uploadError, setUploadError] = useState<string | null>(null);
+  const [linkInput, setLinkInput] = useState('');
+  const [showReplaceLinkInput, setShowReplaceLinkInput] = useState(false);
+  const [imgLoadFailed, setImgLoadFailed] = useState(false);
   const cameraInputRef = useRef<HTMLInputElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+
+  const normalizedValue = useMemo(() => normalizeImageUrl(value), [value]);
+
+  useEffect(() => {
+    setImgLoadFailed(false);
+  }, [normalizedValue]);
 
   const handleFileSelected = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -1736,16 +1773,37 @@ const SeatPhotoUploader: React.FC<SeatPhotoUploaderProps> = ({
       return;
     }
     setUploadError(null);
+    setImgLoadFailed(false);
     setIsProcessing(true);
     try {
-      const storageUrl = await uploadImageToCloudinary(file, 'service-orders', 'asiento', 1080, 0.82);
+      const storageUrl = await uploadImageToCloudinary(file, 'service-orders', 'taller', 1080, 0.82);
       onChange(storageUrl);
+      setShowReplaceLinkInput(false);
+      setLinkInput('');
     } catch (err: any) {
-      console.warn('Error subiendo foto de asiento a Cloudinary:', err);
+      console.warn('Error subiendo foto de orden de taller a Cloudinary:', err);
       setUploadError(err?.message || 'No se pudo subir la foto a Cloudinary. Intenta nuevamente.');
     } finally {
       setIsProcessing(false);
     }
+  };
+
+  const handleApplyLink = () => {
+    const raw = linkInput.trim();
+    if (!raw) {
+      setUploadError('Pega un enlace válido de Google Drive o URL de imagen.');
+      return;
+    }
+    if (!/^https?:\/\//i.test(raw)) {
+      setUploadError('El enlace debe comenzar con https:// o http://');
+      return;
+    }
+    const normalized = normalizeImageUrl(raw);
+    setUploadError(null);
+    setImgLoadFailed(false);
+    onChange(normalized);
+    setLinkInput('');
+    setShowReplaceLinkInput(false);
   };
 
   const borderStyles =
@@ -1758,6 +1816,8 @@ const SeatPhotoUploader: React.FC<SeatPhotoUploaderProps> = ({
       : required
       ? 'border-purple-300 border-dashed bg-purple-50/30'
       : 'border-slate-300 border-dashed bg-slate-50/70';
+
+  const isDriveLink = isGoogleDriveUrl(value || normalizedValue);
 
   return (
     <div className={`rounded-xl border-2 p-3.5 transition-colors space-y-2.5 ${borderStyles}`}>
@@ -1782,7 +1842,7 @@ const SeatPhotoUploader: React.FC<SeatPhotoUploaderProps> = ({
         )}
       </div>
 
-      {/* Hidden inputs for Camera and Gallery */}
+      {/* Hidden inputs for Camera and Computer / Gallery */}
       <input
         ref={cameraInputRef}
         type="file"
@@ -1802,20 +1862,30 @@ const SeatPhotoUploader: React.FC<SeatPhotoUploaderProps> = ({
       {isProcessing ? (
         <div className="h-36 rounded-lg bg-white border border-slate-200 flex flex-col items-center justify-center gap-2 text-slate-600">
           <Loader2 className="w-6 h-6 animate-spin text-purple-600" />
-          <span className="text-xs font-semibold">Optimizando foto del asiento...</span>
+          <span className="text-xs font-semibold">Subiendo y optimizando foto...</span>
         </div>
       ) : value ? (
         <div className="space-y-2">
           <div className="relative group rounded-lg overflow-hidden border border-slate-200 bg-slate-900 h-40">
             <img
-              src={value}
+              key={normalizedValue}
+              src={normalizedValue}
               alt={label}
-              onClick={() => onPreview?.(value, label)}
+              onClick={() => onPreview?.(normalizedValue, label)}
+              onError={(e) =>
+                handleServicePhotoImgError(e, value, () => setImgLoadFailed(true))
+              }
               className="w-full h-full object-cover cursor-pointer group-hover:opacity-90 transition-opacity"
             />
+            {isDriveLink && (
+              <span className="absolute top-2 left-2 px-2 py-0.5 rounded-md bg-blue-600/90 text-white text-[10px] font-bold inline-flex items-center gap-1">
+                <Link2 className="w-3 h-3" />
+                <span>Google Drive</span>
+              </span>
+            )}
             <button
               type="button"
-              onClick={() => onPreview?.(value, label)}
+              onClick={() => onPreview?.(normalizedValue, label)}
               className="absolute top-2 right-2 px-2 py-1 rounded-md bg-slate-900/80 hover:bg-slate-900 text-white text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer"
               title="Ver foto en grande"
             >
@@ -1823,36 +1893,86 @@ const SeatPhotoUploader: React.FC<SeatPhotoUploaderProps> = ({
               <span>Ver</span>
             </button>
           </div>
+          {imgLoadFailed && (
+            <p className="text-[11px] text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-2.5 py-1.5 font-medium">
+              No se pudo previsualizar la imagen. Si es un enlace de Google Drive, verifica que el archivo esté compartido como <strong>«Cualquier persona con el enlace»</strong>.
+            </p>
+          )}
           <div className="flex flex-wrap items-center gap-1.5">
             <button
               type="button"
               onClick={() => cameraInputRef.current?.click()}
-              className="flex-1 px-2.5 py-1.5 rounded-lg bg-white hover:bg-slate-100 border border-slate-300 text-slate-800 font-semibold text-[11px] inline-flex items-center justify-center gap-1 cursor-pointer"
+              className="flex-1 px-2 py-1.5 rounded-lg bg-white hover:bg-slate-100 border border-slate-300 text-slate-800 font-semibold text-[11px] inline-flex items-center justify-center gap-1 cursor-pointer"
             >
               <Camera className="w-3.5 h-3.5 text-purple-600" />
-              <span>Nueva Foto</span>
+              <span>Cámara</span>
             </button>
             <button
               type="button"
               onClick={() => fileInputRef.current?.click()}
-              className="flex-1 px-2.5 py-1.5 rounded-lg bg-white hover:bg-slate-100 border border-slate-300 text-slate-800 font-semibold text-[11px] inline-flex items-center justify-center gap-1 cursor-pointer"
+              className="flex-1 px-2 py-1.5 rounded-lg bg-white hover:bg-slate-100 border border-slate-300 text-slate-800 font-semibold text-[11px] inline-flex items-center justify-center gap-1 cursor-pointer"
             >
               <Upload className="w-3.5 h-3.5 text-slate-600" />
-              <span>Galería</span>
+              <span>PC / Galería</span>
             </button>
             <button
               type="button"
-              onClick={() => onChange('')}
+              onClick={() => {
+                setShowReplaceLinkInput((prev) => !prev);
+                setLinkInput(value);
+                setUploadError(null);
+              }}
+              className={`flex-1 px-2 py-1.5 rounded-lg border font-semibold text-[11px] inline-flex items-center justify-center gap-1 cursor-pointer ${
+                showReplaceLinkInput
+                  ? 'bg-blue-50 border-blue-400 text-blue-800'
+                  : 'bg-white hover:bg-blue-50 border-slate-300 text-blue-700'
+              }`}
+              title="Cambiar usando link de Google Drive o URL"
+            >
+              <Link2 className="w-3.5 h-3.5" />
+              <span>Link Drive</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                onChange('');
+                setShowReplaceLinkInput(false);
+                setImgLoadFailed(false);
+              }}
               className="px-2.5 py-1.5 rounded-lg bg-rose-50 hover:bg-rose-100 border border-rose-200 text-rose-700 font-semibold text-[11px] inline-flex items-center justify-center gap-1 cursor-pointer"
               title="Eliminar foto"
             >
               <Trash2 className="w-3.5 h-3.5" />
             </button>
           </div>
+          {showReplaceLinkInput && (
+            <div className="flex items-center gap-1.5 pt-1">
+              <input
+                type="url"
+                value={linkInput}
+                onChange={(e) => setLinkInput(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    handleApplyLink();
+                  }
+                }}
+                placeholder="Pega el link de Google Drive o URL de imagen..."
+                className="flex-1 min-w-0 px-2.5 py-1.5 rounded-lg border border-blue-300 bg-white text-xs text-slate-800 focus:outline-hidden focus:ring-2 focus:ring-blue-500/30"
+              />
+              <button
+                type="button"
+                onClick={handleApplyLink}
+                className="px-2.5 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-[11px] font-bold cursor-pointer shrink-0"
+              >
+                Aplicar
+              </button>
+            </div>
+          )}
         </div>
       ) : (
-        <div className="h-36 rounded-lg bg-white/90 border border-dashed border-slate-300 flex flex-col items-center justify-center gap-2.5 p-3 text-center">
-          <ImageIcon className="w-7 h-7 text-slate-300" />
+        <div className="rounded-lg bg-white/90 border border-dashed border-slate-300 flex flex-col items-center justify-center gap-2.5 p-3 text-center">
+          <ImageIcon className="w-6 h-6 text-slate-300" />
           <div className="flex flex-wrap items-center justify-center gap-2">
             <button
               type="button"
@@ -1872,8 +1992,42 @@ const SeatPhotoUploader: React.FC<SeatPhotoUploaderProps> = ({
               className="px-3 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-800 border border-slate-300 font-semibold text-xs inline-flex items-center gap-1.5 cursor-pointer transition-colors"
             >
               <Upload className="w-3.5 h-3.5" />
-              <span>Subir Imagen</span>
+              <span>Subir desde PC</span>
             </button>
+          </div>
+          <div className="w-full pt-2 border-t border-slate-200/80 space-y-1">
+            <div className="flex items-center gap-1.5">
+              <div className="relative flex-1 min-w-0">
+                <Link2 className="w-3.5 h-3.5 text-blue-500 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  type="url"
+                  value={linkInput}
+                  onChange={(e) => {
+                    setLinkInput(e.target.value);
+                    if (uploadError) setUploadError(null);
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      handleApplyLink();
+                    }
+                  }}
+                  placeholder="O pega el link de Google Drive / URL..."
+                  className="w-full pl-7 pr-2.5 py-1.5 rounded-lg border border-slate-300 bg-slate-50 focus:bg-white focus:border-blue-400 text-[11px] text-slate-800 focus:outline-hidden"
+                />
+              </div>
+              <button
+                type="button"
+                onClick={handleApplyLink}
+                disabled={!linkInput.trim()}
+                className="px-2.5 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 disabled:bg-slate-200 disabled:text-slate-400 text-white font-bold text-[11px] cursor-pointer shrink-0 transition-colors"
+              >
+                Usar Link
+              </button>
+            </div>
+            <p className="text-[10px] text-slate-400 text-left">
+              En Google Drive: Compartir → «Cualquier persona con el enlace» → Copiar enlace.
+            </p>
           </div>
         </div>
       )}
@@ -1919,6 +2073,12 @@ export const ServiceOrdersView: React.FC = () => {
     src: string;
     title: string;
     subtitle?: string;
+  } | null>(null);
+  const [quickPhotoLinkEditor, setQuickPhotoLinkEditor] = useState<{
+    orderId: string;
+    field: 'seatIntakePhoto' | 'seatDeliveryPhoto';
+    url: string;
+    error?: string;
   } | null>(null);
   const [uploadingDeliveryOrderId, setUploadingDeliveryOrderId] = useState<string | null>(null);
 
@@ -2325,6 +2485,32 @@ export const ServiceOrdersView: React.FC = () => {
     } finally {
       setUploadingDeliveryOrderId(null);
     }
+  };
+
+  const handleQuickSavePhotoLink = (order: ServiceOrder) => {
+    if (!quickPhotoLinkEditor || quickPhotoLinkEditor.orderId !== order.id) return;
+    const raw = quickPhotoLinkEditor.url.trim();
+    if (!raw) {
+      setQuickPhotoLinkEditor((prev) =>
+        prev ? { ...prev, error: 'Pega un enlace de Google Drive o URL de imagen.' } : null
+      );
+      return;
+    }
+    if (!/^https?:\/\//i.test(raw)) {
+      setQuickPhotoLinkEditor((prev) =>
+        prev ? { ...prev, error: 'El enlace debe comenzar con https:// o http://' } : null
+      );
+      return;
+    }
+    const normalized = normalizeImageUrl(raw);
+    updateServiceOrder(order.id, { [quickPhotoLinkEditor.field]: normalized });
+    const labelText =
+      quickPhotoLinkEditor.field === 'seatIntakePhoto'
+        ? 'foto del Antes (recibo)'
+        : 'foto del Después (entrega)';
+    setQuickPhotoLinkEditor(null);
+    setEditSuccessMessage(`¡Enlace de ${labelText} guardado en la orden #${order.orderNumber}!`);
+    setTimeout(() => setEditSuccessMessage(null), 4000);
   };
 
   const handleUpdateStatus = (order: ServiceOrder, newStatus: ServiceOrderStatus) => {
@@ -2926,8 +3112,12 @@ export const ServiceOrdersView: React.FC = () => {
       fuelLevel: orderForm.fuelLevel,
       reportedIssue: orderForm.reportedIssue.trim(),
       diagnosis: orderForm.diagnosis.trim() || undefined,
-      seatIntakePhoto: isSeat ? orderForm.seatIntakePhoto : undefined,
-      seatDeliveryPhoto: isSeat && orderForm.seatDeliveryPhoto ? orderForm.seatDeliveryPhoto : undefined,
+      seatIntakePhoto: orderForm.seatIntakePhoto
+        ? normalizeImageUrl(orderForm.seatIntakePhoto)
+        : undefined,
+      seatDeliveryPhoto: orderForm.seatDeliveryPhoto
+        ? normalizeImageUrl(orderForm.seatDeliveryPhoto)
+        : undefined,
       partsUsed: orderForm.selectedParts,
       servicesList: orderForm.servicesList.length > 0 ? orderForm.servicesList : undefined,
       laborCost: laborTotalUSD,
@@ -3386,8 +3576,12 @@ export const ServiceOrdersView: React.FC = () => {
       fuelLevel: editForm.fuelLevel,
       reportedIssue: editForm.reportedIssue.trim(),
       diagnosis: editForm.diagnosis.trim() || undefined,
-      seatIntakePhoto: isSeat ? editForm.seatIntakePhoto : undefined,
-      seatDeliveryPhoto: isSeat ? editForm.seatDeliveryPhoto || undefined : undefined,
+      seatIntakePhoto: editForm.seatIntakePhoto
+        ? normalizeImageUrl(editForm.seatIntakePhoto)
+        : undefined,
+      seatDeliveryPhoto: editForm.seatDeliveryPhoto
+        ? normalizeImageUrl(editForm.seatDeliveryPhoto)
+        : undefined,
       status: editForm.status,
       assignedTechnician: assignedTechRecord?.name || editForm.assignedTechnician.trim() || undefined,
       assignedTechnicianId: assignedTechRecord?.id || editForm.assignedTechnicianId || undefined,
@@ -4012,116 +4206,239 @@ export const ServiceOrdersView: React.FC = () => {
                   </div>
                 </div>
 
-                {/* Seat Photos Strip (Intake & Delivery) */}
+                {/* Before & After Photos Strip (Intake & Delivery) */}
                 {(isSeatOrder || order.seatIntakePhoto || order.seatDeliveryPhoto) && (
                   <div className="mt-4 pt-3.5 border-t border-purple-100">
                     <div className="flex items-center justify-between mb-2">
                       <span className="text-[11px] font-bold text-purple-800 uppercase tracking-wider flex items-center gap-1.5">
                         <Camera className="w-3.5 h-3.5" />
-                        <span>Registro Fotográfico del Asiento (Recibido vs. Entregado)</span>
+                        <span>
+                          {isSeatOrder
+                            ? 'Registro Fotográfico del Asiento (Antes vs. Después)'
+                            : 'Registro Fotográfico del Taller (Antes vs. Después)'}
+                        </span>
                       </span>
                     </div>
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                      {/* Foto de Recibo */}
-                      <div className="rounded-xl border border-purple-200 bg-purple-50/40 p-2.5 flex items-center gap-3">
-                        {order.seatIntakePhoto ? (
-                          <button
-                            type="button"
-                            onClick={() =>
-                              setLightboxPhoto({
-                                src: order.seatIntakePhoto!,
-                                title: `Foto de Recibo · Asiento (${order.motorcycle.model})`,
-                                subtitle: `Orden #${order.orderNumber} · Cliente: ${order.customerName}`,
-                              })
-                            }
-                            className="relative w-24 h-20 rounded-lg overflow-hidden border border-purple-200 bg-slate-900 shrink-0 group cursor-pointer"
-                            title="Clic para ampliar foto de cómo se recibió"
-                          >
-                            <img
-                              src={order.seatIntakePhoto}
-                              alt="Asiento recibido"
-                              className="w-full h-full object-cover group-hover:scale-105 transition-transform"
-                            />
-                            <span className="absolute inset-0 bg-slate-900/0 group-hover:bg-slate-900/40 transition-colors flex items-center justify-center">
-                              <Eye className="w-5 h-5 text-white opacity-0 group-hover:opacity-100 transition-opacity" />
-                            </span>
-                          </button>
-                        ) : (
-                          <div className="w-24 h-20 rounded-lg border border-dashed border-slate-300 bg-white flex items-center justify-center shrink-0">
-                            <ImageIcon className="w-5 h-5 text-slate-300" />
+                      {/* Foto del Antes / Recibo */}
+                      <div className="rounded-xl border border-purple-200 bg-purple-50/40 p-2.5 space-y-2">
+                        <div className="flex items-center gap-3">
+                          {order.seatIntakePhoto ? (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setLightboxPhoto({
+                                  src: normalizeImageUrl(order.seatIntakePhoto!),
+                                  title: `Foto del Antes · ${isSeatOrder ? 'Asiento' : 'Taller'} (${order.motorcycle.model})`,
+                                  subtitle: `Orden #${order.orderNumber} · Cliente: ${order.customerName}`,
+                                })
+                              }
+                              className="relative w-24 h-20 rounded-lg overflow-hidden border border-purple-200 bg-slate-900 shrink-0 group cursor-pointer"
+                              title="Clic para ampliar foto del antes"
+                            >
+                              <img
+                                src={normalizeImageUrl(order.seatIntakePhoto)}
+                                alt="Foto del antes"
+                                onError={(e) => handleServicePhotoImgError(e, order.seatIntakePhoto)}
+                                className="w-full h-full object-cover group-hover:scale-105 transition-transform"
+                              />
+                              <span className="absolute inset-0 bg-slate-900/0 group-hover:bg-slate-900/40 transition-colors flex items-center justify-center">
+                                <Eye className="w-5 h-5 text-white opacity-0 group-hover:opacity-100 transition-opacity" />
+                              </span>
+                            </button>
+                          ) : (
+                            <div className="w-24 h-20 rounded-lg border border-dashed border-slate-300 bg-white flex items-center justify-center shrink-0">
+                              <ImageIcon className="w-5 h-5 text-slate-300" />
+                            </div>
+                          )}
+                          <div className="min-w-0 flex-1 text-xs space-y-1.5">
+                            <div>
+                              <span className="font-bold text-slate-900 block">Antes (Cómo se Recibió)</span>
+                              <span className="text-[11px] text-slate-500 block mt-0.5">
+                                {order.seatIntakePhoto
+                                  ? 'Foto de entrada registrada. Toca la imagen para ver en grande.'
+                                  : 'Sin foto de ingreso.'}
+                              </span>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setQuickPhotoLinkEditor(
+                                  quickPhotoLinkEditor?.orderId === order.id &&
+                                    quickPhotoLinkEditor?.field === 'seatIntakePhoto'
+                                    ? null
+                                    : {
+                                        orderId: order.id,
+                                        field: 'seatIntakePhoto',
+                                        url: order.seatIntakePhoto || '',
+                                      }
+                                )
+                              }
+                              className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-white hover:bg-blue-50 border border-purple-200 text-blue-700 font-bold text-[11px] cursor-pointer transition-colors"
+                            >
+                              <Link2 className="w-3 h-3" />
+                              <span>{order.seatIntakePhoto ? 'Cambiar link Drive' : 'Pegar link Drive'}</span>
+                            </button>
                           </div>
-                        )}
-                        <div className="min-w-0 flex-1 text-xs">
-                          <span className="font-bold text-slate-900 block">Cómo se Recibió</span>
-                          <span className="text-[11px] text-slate-500 block mt-0.5">
-                            {order.seatIntakePhoto
-                              ? 'Foto de entrada registrada. Toca la imagen para ver en grande.'
-                              : 'Sin foto de ingreso.'}
-                          </span>
                         </div>
+                        {quickPhotoLinkEditor?.orderId === order.id &&
+                          quickPhotoLinkEditor.field === 'seatIntakePhoto' && (
+                            <div className="pt-1.5 border-t border-purple-200/70 space-y-1">
+                              <div className="flex items-center gap-1.5">
+                                <input
+                                  type="url"
+                                  value={quickPhotoLinkEditor.url}
+                                  onChange={(e) =>
+                                    setQuickPhotoLinkEditor((prev) =>
+                                      prev ? { ...prev, url: e.target.value, error: undefined } : null
+                                    )
+                                  }
+                                  onKeyDown={(e) => {
+                                    if (e.key === 'Enter') {
+                                      e.preventDefault();
+                                      handleQuickSavePhotoLink(order);
+                                    }
+                                  }}
+                                  placeholder="Pega link de Google Drive o URL..."
+                                  className="flex-1 min-w-0 px-2.5 py-1.5 rounded-lg border border-blue-300 bg-white text-[11px] text-slate-800 focus:outline-hidden"
+                                />
+                                <button
+                                  type="button"
+                                  onClick={() => handleQuickSavePhotoLink(order)}
+                                  className="px-2.5 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white font-bold text-[11px] cursor-pointer shrink-0"
+                                >
+                                  Guardar
+                                </button>
+                              </div>
+                              {quickPhotoLinkEditor.error && (
+                                <p className="text-[10px] text-rose-700 font-semibold">
+                                  {quickPhotoLinkEditor.error}
+                                </p>
+                              )}
+                            </div>
+                          )}
                       </div>
 
-                      {/* Foto de Entrega */}
-                      <div className="rounded-xl border border-emerald-200 bg-emerald-50/40 p-2.5 flex items-center gap-3">
-                        {uploadingDeliveryOrderId === order.id ? (
-                          <div className="w-24 h-20 rounded-lg border border-emerald-200 bg-white flex flex-col items-center justify-center gap-1 shrink-0 text-emerald-700">
-                            <Loader2 className="w-5 h-5 animate-spin" />
-                            <span className="text-[10px] font-semibold">Subiendo...</span>
+                      {/* Foto del Después / Entrega */}
+                      <div className="rounded-xl border border-emerald-200 bg-emerald-50/40 p-2.5 space-y-2">
+                        <div className="flex items-center gap-3">
+                          {uploadingDeliveryOrderId === order.id ? (
+                            <div className="w-24 h-20 rounded-lg border border-emerald-200 bg-white flex flex-col items-center justify-center gap-1 shrink-0 text-emerald-700">
+                              <Loader2 className="w-5 h-5 animate-spin" />
+                              <span className="text-[10px] font-semibold">Subiendo...</span>
+                            </div>
+                          ) : order.seatDeliveryPhoto ? (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setLightboxPhoto({
+                                  src: normalizeImageUrl(order.seatDeliveryPhoto!),
+                                  title: `Foto del Después · ${isSeatOrder ? 'Asiento' : 'Taller'} (${order.motorcycle.model})`,
+                                  subtitle: `Orden #${order.orderNumber} · Cliente: ${order.customerName}`,
+                                })
+                              }
+                              className="relative w-24 h-20 rounded-lg overflow-hidden border border-emerald-300 bg-slate-900 shrink-0 group cursor-pointer"
+                              title="Clic para ampliar foto del después"
+                            >
+                              <img
+                                src={normalizeImageUrl(order.seatDeliveryPhoto)}
+                                alt="Foto del después"
+                                onError={(e) => handleServicePhotoImgError(e, order.seatDeliveryPhoto)}
+                                className="w-full h-full object-cover group-hover:scale-105 transition-transform"
+                              />
+                              <span className="absolute inset-0 bg-slate-900/0 group-hover:bg-slate-900/40 transition-colors flex items-center justify-center">
+                                <Eye className="w-5 h-5 text-white opacity-0 group-hover:opacity-100 transition-opacity" />
+                              </span>
+                            </button>
+                          ) : (
+                            <div className="w-24 h-20 rounded-lg border border-dashed border-emerald-300 bg-white flex items-center justify-center shrink-0">
+                              <Camera className="w-5 h-5 text-emerald-400" />
+                            </div>
+                          )}
+                          <div className="min-w-0 flex-1 text-xs space-y-1.5">
+                            <div>
+                              <span className="font-bold text-slate-900 block">Después (Cómo se Entregó)</span>
+                              <span className="text-[11px] text-slate-500 block">
+                                {order.seatDeliveryPhoto
+                                  ? 'Foto de entrega guardada.'
+                                  : 'Pendiente por subir foto o pegar enlace Drive.'}
+                              </span>
+                            </div>
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <label className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-[11px] cursor-pointer transition-colors shadow-2xs">
+                                <Upload className="w-3 h-3" />
+                                <span>
+                                  {order.seatDeliveryPhoto ? 'Subir nueva' : 'Subir foto'}
+                                </span>
+                                <input
+                                  type="file"
+                                  accept="image/*"
+                                  className="hidden"
+                                  onChange={(e) => {
+                                    const file = e.target.files?.[0];
+                                    e.target.value = '';
+                                    handleQuickUploadSeatDeliveryPhoto(order, file);
+                                  }}
+                                />
+                              </label>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setQuickPhotoLinkEditor(
+                                    quickPhotoLinkEditor?.orderId === order.id &&
+                                      quickPhotoLinkEditor?.field === 'seatDeliveryPhoto'
+                                      ? null
+                                      : {
+                                          orderId: order.id,
+                                          field: 'seatDeliveryPhoto',
+                                          url: order.seatDeliveryPhoto || '',
+                                        }
+                                  )
+                                }
+                                className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-white hover:bg-blue-50 border border-emerald-300 text-blue-700 font-bold text-[11px] cursor-pointer transition-colors"
+                              >
+                                <Link2 className="w-3 h-3" />
+                                <span>Link Drive</span>
+                              </button>
+                            </div>
                           </div>
-                        ) : order.seatDeliveryPhoto ? (
-                          <button
-                            type="button"
-                            onClick={() =>
-                              setLightboxPhoto({
-                                src: order.seatDeliveryPhoto!,
-                                title: `Foto de Entrega · Asiento (${order.motorcycle.model})`,
-                                subtitle: `Orden #${order.orderNumber} · Cliente: ${order.customerName}`,
-                              })
-                            }
-                            className="relative w-24 h-20 rounded-lg overflow-hidden border border-emerald-300 bg-slate-900 shrink-0 group cursor-pointer"
-                            title="Clic para ampliar foto de cómo se entregó"
-                          >
-                            <img
-                              src={order.seatDeliveryPhoto}
-                              alt="Asiento entregado"
-                              className="w-full h-full object-cover group-hover:scale-105 transition-transform"
-                            />
-                            <span className="absolute inset-0 bg-slate-900/0 group-hover:bg-slate-900/40 transition-colors flex items-center justify-center">
-                              <Eye className="w-5 h-5 text-white opacity-0 group-hover:opacity-100 transition-opacity" />
-                            </span>
-                          </button>
-                        ) : (
-                          <div className="w-24 h-20 rounded-lg border border-dashed border-emerald-300 bg-white flex items-center justify-center shrink-0">
-                            <Camera className="w-5 h-5 text-emerald-400" />
-                          </div>
-                        )}
-                        <div className="min-w-0 flex-1 text-xs space-y-1.5">
-                          <div>
-                            <span className="font-bold text-slate-900 block">Cómo se Entregó</span>
-                            <span className="text-[11px] text-slate-500 block">
-                              {order.seatDeliveryPhoto
-                                ? 'Foto de entrega guardada.'
-                                : 'Pendiente por subir foto del asiento terminado.'}
-                            </span>
-                          </div>
-                          <label className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-[11px] cursor-pointer transition-colors shadow-2xs">
-                            <Camera className="w-3.5 h-3.5" />
-                            <span>
-                              {order.seatDeliveryPhoto ? 'Cambiar foto de entrega' : 'Subir foto de entrega'}
-                            </span>
-                            <input
-                              type="file"
-                              accept="image/*"
-                              capture="environment"
-                              className="hidden"
-                              onChange={(e) => {
-                                const file = e.target.files?.[0];
-                                e.target.value = '';
-                                handleQuickUploadSeatDeliveryPhoto(order, file);
-                              }}
-                            />
-                          </label>
                         </div>
+                        {quickPhotoLinkEditor?.orderId === order.id &&
+                          quickPhotoLinkEditor.field === 'seatDeliveryPhoto' && (
+                            <div className="pt-1.5 border-t border-emerald-200/70 space-y-1">
+                              <div className="flex items-center gap-1.5">
+                                <input
+                                  type="url"
+                                  value={quickPhotoLinkEditor.url}
+                                  onChange={(e) =>
+                                    setQuickPhotoLinkEditor((prev) =>
+                                      prev ? { ...prev, url: e.target.value, error: undefined } : null
+                                    )
+                                  }
+                                  onKeyDown={(e) => {
+                                    if (e.key === 'Enter') {
+                                      e.preventDefault();
+                                      handleQuickSavePhotoLink(order);
+                                    }
+                                  }}
+                                  placeholder="Pega link de Google Drive o URL..."
+                                  className="flex-1 min-w-0 px-2.5 py-1.5 rounded-lg border border-blue-300 bg-white text-[11px] text-slate-800 focus:outline-hidden"
+                                />
+                                <button
+                                  type="button"
+                                  onClick={() => handleQuickSavePhotoLink(order)}
+                                  className="px-2.5 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white font-bold text-[11px] cursor-pointer shrink-0"
+                                >
+                                  Guardar
+                                </button>
+                              </div>
+                              {quickPhotoLinkEditor.error && (
+                                <p className="text-[10px] text-rose-700 font-semibold">
+                                  {quickPhotoLinkEditor.error}
+                                </p>
+                              )}
+                            </div>
+                          )}
                       </div>
                     </div>
                   </div>
@@ -4525,6 +4842,40 @@ export const ServiceOrdersView: React.FC = () => {
                     placeholder="Observaciones de ingreso, rayones previos, diagnóstico mecánico..."
                     className="w-full p-2.5 rounded-lg border border-slate-200 bg-slate-50"
                   />
+                </div>
+
+                {/* Fotos del Antes y Después para Moto (Opcionales: Subir desde PC o Link Google Drive) */}
+                <div className="pt-1 space-y-2">
+                  <div className="flex items-center gap-1.5">
+                    <Camera className="w-3.5 h-3.5 text-purple-600" />
+                    <span className="font-bold text-slate-800 text-xs">
+                      Fotos del Antes y Después (Opcional · Subir desde PC o Link de Drive)
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                    <SeatPhotoUploader
+                      label="Foto del Antes (Recibido)"
+                      helperText="Sube desde tu PC o pega un enlace de Google Drive."
+                      required={false}
+                      accent="purple"
+                      value={orderForm.seatIntakePhoto}
+                      onChange={(url) =>
+                        setOrderForm((prev) => ({ ...prev, seatIntakePhoto: url }))
+                      }
+                      onPreview={(src, title) => setLightboxPhoto({ src, title })}
+                    />
+                    <SeatPhotoUploader
+                      label="Foto del Después (Entregado)"
+                      helperText="Puedes subirla o pegar el link de Drive ahora o al entregar."
+                      required={false}
+                      accent="emerald"
+                      value={orderForm.seatDeliveryPhoto}
+                      onChange={(url) =>
+                        setOrderForm((prev) => ({ ...prev, seatDeliveryPhoto: url }))
+                      }
+                      onPreview={(src, title) => setLightboxPhoto({ src, title })}
+                    />
+                  </div>
                 </div>
               </div>
                 </>
@@ -5364,61 +5715,73 @@ export const ServiceOrdersView: React.FC = () => {
                 );
               })()}
 
-              {/* SECTION 0 (Only for ASIENTO): Fotos del Asiento (Recibido y Entregado) */}
-              {editForm.entryType === 'ASIENTO' && (
-                <div className="space-y-3 pt-1">
-                  <div className="flex items-center gap-2">
-                    <div className="w-7 h-7 rounded-lg bg-purple-100 text-purple-700 flex items-center justify-center">
-                      <Camera className="w-4 h-4" />
-                    </div>
-                    <div>
-                      <h4 className="font-bold text-slate-900 text-sm">
-                        Fotos del Asiento (Recibido y Entregado)
-                      </h4>
-                      <p className="text-[11px] text-slate-500">
-                        Actualiza o sube la foto de cómo se entregó el asiento terminado.
-                      </p>
-                    </div>
+              {/* SECTION 0: Fotos del Antes y Después (Recibido y Entregado) */}
+              <div className="space-y-3 pt-1">
+                <div className="flex items-center gap-2">
+                  <div className="w-7 h-7 rounded-lg bg-purple-100 text-purple-700 flex items-center justify-center">
+                    <Camera className="w-4 h-4" />
                   </div>
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
-                    <SeatPhotoUploader
-                      label="Foto de cómo se recibió el asiento *"
-                      helperText="Obligatoria en órdenes de asiento."
-                      required={true}
-                      accent="purple"
-                      value={editForm.seatIntakePhoto}
-                      onChange={(dataUrl) => {
-                        setEditOrderError(null);
-                        setEditForm((prev) => ({ ...prev, seatIntakePhoto: dataUrl }));
-                      }}
-                      onPreview={(src, title) =>
-                        setLightboxPhoto({
-                          src,
-                          title,
-                          subtitle: `Orden #${editForm.orderNumber} · ${editForm.customerName}`,
-                        })
-                      }
-                    />
-                    <SeatPhotoUploader
-                      label="Foto de cómo se entregó el asiento"
-                      helperText="Sube la foto del trabajo terminado al entregar."
-                      required={false}
-                      accent="emerald"
-                      value={editForm.seatDeliveryPhoto}
-                      onChange={(dataUrl) =>
-                        setEditForm((prev) => ({ ...prev, seatDeliveryPhoto: dataUrl }))
-                      }
-                      onPreview={(src, title) =>
-                        setLightboxPhoto({
-                          src,
-                          title,
-                          subtitle: `Orden #${editForm.orderNumber} · ${editForm.customerName}`,
-                        })
-                      }
-                    />
+                  <div>
+                    <h4 className="font-bold text-slate-900 text-sm">
+                      {editForm.entryType === 'ASIENTO'
+                        ? 'Fotos del Asiento — Antes y Después (Recibido y Entregado)'
+                        : 'Fotos de la Orden de Taller — Antes y Después (Opcional)'}
+                    </h4>
+                    <p className="text-[11px] text-slate-500">
+                      Sube la imagen desde tu computadora/cámara o pega directamente el link de Google Drive.
+                    </p>
                   </div>
                 </div>
-              )}
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                  <SeatPhotoUploader
+                    label={
+                      editForm.entryType === 'ASIENTO'
+                        ? 'Foto del Antes (Cómo se recibió el asiento) *'
+                        : 'Foto del Antes (Cómo se recibió)'
+                    }
+                    helperText={
+                      editForm.entryType === 'ASIENTO'
+                        ? 'Obligatoria en órdenes de asiento. Sube foto o pega link de Drive.'
+                        : 'Opcional. Sube desde tu PC o pega un enlace de Google Drive.'
+                    }
+                    required={editForm.entryType === 'ASIENTO'}
+                    accent="purple"
+                    value={editForm.seatIntakePhoto}
+                    onChange={(url) => {
+                      setEditOrderError(null);
+                      setEditForm((prev) => ({ ...prev, seatIntakePhoto: url }));
+                    }}
+                    onPreview={(src, title) =>
+                      setLightboxPhoto({
+                        src,
+                        title,
+                        subtitle: `Orden #${editForm.orderNumber} · ${editForm.customerName}`,
+                      })
+                    }
+                  />
+                  <SeatPhotoUploader
+                    label={
+                      editForm.entryType === 'ASIENTO'
+                        ? 'Foto del Después (Cómo se entregó el asiento)'
+                        : 'Foto del Después (Trabajo terminado / entrega)'
+                    }
+                    helperText="Sube la foto terminada desde tu PC o pega el link de Google Drive."
+                    required={false}
+                    accent="emerald"
+                    value={editForm.seatDeliveryPhoto}
+                    onChange={(url) =>
+                      setEditForm((prev) => ({ ...prev, seatDeliveryPhoto: url }))
+                    }
+                    onPreview={(src, title) =>
+                      setLightboxPhoto({
+                        src,
+                        title,
+                        subtitle: `Orden #${editForm.orderNumber} · ${editForm.customerName}`,
+                      })
+                    }
+                  />
+                </div>
+              </div>
 
               {/* SECTION 1: Repuestos Utilizados */}
               <div className="space-y-4 pt-1">
@@ -6686,8 +7049,9 @@ export const ServiceOrdersView: React.FC = () => {
             </div>
             <div className="p-3 bg-slate-950 flex items-center justify-center overflow-auto">
               <img
-                src={lightboxPhoto.src}
+                src={normalizeImageUrl(lightboxPhoto.src)}
                 alt={lightboxPhoto.title}
+                onError={(e) => handleServicePhotoImgError(e, lightboxPhoto.src)}
                 className="max-h-[75vh] w-auto object-contain rounded-lg"
               />
             </div>

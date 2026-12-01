@@ -559,6 +559,7 @@ interface AppContextType {
     initialPaymentCurrency?: PurchasePaymentCurrency;
     initialPaymentMethod?: string;
     initialPaymentReference?: string;
+    initialTreasuryAccountId?: string;
     receivedStatus: 'PENDIENTE' | 'RECIBIDA';
     receivedDate?: string;
     applyStockToInventory?: boolean;
@@ -580,17 +581,48 @@ interface AppContextType {
   recordPurchaseOrderPayment: (
     orderId: string,
     payment: {
+      date?: string;
       amountUSD: number;
+      amountBs?: number;
+      bcvRate?: number;
       currencyCategory: PurchasePaymentCurrency;
       paymentMethod: string;
       reference?: string;
       notes?: string;
+      treasuryAccountId?: string;
+      treasuryAccountName?: string;
+      treasuryMovementId?: string;
+      skipTreasuryDeduction?: boolean;
     }
   ) => {
     updatedOrder: PurchaseOrder;
     paymentRecord: PurchasePaymentRecord;
     totalSupplierDebtAfterUSD: number;
+    treasuryAccount?: TreasuryAccount;
   } | null;
+  updatePurchaseOrderPayment: (
+    orderId: string,
+    paymentId: string,
+    updates: {
+      date?: string;
+      amountUSD?: number;
+      amountBs?: number;
+      bcvRate?: number;
+      currencyCategory?: PurchasePaymentCurrency;
+      paymentMethod?: string;
+      reference?: string;
+      notes?: string;
+      treasuryAccountId?: string;
+    }
+  ) => {
+    updatedOrder: PurchaseOrder;
+    paymentRecord: PurchasePaymentRecord;
+    treasuryAccount?: TreasuryAccount;
+  } | null;
+  deletePurchaseOrderPayment: (
+    orderId: string,
+    paymentId: string
+  ) => PurchaseOrder | null;
   totalSupplierDebtUSD: number;
   totalSupplierDebtBs: number;
   pendingReceptionOrdersCount: number;
@@ -9292,6 +9324,116 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
     return d.toISOString().split('T')[0];
   };
 
+  const createTreasuryDeductionForPurchasePayment = (
+    orderMeta: { id: string; orderNumber: string; supplierName: string; bcvRate?: number },
+    paymentRecord: PurchasePaymentRecord,
+    accountId: string
+  ): { movement: TreasuryMovement; updatedAccount: TreasuryAccount } | null => {
+    const cleanAccountId = (accountId || '').trim();
+    if (!cleanAccountId) return null;
+    const account = treasuryAccountsRef.current.find((a) => a.id === cleanAccountId);
+    if (!account) return null;
+
+    const rate =
+      Number(paymentRecord.bcvRate) > 0
+        ? Number(paymentRecord.bcvRate)
+        : settingsRef.current.bcvRate || orderMeta.bcvRate || 1;
+    const amountUSD = Math.round(Math.max(0, Number(paymentRecord.amountUSD) || 0) * 100) / 100;
+    if (amountUSD <= 0) return null;
+    const amountBs =
+      Number(paymentRecord.amountBs) > 0
+        ? Math.round(Number(paymentRecord.amountBs) * 100) / 100
+        : Math.round(amountUSD * rate * 100) / 100;
+
+    const explicitNativeDelta = account.currency === 'BS' ? -amountBs : -amountUSD;
+    const updatedAccount = applyAccountDelta(account, -amountUSD, rate, explicitNativeDelta);
+
+    const now = new Date().toISOString();
+    const movementDate = (paymentRecord.date || now).split('T')[0];
+    const newMovement: TreasuryMovement = {
+      id: `mov-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      movementNumber: nextMovementNumber(),
+      date: movementDate,
+      type: 'GASTO',
+      accountId: account.id,
+      accountName: account.name,
+      accountGroup: account.group,
+      category: 'Proveedores',
+      description: `Abono Orden #${orderMeta.orderNumber} · ${orderMeta.supplierName}`,
+      amountUSD,
+      bcvRate: rate,
+      amountBs,
+      reference: paymentRecord.reference?.trim() || undefined,
+      purchaseOrderId: orderMeta.id,
+      purchasePaymentId: paymentRecord.id,
+      notes:
+        paymentRecord.notes?.trim() ||
+        `Pago a proveedor (${paymentRecord.paymentMethod})`,
+      createdAt: now,
+      updatedAt: now,
+    };
+
+    pendingSyncTreasuryMovementIdsRef.current.add(newMovement.id);
+    const nextMovements = [newMovement, ...treasuryMovementsRef.current].sort(
+      (a, b) =>
+        (b.date || b.createdAt || '').localeCompare(a.date || a.createdAt || '') ||
+        (b.createdAt || '').localeCompare(a.createdAt || '')
+    );
+    treasuryMovementsRef.current = nextMovements;
+    setTreasuryMovements(nextMovements);
+    try {
+      safeSetStorageItem(STORAGE_KEYS.TREASURY_MOVEMENTS, JSON.stringify(nextMovements));
+    } catch {}
+    syncTreasuryMovementToFirestore(newMovement)
+      .then(() => pendingSyncTreasuryMovementIdsRef.current.delete(newMovement.id))
+      .catch(() => {});
+
+    return { movement: newMovement, updatedAccount };
+  };
+
+  const syncLinkedCommitmentsForPurchaseOrder = (updatedOrder: PurchaseOrder) => {
+    const linkedCommitments = treasuryCommitmentsRef.current.filter(
+      (c) => c.linkedPurchaseOrderId === updatedOrder.id
+    );
+    if (linkedCommitments.length === 0) return;
+
+    const pendingUSD =
+      Math.round(Math.max(0, updatedOrder.totalUSD - (updatedOrder.paidAmountUSD || 0)) * 100) / 100;
+    const isBsBcv = updatedOrder.paymentCurrencyCondition === 'BS_BCV';
+    const currentRate = settingsRef.current.bcvRate || updatedOrder.bcvRate || 1;
+    const updatedCommitments: TreasuryCommitment[] = [];
+    const nextCommitments = treasuryCommitmentsRef.current.map((c) => {
+      if (c.linkedPurchaseOrderId !== updatedOrder.id) return c;
+      const synced: TreasuryCommitment = {
+        ...c,
+        title: `${updatedOrder.supplierName} (${updatedOrder.orderNumber})`,
+        dueDate: updatedOrder.creditDueDate || updatedOrder.createdAt.split('T')[0],
+        amountUSD: pendingUSD > 0.01 ? pendingUSD : updatedOrder.totalUSD,
+        amountBs:
+          Math.round((pendingUSD > 0.01 ? pendingUSD : updatedOrder.totalUSD) * currentRate * 100) /
+          100,
+        bcvRate: currentRate,
+        paymentCurrency: isBsBcv ? 'BS' : c.paymentCurrency || 'EFECTIVO_USD',
+        isPaid: pendingUSD <= 0.01,
+        paidAt: pendingUSD <= 0.01 ? c.paidAt || new Date().toISOString() : undefined,
+        notes: updatedOrder.supplierInvoiceNumber
+          ? `Factura proveedor: ${updatedOrder.supplierInvoiceNumber}`
+          : c.notes,
+        updatedAt: new Date().toISOString(),
+      };
+      updatedCommitments.push(synced);
+      return synced;
+    });
+    treasuryCommitmentsRef.current = nextCommitments;
+    setTreasuryCommitments(nextCommitments);
+    try {
+      safeSetStorageItem(STORAGE_KEYS.TREASURY_COMMITMENTS, JSON.stringify(nextCommitments));
+    } catch {}
+    updatedCommitments.forEach((cm) => {
+      syncTreasuryCommitmentToFirestore(cm).catch(() => {});
+    });
+  };
+
   const createPurchaseOrder: AppContextType['createPurchaseOrder'] = (orderData) => {
     const supplier = suppliersRef.current.find((s) => s.id === orderData.supplierId);
     if (!supplier) return null;
@@ -9321,36 +9463,6 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
     }
     initialPaid = Math.round(initialPaid * 100) / 100;
 
-    const payments: PurchasePaymentRecord[] = [];
-    if (initialPaid > 0.009) {
-      const currCat: PurchasePaymentCurrency = orderData.initialPaymentCurrency || 'DIVISAS';
-      const methodLabel =
-        orderData.initialPaymentMethod ||
-        (currCat === 'DIVISAS'
-          ? 'Divisas ($ Efectivo)'
-          : currCat === 'USDT'
-          ? 'USDT (Binance Pay)'
-          : 'Bolívares (Pago Móvil / Transf.)');
-      payments.push({
-        id: `popay-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
-        date: now,
-        amountUSD: initialPaid,
-        amountBs: Math.round(initialPaid * rate * 100) / 100,
-        bcvRate: rate,
-        currencyCategory: currCat,
-        paymentMethod: methodLabel,
-        reference: orderData.initialPaymentReference?.trim() || undefined,
-        notes: orderData.paymentType === 'CONTADO' ? 'Pago de contado al emitir orden' : 'Abono inicial',
-      });
-    }
-
-    const paymentStatus: PurchaseOrder['paymentStatus'] =
-      initialPaid >= totalUSD - 0.01 && totalUSD > 0
-        ? 'PAGADO'
-        : initialPaid > 0.01
-        ? 'PARCIAL'
-        : 'PENDIENTE';
-
     let nextIndex = purchaseOrdersRef.current.length + 1;
     purchaseOrdersRef.current.forEach((po) => {
       const m = (po.orderNumber || '').match(/(\d+)$/);
@@ -9361,6 +9473,51 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
     });
     const year = new Date().getFullYear();
     const orderNumber = `OC-${year}-${String(nextIndex).padStart(4, '0')}`;
+    const orderId = `po-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+
+    const payments: PurchasePaymentRecord[] = [];
+    if (initialPaid > 0.009) {
+      const currCat: PurchasePaymentCurrency = orderData.initialPaymentCurrency || 'DIVISAS';
+      const methodLabel =
+        orderData.initialPaymentMethod ||
+        (currCat === 'DIVISAS'
+          ? 'Divisas ($ Efectivo)'
+          : currCat === 'USDT'
+          ? 'USDT (Binance Pay)'
+          : 'Bolívares (Pago Móvil / Transf.)');
+      const initialPaymentRecord: PurchasePaymentRecord = {
+        id: `popay-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+        date: now,
+        amountUSD: initialPaid,
+        amountBs: Math.round(initialPaid * rate * 100) / 100,
+        bcvRate: rate,
+        currencyCategory: currCat,
+        paymentMethod: methodLabel,
+        reference: orderData.initialPaymentReference?.trim() || undefined,
+        notes: orderData.paymentType === 'CONTADO' ? 'Pago de contado al emitir orden' : 'Abono inicial',
+      };
+      if (orderData.initialTreasuryAccountId) {
+        const treasuryRes = createTreasuryDeductionForPurchasePayment(
+          { id: orderId, orderNumber, supplierName: supplier.name, bcvRate: rate },
+          initialPaymentRecord,
+          orderData.initialTreasuryAccountId
+        );
+        if (treasuryRes) {
+          initialPaymentRecord.treasuryAccountId = treasuryRes.updatedAccount.id;
+          initialPaymentRecord.treasuryAccountName = treasuryRes.updatedAccount.name;
+          initialPaymentRecord.treasuryMovementId = treasuryRes.movement.id;
+          initialPaymentRecord.deductedFromTreasury = true;
+        }
+      }
+      payments.push(initialPaymentRecord);
+    }
+
+    const paymentStatus: PurchaseOrder['paymentStatus'] =
+      initialPaid >= totalUSD - 0.01 && totalUSD > 0
+        ? 'PAGADO'
+        : initialPaid > 0.01
+        ? 'PARCIAL'
+        : 'PENDIENTE';
 
     const shouldApplyStock = orderData.applyStockToInventory !== false;
     const finalItems = shouldApplyStock
@@ -9368,7 +9525,7 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
       : cleanItems;
 
     const newOrder: PurchaseOrder = {
-      id: `po-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      id: orderId,
       orderNumber,
       supplierInvoiceNumber: orderData.supplierInvoiceNumber?.trim() || undefined,
       supplierId: supplier.id,
@@ -9698,27 +9855,112 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
       ? reconcilePurchaseItemsInInventory(existing.items, nextItems)
       : nextItems;
 
-    // Normalize payments if provided in updates
-    const nextPayments: PurchasePaymentRecord[] = Array.isArray(updates.payments)
-      ? updates.payments
-          .filter((p) => Number(p.amountUSD) > 0)
-          .map((p) => {
-            const pAmountUSD = Math.round(Math.max(0, Number(p.amountUSD) || 0) * 100) / 100;
-            const pRate = Number(p.bcvRate) > 0 ? Number(p.bcvRate) : rate;
+    const nextOrderNumber =
+      updates.orderNumber && updates.orderNumber.trim()
+        ? updates.orderNumber.trim()
+        : existing.orderNumber;
+
+    // Normalize payments & reconcile Treasury movements if payments array is provided
+    let nextPayments: PurchasePaymentRecord[] = existing.payments || [];
+    if (Array.isArray(updates.payments)) {
+      const oldPayments = existing.payments || [];
+      const keptNormalized = updates.payments
+        .filter((p) => Number(p.amountUSD) > 0)
+        .map((p) => {
+          const pAmountUSD = Math.round(Math.max(0, Number(p.amountUSD) || 0) * 100) / 100;
+          const pRate = Number(p.bcvRate) > 0 ? Number(p.bcvRate) : rate;
+          const pAmountBs =
+            Number(p.amountBs) > 0 && Math.abs(pAmountUSD - (Number(oldPayments.find((op) => op.id === p.id)?.amountUSD) || -1)) < 0.001
+              ? Math.round(Number(p.amountBs) * 100) / 100
+              : Math.round(pAmountUSD * pRate * 100) / 100;
+          return {
+            ...p,
+            id: p.id || `popay-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+            date: p.date || new Date().toISOString(),
+            amountUSD: pAmountUSD,
+            bcvRate: pRate,
+            amountBs: pAmountBs,
+            currencyCategory: p.currencyCategory || 'DIVISAS',
+            paymentMethod: p.paymentMethod || 'Divisas ($ Efectivo)',
+            reference: p.reference?.trim() || undefined,
+            notes: p.notes?.trim() || undefined,
+          };
+        });
+
+      const keptIds = new Set(keptNormalized.map((p) => p.id));
+
+      // 1. Revert Treasury movements for any deleted payments
+      oldPayments.forEach((oldPay) => {
+        if (!keptIds.has(oldPay.id) && oldPay.treasuryMovementId) {
+          if (treasuryMovementsRef.current.some((m) => m.id === oldPay.treasuryMovementId)) {
+            deleteTreasuryMovement(oldPay.treasuryMovementId, true);
+          }
+        }
+      });
+
+      // 2. Reconcile added/modified payments against Treasury
+      nextPayments = keptNormalized.map((p) => {
+        const oldPay = oldPayments.find((op) => op.id === p.id);
+        const desiredAccountId = (p.treasuryAccountId || '').trim();
+        const existingMovId = oldPay?.treasuryMovementId || p.treasuryMovementId;
+        const hasLiveMovement = Boolean(
+          existingMovId && treasuryMovementsRef.current.some((m) => m.id === existingMovId)
+        );
+
+        const changedTreasuryOrAmount =
+          !oldPay ||
+          desiredAccountId !== (oldPay.treasuryAccountId || '').trim() ||
+          Math.abs(p.amountUSD - (Number(oldPay.amountUSD) || 0)) > 0.001 ||
+          Math.abs(p.amountBs - (Number(oldPay.amountBs) || 0)) > 0.01 ||
+          (p.date || '').split('T')[0] !== (oldPay.date || '').split('T')[0] ||
+          (p.reference || '') !== (oldPay.reference || '') ||
+          (Boolean(desiredAccountId) && !hasLiveMovement);
+
+        if (!changedTreasuryOrAmount) {
+          return {
+            ...p,
+            treasuryAccountId: hasLiveMovement ? oldPay?.treasuryAccountId : undefined,
+            treasuryAccountName: hasLiveMovement ? oldPay?.treasuryAccountName : undefined,
+            treasuryMovementId: hasLiveMovement ? existingMovId : undefined,
+            deductedFromTreasury: hasLiveMovement,
+          };
+        }
+
+        if (hasLiveMovement && existingMovId) {
+          deleteTreasuryMovement(existingMovId, true);
+        }
+
+        if (desiredAccountId) {
+          const treasuryRes = createTreasuryDeductionForPurchasePayment(
+            {
+              id: existing.id,
+              orderNumber: nextOrderNumber,
+              supplierName: supplierFields.supplierName,
+              bcvRate: rate,
+            },
+            p,
+            desiredAccountId
+          );
+          if (treasuryRes) {
             return {
               ...p,
-              id: p.id || `popay-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-              date: p.date || new Date().toISOString(),
-              amountUSD: pAmountUSD,
-              bcvRate: pRate,
-              amountBs: Math.round(pAmountUSD * pRate * 100) / 100,
-              currencyCategory: p.currencyCategory || 'DIVISAS',
-              paymentMethod: p.paymentMethod || 'Divisas ($ Efectivo)',
-              reference: p.reference?.trim() || undefined,
-              notes: p.notes?.trim() || undefined,
+              treasuryAccountId: treasuryRes.updatedAccount.id,
+              treasuryAccountName: treasuryRes.updatedAccount.name,
+              treasuryMovementId: treasuryRes.movement.id,
+              deductedFromTreasury: true,
             };
-          })
-      : existing.payments || [];
+          }
+        }
+
+        return {
+          ...p,
+          treasuryAccountId: undefined,
+          treasuryAccountName: undefined,
+          treasuryMovementId: undefined,
+          deductedFromTreasury: false,
+        };
+      });
+    }
 
     const nextPaidUSD = Array.isArray(updates.payments)
       ? Math.round(nextPayments.reduce((sum, p) => sum + (Number(p.amountUSD) || 0), 0) * 100) / 100
@@ -9740,10 +9982,6 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
     } = updates;
 
     const nextPaymentType = updates.paymentType || existing.paymentType;
-    const nextOrderNumber =
-      updates.orderNumber && updates.orderNumber.trim()
-        ? updates.orderNumber.trim()
-        : existing.orderNumber;
 
     const updatedOrder: PurchaseOrder = {
       ...existing,
@@ -9792,43 +10030,7 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
       .catch(() => {});
 
     // Keep any linked Treasury Commitment synchronized with the edited Purchase Order
-    const linkedCommitments = treasuryCommitmentsRef.current.filter(
-      (c) => c.linkedPurchaseOrderId === id
-    );
-    if (linkedCommitments.length > 0) {
-      const pendingUSD = Math.round(Math.max(0, updatedOrder.totalUSD - (updatedOrder.paidAmountUSD || 0)) * 100) / 100;
-      const isBsBcv = updatedOrder.paymentCurrencyCondition === 'BS_BCV';
-      const currentRate = settingsRef.current.bcvRate || rate || 1;
-      const updatedCommitments: TreasuryCommitment[] = [];
-      const nextCommitments = treasuryCommitmentsRef.current.map((c) => {
-        if (c.linkedPurchaseOrderId !== id) return c;
-        const synced: TreasuryCommitment = {
-          ...c,
-          title: `${updatedOrder.supplierName} (${updatedOrder.orderNumber})`,
-          dueDate: updatedOrder.creditDueDate || updatedOrder.createdAt.split('T')[0],
-          amountUSD: pendingUSD > 0.01 ? pendingUSD : updatedOrder.totalUSD,
-          amountBs: Math.round((pendingUSD > 0.01 ? pendingUSD : updatedOrder.totalUSD) * currentRate * 100) / 100,
-          bcvRate: currentRate,
-          paymentCurrency: isBsBcv ? 'BS' : c.paymentCurrency || 'EFECTIVO_USD',
-          isPaid: pendingUSD <= 0.01,
-          paidAt: pendingUSD <= 0.01 ? c.paidAt || new Date().toISOString() : undefined,
-          notes: updatedOrder.supplierInvoiceNumber
-            ? `Factura proveedor: ${updatedOrder.supplierInvoiceNumber}`
-            : c.notes,
-          updatedAt: new Date().toISOString(),
-        };
-        updatedCommitments.push(synced);
-        return synced;
-      });
-      treasuryCommitmentsRef.current = nextCommitments;
-      setTreasuryCommitments(nextCommitments);
-      try {
-        safeSetStorageItem(STORAGE_KEYS.TREASURY_COMMITMENTS, JSON.stringify(nextCommitments));
-      } catch {}
-      updatedCommitments.forEach((cm) => {
-        syncTreasuryCommitmentToFirestore(cm).catch(() => {});
-      });
-    }
+    syncLinkedCommitmentsForPurchaseOrder(updatedOrder);
 
     return updatedOrder;
   };
@@ -9872,7 +10074,10 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
     const existing = purchaseOrdersRef.current.find((po) => po.id === orderId);
     if (!existing) return null;
 
-    const rate = settingsRef.current.bcvRate || existing.bcvRate || 1;
+    const rate =
+      Number(payment.bcvRate) > 0
+        ? Number(payment.bcvRate)
+        : settingsRef.current.bcvRate || existing.bcvRate || 1;
     const remainingBefore = Math.max(0, existing.totalUSD - (existing.paidAmountUSD || 0));
     const appliedUSD = Math.min(
       remainingBefore > 0 ? remainingBefore : Number(payment.amountUSD) || 0,
@@ -9880,17 +10085,49 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
     );
     if (appliedUSD <= 0) return null;
 
+    const appliedBs =
+      Number(payment.amountBs) > 0
+        ? Math.round(Number(payment.amountBs) * 100) / 100
+        : Math.round(appliedUSD * rate * 100) / 100;
+
     const paymentRecord: PurchasePaymentRecord = {
       id: `popay-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-      date: new Date().toISOString(),
+      date: payment.date || new Date().toISOString(),
       amountUSD: appliedUSD,
-      amountBs: Math.round(appliedUSD * rate * 100) / 100,
+      amountBs: appliedBs,
       bcvRate: rate,
       currencyCategory: payment.currencyCategory,
       paymentMethod: payment.paymentMethod,
       reference: payment.reference?.trim() || undefined,
       notes: payment.notes?.trim() || undefined,
     };
+
+    let deductedTreasuryAccount: TreasuryAccount | undefined;
+    if (payment.skipTreasuryDeduction) {
+      if (payment.treasuryAccountId) {
+        paymentRecord.treasuryAccountId = payment.treasuryAccountId;
+        paymentRecord.treasuryAccountName =
+          payment.treasuryAccountName ||
+          treasuryAccountsRef.current.find((a) => a.id === payment.treasuryAccountId)?.name;
+      }
+      if (payment.treasuryMovementId) {
+        paymentRecord.treasuryMovementId = payment.treasuryMovementId;
+        paymentRecord.deductedFromTreasury = true;
+      }
+    } else if (payment.treasuryAccountId) {
+      const treasuryRes = createTreasuryDeductionForPurchasePayment(
+        existing,
+        paymentRecord,
+        payment.treasuryAccountId
+      );
+      if (treasuryRes) {
+        paymentRecord.treasuryAccountId = treasuryRes.updatedAccount.id;
+        paymentRecord.treasuryAccountName = treasuryRes.updatedAccount.name;
+        paymentRecord.treasuryMovementId = treasuryRes.movement.id;
+        paymentRecord.deductedFromTreasury = true;
+        deductedTreasuryAccount = treasuryRes.updatedAccount;
+      }
+    }
 
     const nextPaidUSD = Math.round(((existing.paidAmountUSD || 0) + appliedUSD) * 100) / 100;
     const nextPaymentStatus: PurchaseOrder['paymentStatus'] =
@@ -9919,21 +10156,252 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
       .then(() => pendingSyncPurchaseOrderIdsRef.current.delete(orderId))
       .catch(() => {});
 
+    if (!payment.skipTreasuryDeduction) {
+      syncLinkedCommitmentsForPurchaseOrder(updatedOrder);
+    }
+
     const totalSupplierDebtAfterUSD = Math.round(
       nextList
         .filter((po) => po.supplierId === existing.supplierId)
         .reduce((sum, po) => sum + Math.max(0, po.totalUSD - (po.paidAmountUSD || 0)), 0) * 100
     ) / 100;
 
-    return { updatedOrder, paymentRecord, totalSupplierDebtAfterUSD };
+    return {
+      updatedOrder,
+      paymentRecord,
+      totalSupplierDebtAfterUSD,
+      treasuryAccount: deductedTreasuryAccount,
+    };
+  };
+
+  const updatePurchaseOrderPayment: AppContextType['updatePurchaseOrderPayment'] = (
+    orderId,
+    paymentId,
+    updates
+  ) => {
+    const existingOrder = purchaseOrdersRef.current.find((po) => po.id === orderId);
+    if (!existingOrder) return null;
+    const existingPayment = (existingOrder.payments || []).find((p) => p.id === paymentId);
+    if (!existingPayment) return null;
+
+    const nextAmountUSD =
+      updates.amountUSD !== undefined
+        ? Math.round(Math.max(0, Number(updates.amountUSD) || 0) * 100) / 100
+        : existingPayment.amountUSD;
+    if (nextAmountUSD <= 0) return null;
+
+    const nextRate =
+      updates.bcvRate !== undefined && Number(updates.bcvRate) > 0
+        ? Number(updates.bcvRate)
+        : existingPayment.bcvRate || settingsRef.current.bcvRate || existingOrder.bcvRate || 1;
+    const nextAmountBs =
+      updates.amountBs !== undefined && Number(updates.amountBs) > 0
+        ? Math.round(Number(updates.amountBs) * 100) / 100
+        : Math.abs(nextAmountUSD - existingPayment.amountUSD) < 0.001 && existingPayment.amountBs > 0
+          ? existingPayment.amountBs
+          : Math.round(nextAmountUSD * nextRate * 100) / 100;
+
+    const nextDate = updates.date || existingPayment.date || new Date().toISOString();
+    const nextCurrencyCategory = updates.currencyCategory || existingPayment.currencyCategory;
+    const nextPaymentMethod = updates.paymentMethod || existingPayment.paymentMethod;
+    const nextReference =
+      'reference' in updates
+        ? updates.reference?.trim() || undefined
+        : existingPayment.reference;
+    const nextNotes =
+      'notes' in updates ? updates.notes?.trim() || undefined : existingPayment.notes;
+
+    const targetAccountId =
+      'treasuryAccountId' in updates
+        ? (updates.treasuryAccountId || '').trim()
+        : (existingPayment.treasuryAccountId || '').trim();
+
+    const existingMovId = existingPayment.treasuryMovementId;
+    const hasLiveMovement = Boolean(
+      existingMovId && treasuryMovementsRef.current.some((m) => m.id === existingMovId)
+    );
+
+    const needsTreasuryReconcile =
+      targetAccountId !== (existingPayment.treasuryAccountId || '').trim() ||
+      Math.abs(nextAmountUSD - existingPayment.amountUSD) > 0.001 ||
+      Math.abs(nextAmountBs - (existingPayment.amountBs || 0)) > 0.01 ||
+      nextDate.split('T')[0] !== (existingPayment.date || '').split('T')[0] ||
+      (nextReference || '') !== (existingPayment.reference || '') ||
+      (nextNotes || '') !== (existingPayment.notes || '') ||
+      (Boolean(targetAccountId) && !hasLiveMovement);
+
+    let updatedPayment: PurchasePaymentRecord = {
+      ...existingPayment,
+      date: nextDate,
+      amountUSD: nextAmountUSD,
+      amountBs: nextAmountBs,
+      bcvRate: nextRate,
+      currencyCategory: nextCurrencyCategory,
+      paymentMethod: nextPaymentMethod,
+      reference: nextReference,
+      notes: nextNotes,
+    };
+
+    let affectedTreasuryAccount: TreasuryAccount | undefined;
+
+    if (needsTreasuryReconcile) {
+      if (hasLiveMovement && existingMovId) {
+        deleteTreasuryMovement(existingMovId, true);
+      }
+
+      if (targetAccountId) {
+        const treasuryRes = createTreasuryDeductionForPurchasePayment(
+          existingOrder,
+          updatedPayment,
+          targetAccountId
+        );
+        if (treasuryRes) {
+          updatedPayment = {
+            ...updatedPayment,
+            treasuryAccountId: treasuryRes.updatedAccount.id,
+            treasuryAccountName: treasuryRes.updatedAccount.name,
+            treasuryMovementId: treasuryRes.movement.id,
+            deductedFromTreasury: true,
+          };
+          affectedTreasuryAccount = treasuryRes.updatedAccount;
+        } else {
+          updatedPayment = {
+            ...updatedPayment,
+            treasuryAccountId: undefined,
+            treasuryAccountName: undefined,
+            treasuryMovementId: undefined,
+            deductedFromTreasury: false,
+          };
+        }
+      } else {
+        updatedPayment = {
+          ...updatedPayment,
+          treasuryAccountId: undefined,
+          treasuryAccountName: undefined,
+          treasuryMovementId: undefined,
+          deductedFromTreasury: false,
+        };
+      }
+    } else if (hasLiveMovement && updatedPayment.treasuryAccountId) {
+      affectedTreasuryAccount = treasuryAccountsRef.current.find(
+        (a) => a.id === updatedPayment.treasuryAccountId
+      );
+    }
+
+    const nextPayments = (existingOrder.payments || []).map((p) =>
+      p.id === paymentId ? updatedPayment : p
+    );
+    const nextPaidUSD =
+      Math.round(nextPayments.reduce((sum, p) => sum + (Number(p.amountUSD) || 0), 0) * 100) / 100;
+    const nextPaymentStatus: PurchaseOrder['paymentStatus'] =
+      nextPaidUSD >= existingOrder.totalUSD - 0.01 && existingOrder.totalUSD > 0
+        ? 'PAGADO'
+        : nextPaidUSD > 0.01
+        ? 'PARCIAL'
+        : 'PENDIENTE';
+
+    const updatedOrder: PurchaseOrder = {
+      ...existingOrder,
+      payments: nextPayments,
+      paidAmountUSD: nextPaidUSD,
+      paymentStatus: nextPaymentStatus,
+      updatedAt: new Date().toISOString(),
+    };
+
+    pendingSyncPurchaseOrderIdsRef.current.add(orderId);
+    const nextList = purchaseOrdersRef.current.map((po) =>
+      po.id === orderId ? updatedOrder : po
+    );
+    purchaseOrdersRef.current = nextList;
+    setPurchaseOrders(nextList);
+    try {
+      idbSet(IDB_CACHE_KEYS.PURCHASE_ORDERS, nextList).catch(() => {});
+    } catch {}
+    syncPurchaseOrderToFirestore(updatedOrder)
+      .then(() => pendingSyncPurchaseOrderIdsRef.current.delete(orderId))
+      .catch(() => {});
+
+    syncLinkedCommitmentsForPurchaseOrder(updatedOrder);
+
+    return {
+      updatedOrder,
+      paymentRecord: updatedPayment,
+      treasuryAccount: affectedTreasuryAccount,
+    };
+  };
+
+  const deletePurchaseOrderPayment: AppContextType['deletePurchaseOrderPayment'] = (
+    orderId,
+    paymentId
+  ) => {
+    const existingOrder = purchaseOrdersRef.current.find((po) => po.id === orderId);
+    if (!existingOrder) return null;
+    const targetPayment = (existingOrder.payments || []).find((p) => p.id === paymentId);
+    if (!targetPayment) return null;
+
+    if (
+      targetPayment.treasuryMovementId &&
+      treasuryMovementsRef.current.some((m) => m.id === targetPayment.treasuryMovementId)
+    ) {
+      deleteTreasuryMovement(targetPayment.treasuryMovementId, true);
+    }
+
+    const nextPayments = (existingOrder.payments || []).filter((p) => p.id !== paymentId);
+    const nextPaidUSD =
+      Math.round(nextPayments.reduce((sum, p) => sum + (Number(p.amountUSD) || 0), 0) * 100) / 100;
+    const nextPaymentStatus: PurchaseOrder['paymentStatus'] =
+      nextPaidUSD >= existingOrder.totalUSD - 0.01 && existingOrder.totalUSD > 0
+        ? 'PAGADO'
+        : nextPaidUSD > 0.01
+        ? 'PARCIAL'
+        : 'PENDIENTE';
+
+    const updatedOrder: PurchaseOrder = {
+      ...existingOrder,
+      payments: nextPayments,
+      paidAmountUSD: nextPaidUSD,
+      paymentStatus: nextPaymentStatus,
+      updatedAt: new Date().toISOString(),
+    };
+
+    pendingSyncPurchaseOrderIdsRef.current.add(orderId);
+    const nextList = purchaseOrdersRef.current.map((po) =>
+      po.id === orderId ? updatedOrder : po
+    );
+    purchaseOrdersRef.current = nextList;
+    setPurchaseOrders(nextList);
+    try {
+      idbSet(IDB_CACHE_KEYS.PURCHASE_ORDERS, nextList).catch(() => {});
+    } catch {}
+    syncPurchaseOrderToFirestore(updatedOrder)
+      .then(() => pendingSyncPurchaseOrderIdsRef.current.delete(orderId))
+      .catch(() => {});
+
+    syncLinkedCommitmentsForPurchaseOrder(updatedOrder);
+
+    return updatedOrder;
   };
 
   const deletePurchaseOrder = (id: string) => {
+    const existingOrder = purchaseOrdersRef.current.find((po) => po.id === id);
+    if (existingOrder?.payments?.length) {
+      existingOrder.payments.forEach((pay) => {
+        if (
+          pay.treasuryMovementId &&
+          treasuryMovementsRef.current.some((m) => m.id === pay.treasuryMovementId)
+        ) {
+          deleteTreasuryMovement(pay.treasuryMovementId, true);
+        }
+      });
+    }
     recordDeleted('purchaseOrders', [id]);
     removePurchaseOrderFromFirestore(id).catch(() => {});
     const nextList = purchaseOrdersRef.current.filter((po) => po.id !== id);
     purchaseOrdersRef.current = nextList;
     setPurchaseOrders(nextList);
+    try {
+      idbSet(IDB_CACHE_KEYS.PURCHASE_ORDERS, nextList).catch(() => {});
+    } catch {}
   };
 
   const totalSupplierDebtUSD = useMemo(() => {
@@ -12050,7 +12518,9 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
     const explicitNativeDelta = account.currency === 'BS' ? -amountBs : -amountUSD;
     const updatedAccount = applyAccountDelta(account, -amountUSD, rate, explicitNativeDelta);
 
-    // 2. Sync linked Purchase Order if applicable
+    // 2. Sync linked Purchase Order if applicable (create movementId upfront to avoid double Treasury deduction)
+    const movementId = `mov-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    let linkedPoPaymentId: string | undefined;
     if (commitment.linkedPurchaseOrderId) {
       const linkedPo = purchaseOrdersRef.current.find(
         (po) => po.id === commitment.linkedPurchaseOrderId
@@ -12064,19 +12534,26 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
               : account.currency === 'BS'
                 ? 'BS'
                 : 'DIVISAS';
-          recordPurchaseOrderPayment(linkedPo.id, {
+          const poPayRes = recordPurchaseOrderPayment(linkedPo.id, {
+            date: `${payDate}T12:00:00.000Z`,
             amountUSD: Math.min(amountUSD, remainingPo),
+            amountBs,
+            bcvRate: rate,
             currencyCategory: poCurrency,
             paymentMethod: account.name,
             reference: options?.reference,
             notes: `Pagado desde Tesorería (${account.name}) · ${rateLabelNote}`,
+            treasuryAccountId: account.id,
+            treasuryAccountName: account.name,
+            treasuryMovementId: movementId,
+            skipTreasuryDeduction: true,
           });
+          linkedPoPaymentId = poPayRes?.paymentRecord.id;
         }
       }
     }
 
     // 3. Optionally mirror into Gastos del Negocio (except Proveedores already tracked in purchaseOrders)
-    const movementId = `mov-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
     let createdExpense: BusinessExpense | undefined;
     if (options?.syncToExpense !== false && commitment.category !== 'PROVEEDORES') {
       const mapped = mapAccountToExpensePayment(account);
@@ -12130,6 +12607,8 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
       reference: options?.reference?.trim() || undefined,
       commitmentId: commitment.id,
       expenseId: createdExpense?.id,
+      purchaseOrderId: commitment.linkedPurchaseOrderId,
+      purchasePaymentId: linkedPoPaymentId,
       notes: options?.notes?.trim() || rateLabelNote,
       createdAt: now,
       updatedAt: now,
@@ -12798,6 +13277,47 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
           } catch {}
           syncTreasuryDebtToFirestore(updatedDebt)
             .then(() => pendingSyncTreasuryDebtIdsRef.current.delete(updatedDebt.id))
+            .catch(() => {});
+        }
+      }
+    }
+
+    // If a PurchaseOrder payment pointed to this movement, unlink it so editing/deleting later won't double-revert
+    if (existing?.purchaseOrderId) {
+      const linkedPo = purchaseOrdersRef.current.find((po) => po.id === existing.purchaseOrderId);
+      if (linkedPo && (linkedPo.payments || []).length > 0) {
+        let changed = false;
+        const nextPoPayments = (linkedPo.payments || []).map((p) => {
+          if (
+            p.treasuryMovementId === id ||
+            (existing.purchasePaymentId && p.id === existing.purchasePaymentId && p.treasuryMovementId === id)
+          ) {
+            changed = true;
+            return {
+              ...p,
+              treasuryMovementId: undefined,
+              deductedFromTreasury: false,
+            };
+          }
+          return p;
+        });
+        if (changed) {
+          const updatedPo: PurchaseOrder = {
+            ...linkedPo,
+            payments: nextPoPayments,
+            updatedAt: new Date().toISOString(),
+          };
+          pendingSyncPurchaseOrderIdsRef.current.add(updatedPo.id);
+          const nextOrders = purchaseOrdersRef.current.map((po) =>
+            po.id === updatedPo.id ? updatedPo : po
+          );
+          purchaseOrdersRef.current = nextOrders;
+          setPurchaseOrders(nextOrders);
+          try {
+            idbSet(IDB_CACHE_KEYS.PURCHASE_ORDERS, nextOrders).catch(() => {});
+          } catch {}
+          syncPurchaseOrderToFirestore(updatedPo)
+            .then(() => pendingSyncPurchaseOrderIdsRef.current.delete(updatedPo.id))
             .catch(() => {});
         }
       }
@@ -14885,6 +15405,8 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
         deletePurchaseOrder,
         markPurchaseOrderReceived,
         recordPurchaseOrderPayment,
+        updatePurchaseOrderPayment,
+        deletePurchaseOrderPayment,
         totalSupplierDebtUSD,
         totalSupplierDebtBs,
         pendingReceptionOrdersCount,

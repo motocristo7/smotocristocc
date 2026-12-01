@@ -7,6 +7,7 @@ import {
   PurchasePaymentRecord,
   PurchasePaymentCurrency,
   PurchaseOrderCurrencyCondition,
+  TreasuryAccount,
 } from '../../types';
 import {
   formatUSD,
@@ -129,6 +130,10 @@ export const PurchaseOrdersView: React.FC = () => {
     deletePurchaseOrder,
     markPurchaseOrderReceived,
     recordPurchaseOrderPayment,
+    updatePurchaseOrderPayment,
+    deletePurchaseOrderPayment,
+    treasuryAccounts,
+    initializeDefaultTreasuryAccounts,
     totalSupplierDebtUSD,
     pendingReceptionOrdersCount,
     setWhatsappModalData,
@@ -137,6 +142,45 @@ export const PurchaseOrdersView: React.FC = () => {
 
   const bcvRate = settings.bcvRate || 1;
   const usdtRate = exchangeGap.usdtRate;
+
+  const suggestTreasuryAccountId = (currency: PurchasePaymentCurrency): string => {
+    if (!treasuryAccounts || treasuryAccounts.length === 0) return '';
+    if (currency === 'BS') {
+      const bankBs = treasuryAccounts.find(
+        (a) => a.currency === 'BS' && a.group === 'BANCO_NACIONAL'
+      );
+      const anyBs = treasuryAccounts.find((a) => a.currency === 'BS');
+      return (bankBs || anyBs || treasuryAccounts[0])?.id || '';
+    }
+    if (currency === 'USDT') {
+      const usdtAcc = treasuryAccounts.find(
+        (a) =>
+          a.currency === 'USDT' ||
+          a.name.toLowerCase().includes('usdt') ||
+          a.name.toLowerCase().includes('binance')
+      );
+      const walletAcc = treasuryAccounts.find((a) => a.group === 'BILLETERA_DIVISAS');
+      return (usdtAcc || walletAcc || treasuryAccounts[0])?.id || '';
+    }
+    const cashUsd = treasuryAccounts.find(
+      (a) => a.currency === 'USD' && a.group === 'EFECTIVO'
+    );
+    const anyUsd = treasuryAccounts.find((a) => a.currency === 'USD');
+    return (cashUsd || anyUsd || treasuryAccounts[0])?.id || '';
+  };
+
+  const formatTreasuryAccountBalance = (acc: TreasuryAccount): string => {
+    if (acc.currency === 'BS') {
+      return `${formatBs(acc.nativeBalance || 0)} (~${formatUSD(acc.balanceUSD || 0)})`;
+    }
+    if (acc.currency === 'USDT') {
+      return `${(acc.nativeBalance || 0).toLocaleString('es-VE', {
+        minimumFractionDigits: 2,
+        maximumFractionDigits: 2,
+      })} USDT`;
+    }
+    return formatUSD(acc.nativeBalance || 0);
+  };
 
   const [activeTab, setActiveTab] = useState<ActiveTab>('ordenes');
   const [searchTerm, setSearchTerm] = useState('');
@@ -181,6 +225,7 @@ export const PurchaseOrdersView: React.FC = () => {
   const [ordPayCurrency, setOrdPayCurrency] = useState<PurchasePaymentCurrency>('DIVISAS');
   const [ordPayMethod, setOrdPayMethod] = useState<string>('Divisas ($ Efectivo)');
   const [ordPayReference, setOrdPayReference] = useState<string>('');
+  const [ordPayTreasuryAccountId, setOrdPayTreasuryAccountId] = useState<string>('');
   const [ordPayments, setOrdPayments] = useState<PurchasePaymentRecord[]>([]);
   const [ordNotes, setOrdNotes] = useState<string>('');
   const [ordNotifyVendorOnSave, setOrdNotifyVendorOnSave] = useState<boolean>(false);
@@ -225,8 +270,26 @@ export const PurchaseOrdersView: React.FC = () => {
   const [abonoMethod, setAbonoMethod] = useState<string>('Divisas ($ Efectivo)');
   const [abonoReference, setAbonoReference] = useState<string>('');
   const [abonoNotes, setAbonoNotes] = useState<string>('');
+  const [abonoTreasuryAccountId, setAbonoTreasuryAccountId] = useState<string>('');
   const [abonoNotifyVendor, setAbonoNotifyVendor] = useState<boolean>(true);
   const [abonoError, setAbonoError] = useState<string | null>(null);
+
+  // Edit Existing Payment / Abono Modal State
+  const [editingPaymentTarget, setEditingPaymentTarget] = useState<{
+    order: PurchaseOrder;
+    payment: PurchasePaymentRecord;
+  } | null>(null);
+  const [editPayDate, setEditPayDate] = useState<string>('');
+  const [editPayAmountUSD, setEditPayAmountUSD] = useState<string>('');
+  const [editPayAmountBs, setEditPayAmountBs] = useState<string>('');
+  const [editPayBcvRate, setEditPayBcvRate] = useState<number>(bcvRate);
+  const [editPayCurrency, setEditPayCurrency] = useState<PurchasePaymentCurrency>('DIVISAS');
+  const [editPayMethod, setEditPayMethod] = useState<string>('Divisas ($ Efectivo)');
+  const [editPayReference, setEditPayReference] = useState<string>('');
+  const [editPayNotes, setEditPayNotes] = useState<string>('');
+  const [editPayTreasuryAccountId, setEditPayTreasuryAccountId] = useState<string>('');
+  const [editPayError, setEditPayError] = useState<string | null>(null);
+  const [confirmDeleteEditPay, setConfirmDeleteEditPay] = useState<boolean>(false);
 
   // Mark Received Modal State
   const [receiveModalOrder, setReceiveModalOrder] = useState<PurchaseOrder | null>(null);
@@ -448,6 +511,7 @@ export const PurchaseOrdersView: React.FC = () => {
     setOrdPayCurrency('DIVISAS');
     setOrdPayMethod('Divisas ($ Efectivo)');
     setOrdPayReference('');
+    setOrdPayTreasuryAccountId(suggestTreasuryAccountId('DIVISAS'));
     setOrdPayments([]);
     setOrdNotes('');
     setOrdNotifyVendorOnSave(true);
@@ -524,6 +588,8 @@ export const PurchaseOrdersView: React.FC = () => {
     const defaultIsBs = ordCurrencyCondition === 'BS_BCV';
     const currencyCategory: PurchasePaymentCurrency = defaultIsBs ? 'BS' : 'DIVISAS';
     const paymentMethod = defaultIsBs ? 'Bolívares (Pago Móvil)' : 'Divisas ($ Efectivo)';
+    const suggestedAccId = suggestTreasuryAccountId(currencyCategory);
+    const suggestedAcc = treasuryAccounts.find((a) => a.id === suggestedAccId);
     setOrdPayments((prev) => [
       ...prev,
       {
@@ -536,6 +602,8 @@ export const PurchaseOrdersView: React.FC = () => {
         paymentMethod,
         reference: '',
         notes: amount >= remaining - 0.01 && remaining > 0 ? 'Pago total de orden' : 'Abono editado',
+        treasuryAccountId: suggestedAcc?.id,
+        treasuryAccountName: suggestedAcc?.name,
       },
     ]);
   };
@@ -553,7 +621,9 @@ export const PurchaseOrdersView: React.FC = () => {
         const nextRate = Number(next.bcvRate) > 0 ? Number(next.bcvRate) : fallbackRate;
         next.amountUSD = nextAmount;
         next.bcvRate = nextRate;
-        next.amountBs = Math.round(nextAmount * nextRate * 100) / 100;
+        if ('amountUSD' in patch || 'bcvRate' in patch) {
+          next.amountBs = Math.round(nextAmount * nextRate * 100) / 100;
+        }
         return next;
       })
     );
@@ -1058,6 +1128,10 @@ export const PurchaseOrdersView: React.FC = () => {
       initialPaymentCurrency: ordPayCurrency,
       initialPaymentMethod: ordPayMethod,
       initialPaymentReference: ordPayReference.trim() || undefined,
+      initialTreasuryAccountId:
+        ordPaymentOption !== 'PENDIENTE' && paidAmount > 0.009
+          ? ordPayTreasuryAccountId || undefined
+          : undefined,
       receivedStatus: ordReceivedStatus,
       receivedDate: ordReceivedStatus === 'RECIBIDA' ? ordReceivedDate : undefined,
       applyStockToInventory: ordApplyStock,
@@ -1065,8 +1139,17 @@ export const PurchaseOrdersView: React.FC = () => {
     });
 
     setIsOrderModalOpen(false);
-    if (created && ordNotifyVendorOnSave) {
-      triggerWhatsAppDebtNotification(created);
+    if (created) {
+      const firstPay = created.payments?.[0];
+      if (firstPay?.deductedFromTreasury && firstPay.treasuryAccountName) {
+        setSaveFeedback(
+          `Orden #${created.orderNumber} registrada y pago inicial descontado de Tesorería (${firstPay.treasuryAccountName}).`
+        );
+        window.setTimeout(() => setSaveFeedback(null), 5000);
+      }
+      if (ordNotifyVendorOnSave) {
+        triggerWhatsAppDebtNotification(created);
+      }
     }
   };
 
@@ -1092,12 +1175,14 @@ export const PurchaseOrdersView: React.FC = () => {
   const openPaymentModal = (order: PurchaseOrder) => {
     const remaining = Math.max(0, Math.round((order.totalUSD - (order.paidAmountUSD || 0)) * 100) / 100);
     const defaultIsBs = order.paymentCurrencyCondition === 'BS_BCV';
+    const initialCurrency: PurchasePaymentCurrency = defaultIsBs ? 'BS' : 'DIVISAS';
     setPaymentModalOrder(order);
     setAbonoAmountUSD(remaining > 0 ? remaining.toFixed(2) : '');
-    setAbonoCurrency(defaultIsBs ? 'BS' : 'DIVISAS');
+    setAbonoCurrency(initialCurrency);
     setAbonoMethod(defaultIsBs ? 'Bolívares (Pago Móvil)' : 'Divisas ($ Efectivo)');
     setAbonoReference('');
     setAbonoNotes('');
+    setAbonoTreasuryAccountId(suggestTreasuryAccountId(initialCurrency));
     setAbonoNotifyVendor(true);
     setAbonoError(null);
   };
@@ -1119,6 +1204,7 @@ export const PurchaseOrdersView: React.FC = () => {
       paymentMethod: abonoMethod,
       reference: abonoReference.trim() || undefined,
       notes: abonoNotes.trim() || undefined,
+      treasuryAccountId: abonoTreasuryAccountId || undefined,
     });
 
     if (!res) {
@@ -1129,6 +1215,18 @@ export const PurchaseOrdersView: React.FC = () => {
     setPaymentModalOrder(null);
     if (detailOrder?.id === res.updatedOrder.id) {
       setDetailOrder(res.updatedOrder);
+    }
+
+    if (res.treasuryAccount) {
+      setSaveFeedback(
+        `Abono de ${formatUSD(res.paymentRecord.amountUSD)} registrado y descontado de Tesorería (${res.treasuryAccount.name}).`
+      );
+      window.setTimeout(() => setSaveFeedback(null), 5000);
+    } else {
+      setSaveFeedback(
+        `Abono de ${formatUSD(res.paymentRecord.amountUSD)} registrado en Orden #${res.updatedOrder.orderNumber}.`
+      );
+      window.setTimeout(() => setSaveFeedback(null), 4000);
     }
 
     if (abonoNotifyVendor) {
@@ -1147,6 +1245,111 @@ export const PurchaseOrdersView: React.FC = () => {
         isSupplier: true,
         purchaseOrder: res.updatedOrder,
       });
+    }
+  };
+
+  // --- EDIT EXISTING PAYMENT / ABONO MODAL HANDLERS ---
+  const openEditPaymentModal = (order: PurchaseOrder, payment: PurchasePaymentRecord) => {
+    const payRate = Number(payment.bcvRate) > 0 ? Number(payment.bcvRate) : bcvRate || 1;
+    const payDateStr = payment.date
+      ? payment.date.split('T')[0]
+      : new Date().toISOString().split('T')[0];
+    setEditingPaymentTarget({ order, payment });
+    setEditPayDate(payDateStr);
+    setEditPayAmountUSD(String(payment.amountUSD));
+    setEditPayBcvRate(payRate);
+    setEditPayAmountBs(
+      (payment.amountBs && payment.amountBs > 0
+        ? payment.amountBs
+        : Math.round(payment.amountUSD * payRate * 100) / 100
+      ).toFixed(2)
+    );
+    setEditPayCurrency(payment.currencyCategory || 'DIVISAS');
+    setEditPayMethod(payment.paymentMethod || 'Divisas ($ Efectivo)');
+    setEditPayReference(payment.reference || '');
+    setEditPayNotes(payment.notes || '');
+    // If already linked to a Treasury account, keep it; if not yet deducted, pre-suggest the matching account so linking takes 1 click
+    const currentLinkedId =
+      payment.deductedFromTreasury && payment.treasuryAccountId
+        ? payment.treasuryAccountId
+        : '';
+    setEditPayTreasuryAccountId(
+      currentLinkedId || suggestTreasuryAccountId(payment.currencyCategory || 'DIVISAS')
+    );
+    setEditPayError(null);
+    setConfirmDeleteEditPay(false);
+  };
+
+  const handleSaveEditedPayment = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingPaymentTarget) return;
+    setEditPayError(null);
+
+    const amountUSD = parseFloat(editPayAmountUSD);
+    if (isNaN(amountUSD) || amountUSD <= 0) {
+      setEditPayError('Ingresa un monto válido en USD mayor a $0.00.');
+      return;
+    }
+
+    const parsedBs = parseFloat(editPayAmountBs);
+    const amountBs =
+      !isNaN(parsedBs) && parsedBs > 0
+        ? Math.round(parsedBs * 100) / 100
+        : Math.round(amountUSD * (editPayBcvRate || bcvRate || 1) * 100) / 100;
+
+    const { order, payment } = editingPaymentTarget;
+    const nextDateIso = editPayDate ? `${editPayDate}T12:00:00.000Z` : payment.date;
+
+    const res = updatePurchaseOrderPayment(order.id, payment.id, {
+      date: nextDateIso,
+      amountUSD,
+      amountBs,
+      bcvRate: editPayBcvRate || bcvRate || 1,
+      currencyCategory: editPayCurrency,
+      paymentMethod: editPayMethod,
+      reference: editPayReference.trim() || undefined,
+      notes: editPayNotes.trim() || undefined,
+      treasuryAccountId: editPayTreasuryAccountId,
+    });
+
+    if (!res) {
+      setEditPayError('No se pudo actualizar el abono.');
+      return;
+    }
+
+    setEditingPaymentTarget(null);
+    if (detailOrder?.id === res.updatedOrder.id) {
+      setDetailOrder(res.updatedOrder);
+    }
+
+    if (res.paymentRecord.deductedFromTreasury && res.paymentRecord.treasuryAccountName) {
+      setSaveFeedback(
+        `Abono actualizado en Orden #${res.updatedOrder.orderNumber} y descontado en Tesorería desde "${res.paymentRecord.treasuryAccountName}".`
+      );
+    } else {
+      setSaveFeedback(
+        `Abono actualizado en Orden #${res.updatedOrder.orderNumber} (sin descuento en Tesorería).`
+      );
+    }
+    window.setTimeout(() => setSaveFeedback(null), 5500);
+  };
+
+  const handleDeleteEditedPayment = () => {
+    if (!editingPaymentTarget) return;
+    const { order, payment } = editingPaymentTarget;
+    const updatedOrder = deletePurchaseOrderPayment(order.id, payment.id);
+    setEditingPaymentTarget(null);
+    setConfirmDeleteEditPay(false);
+    if (updatedOrder && detailOrder?.id === updatedOrder.id) {
+      setDetailOrder(updatedOrder);
+    }
+    if (updatedOrder) {
+      setSaveFeedback(
+        `Abono eliminado de la Orden #${updatedOrder.orderNumber}${
+          payment.deductedFromTreasury ? ' y saldo devuelto a Tesorería' : ''
+        }.`
+      );
+      window.setTimeout(() => setSaveFeedback(null), 5000);
     }
   };
 
@@ -1556,20 +1759,46 @@ export const PurchaseOrdersView: React.FC = () => {
                           </div>
                         </div>
 
-                        {/* Payment Methods Used */}
+                        {/* Payment Methods Used (clickable to edit / link Treasury account) */}
                         {po.payments && po.payments.length > 0 && (
                           <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
                             <span className="text-slate-500 font-semibold">Pagos aplicados:</span>
-                            {po.payments.map((pay) => (
-                              <span
-                                key={pay.id}
-                                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-50 border border-emerald-200 text-emerald-900 font-medium"
-                              >
-                                {renderCurrencyIcon(pay.currencyCategory)}
-                                <span>{pay.paymentMethod}:</span>
-                                <strong className="font-mono">{formatUSD(pay.amountUSD)}</strong>
-                              </span>
-                            ))}
+                            {po.payments.map((pay) => {
+                              const isDeducted = Boolean(
+                                pay.deductedFromTreasury && pay.treasuryAccountName
+                              );
+                              return (
+                                <button
+                                  key={pay.id}
+                                  type="button"
+                                  onClick={() => openEditPaymentModal(po, pay)}
+                                  title={
+                                    isDeducted
+                                      ? `Descontado de ${pay.treasuryAccountName}. Haz clic para editar abono o cambiar cuenta.`
+                                      : 'Este abono no se ha descontado de Tesorería. Haz clic para seleccionar la cuenta y descontarlo.'
+                                  }
+                                  className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md border font-medium transition-colors cursor-pointer ${
+                                    isDeducted
+                                      ? 'bg-emerald-50 hover:bg-emerald-100 border-emerald-200 text-emerald-900'
+                                      : 'bg-amber-50 hover:bg-amber-100 border-amber-300 text-amber-900'
+                                  }`}
+                                >
+                                  {renderCurrencyIcon(pay.currencyCategory)}
+                                  <span>{pay.paymentMethod}:</span>
+                                  <strong className="font-mono">{formatUSD(pay.amountUSD)}</strong>
+                                  {isDeducted ? (
+                                    <span className="text-[10px] text-emerald-700 font-semibold">
+                                      · {pay.treasuryAccountName}
+                                    </span>
+                                  ) : (
+                                    <span className="text-[10px] text-amber-700 font-bold">
+                                      · Sin Tesorería
+                                    </span>
+                                  )}
+                                  <Edit3 className="w-3 h-3 opacity-70 ml-0.5" />
+                                </button>
+                              );
+                            })}
                           </div>
                         )}
                       </div>
@@ -3340,6 +3569,7 @@ export const PurchaseOrdersView: React.FC = () => {
                               onClick={() => {
                                 setOrdPayCurrency(opt.currency);
                                 setOrdPayMethod(opt.defaultMethod);
+                                setOrdPayTreasuryAccountId(suggestTreasuryAccountId(opt.currency));
                               }}
                               className={`p-2.5 rounded-xl border text-left transition-all cursor-pointer flex items-center gap-2.5 ${
                                 ordPayCurrency === opt.currency
@@ -3379,6 +3609,36 @@ export const PurchaseOrdersView: React.FC = () => {
                           </select>
                         </div>
                       )}
+
+                      <div className="bg-emerald-50/70 border border-emerald-200 rounded-xl p-3 space-y-1.5">
+                        <div className="flex items-center justify-between gap-2">
+                          <label className="text-[11px] font-bold text-emerald-900 flex items-center gap-1.5">
+                            <Building2 className="w-3.5 h-3.5 text-emerald-700" />
+                            <span>Descontar de Cuenta de Tesorería:</span>
+                          </label>
+                          {treasuryAccounts.length === 0 && (
+                            <button
+                              type="button"
+                              onClick={initializeDefaultTreasuryAccounts}
+                              className="text-[10px] font-bold text-emerald-700 underline cursor-pointer"
+                            >
+                              Crear cuentas base
+                            </button>
+                          )}
+                        </div>
+                        <select
+                          value={ordPayTreasuryAccountId}
+                          onChange={(e) => setOrdPayTreasuryAccountId(e.target.value)}
+                          className="w-full px-3 py-2 bg-white border border-emerald-300 rounded-lg text-xs font-medium text-slate-900"
+                        >
+                          <option value="">No descontar de Tesorería (solo registrar orden)</option>
+                          {treasuryAccounts.map((acc) => (
+                            <option key={acc.id} value={acc.id}>
+                              {acc.name} ({acc.currency}) · Saldo: {formatTreasuryAccountBalance(acc)}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
 
                       <div>
                         <label className="block text-[11px] font-semibold text-slate-600 mb-1">
@@ -3636,6 +3896,56 @@ export const PurchaseOrdersView: React.FC = () => {
                                   className="w-full px-2.5 py-1.5 bg-slate-50 border border-slate-200 rounded-lg text-xs"
                                 />
                               </div>
+
+                              {/* Cuenta de Tesorería vinculada al abono */}
+                              <div className="pt-2 border-t border-slate-100 flex flex-col sm:flex-row sm:items-center gap-2">
+                                <div className="flex items-center gap-1.5 text-[11px] font-bold text-slate-700 shrink-0">
+                                  <Building2 className="w-3.5 h-3.5 text-emerald-600" />
+                                  <span>Cuenta Tesorería:</span>
+                                </div>
+                                <select
+                                  value={pay.treasuryAccountId || ''}
+                                  onChange={(e) => {
+                                    const nextAccId = e.target.value;
+                                    const nextAcc = treasuryAccounts.find(
+                                      (a) => a.id === nextAccId
+                                    );
+                                    handleUpdateEditPayment(idx, {
+                                      treasuryAccountId: nextAccId || undefined,
+                                      treasuryAccountName: nextAcc?.name || undefined,
+                                    });
+                                  }}
+                                  className={`flex-1 px-2.5 py-1.5 rounded-lg text-xs font-medium border ${
+                                    pay.treasuryAccountId
+                                      ? 'bg-emerald-50 border-emerald-300 text-emerald-950'
+                                      : 'bg-amber-50 border-amber-300 text-amber-950'
+                                  }`}
+                                >
+                                  <option value="">
+                                    Sin descontar de Tesorería (seleccionar cuenta...)
+                                  </option>
+                                  {treasuryAccounts.map((acc) => (
+                                    <option key={acc.id} value={acc.id}>
+                                      {acc.name} ({acc.currency}) · Saldo:{' '}
+                                      {formatTreasuryAccountBalance(acc)}
+                                    </option>
+                                  ))}
+                                </select>
+                                {pay.deductedFromTreasury && pay.treasuryMovementId ? (
+                                  <span className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-emerald-100 text-emerald-800 text-[10px] font-bold shrink-0">
+                                    <CheckCircle2 className="w-3 h-3" />
+                                    Descontado
+                                  </span>
+                                ) : pay.treasuryAccountId ? (
+                                  <span className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-indigo-100 text-indigo-800 text-[10px] font-bold shrink-0">
+                                    Se descontará al guardar
+                                  </span>
+                                ) : (
+                                  <span className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-amber-100 text-amber-800 text-[10px] font-bold shrink-0">
+                                    Sin descontar
+                                  </span>
+                                )}
+                              </div>
                             </div>
                           );
                         })}
@@ -3808,6 +4118,7 @@ export const PurchaseOrdersView: React.FC = () => {
                       onClick={() => {
                         setAbonoCurrency(opt.currency);
                         setAbonoMethod(opt.defaultMethod);
+                        setAbonoTreasuryAccountId(suggestTreasuryAccountId(opt.currency));
                       }}
                       className={`p-2.5 rounded-xl border text-left transition-all cursor-pointer ${
                         abonoCurrency === opt.currency
@@ -3845,6 +4156,71 @@ export const PurchaseOrdersView: React.FC = () => {
                   </select>
                 </div>
               )}
+
+              {/* Cuenta de Tesorería a descontar */}
+              <div className="bg-emerald-50/80 border border-emerald-200 rounded-xl p-3.5 space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <label className="text-xs font-bold text-emerald-950 flex items-center gap-1.5">
+                    <Building2 className="w-4 h-4 text-emerald-700" />
+                    <span>Cuenta de Tesorería (Descontar pago)</span>
+                  </label>
+                  {treasuryAccounts.length === 0 && (
+                    <button
+                      type="button"
+                      onClick={initializeDefaultTreasuryAccounts}
+                      className="text-[11px] font-bold text-emerald-700 underline cursor-pointer"
+                    >
+                      Cargar cuentas
+                    </button>
+                  )}
+                </div>
+                <select
+                  value={abonoTreasuryAccountId}
+                  onChange={(e) => setAbonoTreasuryAccountId(e.target.value)}
+                  className="w-full px-3 py-2 bg-white border border-emerald-300 rounded-xl text-xs font-semibold text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                >
+                  <option value="">No descontar de Tesorería (solo registrar abono)</option>
+                  {treasuryAccounts.map((acc) => (
+                    <option key={acc.id} value={acc.id}>
+                      {acc.name} ({acc.currency}) · Saldo: {formatTreasuryAccountBalance(acc)}
+                    </option>
+                  ))}
+                </select>
+                {(() => {
+                  const selectedAcc = treasuryAccounts.find((a) => a.id === abonoTreasuryAccountId);
+                  const payUsd = Math.max(0, parseFloat(abonoAmountUSD) || 0);
+                  if (!selectedAcc) {
+                    return (
+                      <p className="text-[11px] text-amber-800 font-medium">
+                        Si dejas esto sin cuenta, el abono no descontará saldo de Tesorería (podrás editarlo luego para asignarlo).
+                      </p>
+                    );
+                  }
+                  const deductNative =
+                    selectedAcc.currency === 'BS'
+                      ? Math.round(payUsd * bcvRate * 100) / 100
+                      : Math.round(payUsd * 100) / 100;
+                  const nextNative = Math.round(((selectedAcc.nativeBalance || 0) - deductNative) * 100) / 100;
+                  return (
+                    <div className="flex items-center justify-between text-[11px] bg-white/80 px-2.5 py-1.5 rounded-lg border border-emerald-200">
+                      <span className="text-slate-600 font-medium">
+                        Se descontará de <strong>{selectedAcc.name}</strong>:
+                      </span>
+                      <span
+                        className={`font-mono font-bold ${
+                          nextNative < 0 ? 'text-amber-700' : 'text-emerald-800'
+                        }`}
+                      >
+                        {selectedAcc.currency === 'BS'
+                          ? `-${formatBs(deductNative)} → Saldo: ${formatBs(nextNative)}`
+                          : selectedAcc.currency === 'USDT'
+                            ? `-${deductNative.toFixed(2)} USDT → Saldo: ${nextNative.toFixed(2)} USDT`
+                            : `-${formatUSD(deductNative)} → Saldo: ${formatUSD(nextNative)}`}
+                      </span>
+                    </div>
+                  );
+                })()}
+              </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
@@ -4060,38 +4436,72 @@ export const PurchaseOrdersView: React.FC = () => {
                   </p>
                 ) : (
                   <div className="space-y-2">
-                    {detailOrder.payments.map((pay) => (
-                      <div
-                        key={pay.id}
-                        className="flex items-center justify-between gap-3 bg-slate-50 p-3 rounded-xl border border-slate-200"
-                      >
-                        <div>
-                          <div className="flex items-center gap-1.5 font-bold text-slate-900">
-                            {renderCurrencyIcon(pay.currencyCategory)}
-                            <span>{pay.paymentMethod}</span>
-                            {pay.reference && (
-                              <span className="font-mono text-[11px] text-slate-500">
-                                · Ref: {pay.reference}
+                    {detailOrder.payments.map((pay) => {
+                      const isDeducted = Boolean(
+                        pay.deductedFromTreasury && pay.treasuryAccountName
+                      );
+                      return (
+                        <div
+                          key={pay.id}
+                          className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-slate-50 p-3 rounded-xl border border-slate-200"
+                        >
+                          <div className="space-y-1">
+                            <div className="flex flex-wrap items-center gap-1.5 font-bold text-slate-900">
+                              {renderCurrencyIcon(pay.currencyCategory)}
+                              <span>{pay.paymentMethod}</span>
+                              {pay.reference && (
+                                <span className="font-mono text-[11px] text-slate-500">
+                                  · Ref: {pay.reference}
+                                </span>
+                              )}
+                            </div>
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span className="text-[11px] text-slate-500">
+                                {new Date(pay.date).toLocaleString('es-VE')}
+                                {pay.notes ? ` · ${pay.notes}` : ''}
                               </span>
-                            )}
+                            </div>
+                            <div>
+                              {isDeducted ? (
+                                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-100 text-emerald-800 text-[10px] font-bold">
+                                  <Building2 className="w-3 h-3" />
+                                  Descontado en Tesorería: {pay.treasuryAccountName}
+                                </span>
+                              ) : (
+                                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-100 text-amber-800 text-[10px] font-bold">
+                                  <AlertTriangle className="w-3 h-3" />
+                                  Sin descontar de Tesorería
+                                </span>
+                              )}
+                            </div>
                           </div>
-                          <span className="text-[11px] text-slate-500">
-                            {new Date(pay.date).toLocaleString('es-VE')}
-                            {pay.notes ? ` · ${pay.notes}` : ''}
-                          </span>
+                          <div className="flex items-center justify-between sm:justify-end gap-3 shrink-0">
+                            <div className="text-right font-mono">
+                              <span className="font-bold text-emerald-700 block">
+                                {formatUSD(pay.amountUSD)}
+                              </span>
+                              {pay.currencyCategory === 'BS' && pay.amountBs > 0 && (
+                                <span className="text-[10px] text-slate-500">
+                                  {formatBs(pay.amountBs)}
+                                </span>
+                              )}
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() => openEditPaymentModal(detailOrder, pay)}
+                              className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-[11px] font-bold border transition-colors cursor-pointer ${
+                                isDeducted
+                                  ? 'bg-white hover:bg-slate-100 border-slate-300 text-slate-700'
+                                  : 'bg-amber-50 hover:bg-amber-100 border-amber-300 text-amber-900'
+                              }`}
+                            >
+                              <Edit3 className="w-3.5 h-3.5" />
+                              <span>{isDeducted ? 'Editar' : 'Asignar Cuenta'}</span>
+                            </button>
+                          </div>
                         </div>
-                        <div className="text-right font-mono">
-                          <span className="font-bold text-emerald-700 block">
-                            {formatUSD(pay.amountUSD)}
-                          </span>
-                          {pay.currencyCategory === 'BS' && pay.amountBs > 0 && (
-                            <span className="text-[10px] text-slate-500">
-                              {formatBs(pay.amountBs)}
-                            </span>
-                          )}
-                        </div>
-                      </div>
-                    ))}
+                      );
+                    })}
                   </div>
                 )}
               </div>
@@ -4132,6 +4542,344 @@ export const PurchaseOrdersView: React.FC = () => {
                 Cerrar
               </button>
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL 5B: EDITAR ABONO Y ASIGNAR CUENTA DE TESORERÍA */}
+      {editingPaymentTarget && (
+        <div className="fixed inset-0 z-[60] flex items-center justify-center p-4 bg-slate-900/65 backdrop-blur-xs">
+          <div className="bg-white rounded-2xl shadow-2xl border border-slate-200 w-full max-w-lg overflow-hidden flex flex-col max-h-[92vh]">
+            <div className="px-6 py-4 bg-slate-900 text-white flex items-center justify-between">
+              <div className="flex items-center gap-2.5">
+                <Edit3 className="w-5 h-5 text-emerald-400" />
+                <div>
+                  <h3 className="font-bold text-base">
+                    Editar Abono · Orden #{editingPaymentTarget.order.orderNumber}
+                  </h3>
+                  <p className="text-xs text-slate-300">
+                    {editingPaymentTarget.order.supplierName} · Vincula o cambia la cuenta de Tesorería
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setEditingPaymentTarget(null)}
+                className="p-1.5 rounded-lg text-slate-300 hover:text-white hover:bg-white/10 cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <form onSubmit={handleSaveEditedPayment} className="p-6 overflow-y-auto space-y-4">
+              {editPayError && (
+                <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs font-medium flex items-center gap-2">
+                  <AlertTriangle className="w-4 h-4 shrink-0" />
+                  <span>{editPayError}</span>
+                </div>
+              )}
+
+              {/* Estado actual en Tesorería */}
+              {editingPaymentTarget.payment.deductedFromTreasury &&
+              editingPaymentTarget.payment.treasuryAccountName ? (
+                <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-xs text-emerald-900 flex items-start gap-2">
+                  <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
+                  <span>
+                    Actualmente descontado de{' '}
+                    <strong>{editingPaymentTarget.payment.treasuryAccountName}</strong>. Si cambias el monto o la cuenta, se revertirá el movimiento anterior y se aplicará el nuevo automáticamente.
+                  </span>
+                </div>
+              ) : (
+                <div className="p-3 rounded-xl bg-amber-50 border border-amber-300 text-xs text-amber-950 flex items-start gap-2">
+                  <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                  <span>
+                    Este abono <strong>aún no se ha descontado de Tesorería</strong>. Selecciona abajo la cuenta desde la cual realizaste el pago para descontarlo automáticamente.
+                  </span>
+                </div>
+              )}
+
+              {/* Cuenta de Tesorería (Destacado) */}
+              <div className="bg-emerald-50/80 border-2 border-emerald-300 rounded-xl p-3.5 space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <label className="text-xs font-bold text-emerald-950 flex items-center gap-1.5">
+                    <Building2 className="w-4 h-4 text-emerald-700" />
+                    <span>Cuenta de Tesorería (De donde salió el pago) *</span>
+                  </label>
+                  {treasuryAccounts.length === 0 && (
+                    <button
+                      type="button"
+                      onClick={initializeDefaultTreasuryAccounts}
+                      className="text-[11px] font-bold text-emerald-700 underline cursor-pointer"
+                    >
+                      Cargar cuentas
+                    </button>
+                  )}
+                </div>
+                <select
+                  value={editPayTreasuryAccountId}
+                  onChange={(e) => setEditPayTreasuryAccountId(e.target.value)}
+                  className="w-full px-3 py-2.5 bg-white border border-emerald-400 rounded-xl text-xs font-bold text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                >
+                  <option value="">No descontar de Tesorería (sin cuenta asignada)</option>
+                  {treasuryAccounts.map((acc) => (
+                    <option key={acc.id} value={acc.id}>
+                      {acc.name} ({acc.currency}) · Saldo actual:{' '}
+                      {formatTreasuryAccountBalance(acc)}
+                    </option>
+                  ))}
+                </select>
+                {(() => {
+                  const selectedAcc = treasuryAccounts.find(
+                    (a) => a.id === editPayTreasuryAccountId
+                  );
+                  const prevWasDeducted = Boolean(
+                    editingPaymentTarget.payment.deductedFromTreasury &&
+                      editingPaymentTarget.payment.treasuryMovementId
+                  );
+                  const prevAccId = editingPaymentTarget.payment.treasuryAccountId || '';
+                  const payUsd = Math.max(0, parseFloat(editPayAmountUSD) || 0);
+                  const payBs = Math.max(
+                    0,
+                    parseFloat(editPayAmountBs) || Math.round(payUsd * (editPayBcvRate || bcvRate || 1) * 100) / 100
+                  );
+
+                  if (!selectedAcc) {
+                    return prevWasDeducted ? (
+                      <p className="text-[11px] font-semibold text-amber-800">
+                        Al guardar, se revertirá el descuento anterior en{' '}
+                        <strong>{editingPaymentTarget.payment.treasuryAccountName}</strong> y este abono quedará sin cuenta de Tesorería.
+                      </p>
+                    ) : (
+                      <p className="text-[11px] text-slate-600">
+                        Este abono permanecerá sin descontar de Tesorería.
+                      </p>
+                    );
+                  }
+
+                  const deductNative =
+                    selectedAcc.currency === 'BS' ? payBs : Math.round(payUsd * 100) / 100;
+                  // If editing the same account that already had a deduction, account for the reversal first in preview
+                  const prevRevertNative =
+                    prevWasDeducted && prevAccId === selectedAcc.id
+                      ? selectedAcc.currency === 'BS'
+                        ? Number(editingPaymentTarget.payment.amountBs) || 0
+                        : Number(editingPaymentTarget.payment.amountUSD) || 0
+                      : 0;
+                  const projectedNative =
+                    Math.round(((selectedAcc.nativeBalance || 0) + prevRevertNative - deductNative) * 100) / 100;
+
+                  return (
+                    <div className="bg-white/90 px-3 py-2 rounded-lg border border-emerald-200 text-[11px] space-y-0.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-slate-600 font-medium">
+                          {prevWasDeducted && prevAccId !== selectedAcc.id
+                            ? `Revertirá en ${editingPaymentTarget.payment.treasuryAccountName} y descontará en ${selectedAcc.name}:`
+                            : `Descuento en ${selectedAcc.name}:`}
+                        </span>
+                        <span className="font-mono font-bold text-rose-700">
+                          {selectedAcc.currency === 'BS'
+                            ? `-${formatBs(deductNative)}`
+                            : selectedAcc.currency === 'USDT'
+                              ? `-${deductNative.toFixed(2)} USDT`
+                              : `-${formatUSD(deductNative)}`}
+                        </span>
+                      </div>
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-slate-500">Saldo proyectado de la cuenta:</span>
+                        <span
+                          className={`font-mono font-extrabold ${
+                            projectedNative < 0 ? 'text-amber-700' : 'text-emerald-800'
+                          }`}
+                        >
+                          {selectedAcc.currency === 'BS'
+                            ? formatBs(projectedNative)
+                            : selectedAcc.currency === 'USDT'
+                              ? `${projectedNative.toFixed(2)} USDT`
+                              : formatUSD(projectedNative)}
+                        </span>
+                      </div>
+                    </div>
+                  );
+                })()}
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">
+                    Fecha del Abono
+                  </label>
+                  <input
+                    type="date"
+                    value={editPayDate}
+                    onChange={(e) => setEditPayDate(e.target.value)}
+                    className="w-full px-3 py-2 bg-slate-50 border border-slate-300 rounded-xl text-xs font-mono"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">
+                    Monto ($ USD) *
+                  </label>
+                  <input
+                    type="number"
+                    step="any"
+                    min={0}
+                    required
+                    value={editPayAmountUSD}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setEditPayAmountUSD(val);
+                      const num = parseFloat(val);
+                      if (!isNaN(num) && num >= 0) {
+                        setEditPayAmountBs(
+                          (Math.round(num * (editPayBcvRate || bcvRate || 1) * 100) / 100).toFixed(2)
+                        );
+                      }
+                    }}
+                    className="w-full px-3 py-2 bg-slate-50 border border-slate-300 rounded-xl text-sm font-mono font-bold text-slate-900"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">
+                    Equivalente (Bs)
+                  </label>
+                  <input
+                    type="number"
+                    step="any"
+                    min={0}
+                    value={editPayAmountBs}
+                    onChange={(e) => setEditPayAmountBs(e.target.value)}
+                    className="w-full px-3 py-2 bg-slate-50 border border-slate-300 rounded-xl text-sm font-mono font-semibold text-slate-800"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1.5">
+                  Forma de Pago
+                </label>
+                <div className="grid grid-cols-3 gap-2">
+                  {PAYMENT_CURRENCY_OPTIONS.map((opt) => (
+                    <button
+                      key={opt.currency}
+                      type="button"
+                      onClick={() => {
+                        setEditPayCurrency(opt.currency);
+                        setEditPayMethod(opt.defaultMethod);
+                      }}
+                      className={`p-2 rounded-xl border text-left transition-all cursor-pointer ${
+                        editPayCurrency === opt.currency
+                          ? 'bg-emerald-50 border-emerald-500 ring-1 ring-emerald-500/30'
+                          : 'bg-slate-50 border-slate-200 hover:bg-white'
+                      }`}
+                    >
+                      <div className="flex items-center gap-1.5">
+                        {renderCurrencyIcon(opt.currency)}
+                        <span className="text-xs font-bold text-slate-900">{opt.label}</span>
+                      </div>
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {editPayCurrency === 'BS' && (
+                <div>
+                  <label className="block text-xs font-semibold text-slate-600 mb-1">
+                    Canal en Bolívares:
+                  </label>
+                  <select
+                    value={editPayMethod}
+                    onChange={(e) => setEditPayMethod(e.target.value)}
+                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs"
+                  >
+                    {PAYMENT_CURRENCY_OPTIONS.find((o) => o.currency === 'BS')?.subMethods?.map(
+                      (m) => (
+                        <option key={m} value={m}>
+                          {m}
+                        </option>
+                      )
+                    )}
+                    {!PAYMENT_CURRENCY_OPTIONS.find((o) => o.currency === 'BS')?.subMethods?.includes(
+                      editPayMethod
+                    ) && <option value={editPayMethod}>{editPayMethod}</option>}
+                  </select>
+                </div>
+              )}
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-semibold text-slate-600 mb-1">
+                    Referencia / Comprobante
+                  </label>
+                  <input
+                    type="text"
+                    value={editPayReference}
+                    onChange={(e) => setEditPayReference(e.target.value)}
+                    placeholder="Ej: Ref 123456 / Hash"
+                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-mono"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-600 mb-1">
+                    Nota del abono
+                  </label>
+                  <input
+                    type="text"
+                    value={editPayNotes}
+                    onChange={(e) => setEditPayNotes(e.target.value)}
+                    placeholder="Opcional"
+                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs"
+                  />
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-3 border-t border-slate-200">
+                <div>
+                  {!confirmDeleteEditPay ? (
+                    <button
+                      type="button"
+                      onClick={() => setConfirmDeleteEditPay(true)}
+                      className="inline-flex items-center gap-1 px-3 py-2 text-xs font-semibold text-rose-600 hover:bg-rose-50 rounded-xl cursor-pointer"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                      <span>Eliminar abono</span>
+                    </button>
+                  ) : (
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={handleDeleteEditedPayment}
+                        className="px-3 py-1.5 bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold rounded-lg cursor-pointer"
+                      >
+                        Confirmar eliminar
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setConfirmDeleteEditPay(false)}
+                        className="px-2 py-1.5 text-xs text-slate-500 hover:text-slate-800 cursor-pointer"
+                      >
+                        No
+                      </button>
+                    </div>
+                  )}
+                </div>
+
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setEditingPaymentTarget(null)}
+                    className="px-4 py-2 text-xs font-semibold text-slate-600 hover:bg-slate-100 rounded-xl cursor-pointer"
+                  >
+                    Cancelar
+                  </button>
+                  <button
+                    type="submit"
+                    className="px-5 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold rounded-xl cursor-pointer shadow-sm"
+                  >
+                    Guardar y Actualizar Tesorería
+                  </button>
+                </div>
+              </div>
+            </form>
           </div>
         </div>
       )}

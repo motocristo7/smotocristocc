@@ -274,6 +274,7 @@ export type AppView =
   | 'admin_inventario'
   | 'admin_mayorista'
   | 'admin_taller'
+  | 'admin_tapiceria'
   | 'admin_comisiones'
   | 'admin_pedidos'
   | 'admin_clientes'

@@ -27,8 +27,10 @@ import {
   UserCog,
   LogIn,
   LogOut,
+  Scissors,
 } from 'lucide-react';
 
+import { isSeatUpholsteryOrder } from '../../types';
 import { productHasWholesaleTiers } from '../../utils/wholesalePricing';
 import { formatTime12h } from '../../utils/staffAnalytics';
 
@@ -77,8 +79,12 @@ export const AdminSidebar: React.FC = () => {
     (o) => o.status === 'PENDIENTE_PAGO' || o.status === 'EN_ALISTAMIENTO'
   ).length;
 
-  const activeWorkshopCount = serviceOrders.filter(
-    (o) => o.status !== 'ENTREGADA'
+  const activeMechanicCount = serviceOrders.filter(
+    (o) => !isSeatUpholsteryOrder(o) && o.status !== 'ENTREGADA'
+  ).length;
+
+  const activeUpholsteryCount = serviceOrders.filter(
+    (o) => isSeatUpholsteryOrder(o) && o.status !== 'ENTREGADA'
   ).length;
 
   const pendingCommissionsCount = serviceCommissions.filter(
@@ -170,10 +176,17 @@ export const AdminSidebar: React.FC = () => {
     },
     {
       view: 'admin_taller',
-      label: 'Órdenes de Taller',
-      shortLabel: 'Taller',
+      label: 'Taller de Mecánica',
+      shortLabel: 'Mecánica',
       icon: Wrench,
-      badge: activeWorkshopCount > 0 ? activeWorkshopCount : undefined,
+      badge: activeMechanicCount > 0 ? activeMechanicCount : undefined,
+    },
+    {
+      view: 'admin_tapiceria',
+      label: 'Tapicería de Asientos',
+      shortLabel: 'Tapicería',
+      icon: Scissors,
+      badge: activeUpholsteryCount > 0 ? activeUpholsteryCount : undefined,
     },
     {
       view: 'admin_comisiones',

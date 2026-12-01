@@ -21,6 +21,7 @@ import {
   PagoMovilAccountOption,
   PaymentCurrencyMode,
   getServiceOrderPaymentSummary,
+  isSeatUpholsteryOrder,
 } from '../../types';
 import {
   formatUSD,
@@ -2042,7 +2043,19 @@ const SeatPhotoUploader: React.FC<SeatPhotoUploaderProps> = ({
   );
 };
 
-export const ServiceOrdersView: React.FC = () => {
+export interface ServiceOrdersViewProps {
+  mode?: 'ALL' | 'MOTOCICLETA' | 'ASIENTO';
+}
+
+export const ServiceOrdersView: React.FC<ServiceOrdersViewProps> = ({ mode = 'ALL' }) => {
+  const isLockedMechanic = mode === 'MOTOCICLETA';
+  const isLockedUpholstery = mode === 'ASIENTO';
+  const lockedEntryType: ServiceOrderEntryType | null = isLockedMechanic
+    ? 'MOTOCICLETA'
+    : isLockedUpholstery
+    ? 'ASIENTO'
+    : null;
+
   const {
     serviceOrders,
     createServiceOrder,
@@ -2301,12 +2314,26 @@ export const ServiceOrdersView: React.FC = () => {
     'Personalización y Modificación',
   ];
 
+  const mechanicServiceTypes: WorkshopServiceType[] = serviceTypes.filter(
+    (t) => t !== 'Tapicería y Asientos'
+  );
+
+  const scopedServiceOrders = useMemo(() => {
+    if (isLockedMechanic) {
+      return serviceOrders.filter((order) => !isSeatUpholsteryOrder(order));
+    }
+    if (isLockedUpholstery) {
+      return serviceOrders.filter((order) => isSeatUpholsteryOrder(order));
+    }
+    return serviceOrders;
+  }, [serviceOrders, isLockedMechanic, isLockedUpholstery]);
+
   const filteredOrders = useMemo(() => {
-    return serviceOrders.filter((order) => {
+    return scopedServiceOrders.filter((order) => {
       if (statusFilter !== 'all' && order.status !== statusFilter) return false;
-      if (typeFilter !== 'all' && order.serviceType !== typeFilter) return false;
-      const orderEntryType: ServiceOrderEntryType = order.entryType || 'MOTOCICLETA';
-      if (entryTypeFilter !== 'all' && orderEntryType !== entryTypeFilter) return false;
+      if (!isLockedUpholstery && typeFilter !== 'all' && order.serviceType !== typeFilter) return false;
+      const orderEntryType: ServiceOrderEntryType = isSeatUpholsteryOrder(order) ? 'ASIENTO' : 'MOTOCICLETA';
+      if (!lockedEntryType && entryTypeFilter !== 'all' && orderEntryType !== entryTypeFilter) return false;
       if (paymentFilter !== 'all') {
         const paySummary = getServiceOrderPaymentSummary(order, rate);
         if (paySummary.paymentStatus !== paymentFilter) return false;
@@ -2319,14 +2346,26 @@ export const ServiceOrdersView: React.FC = () => {
           order.customerName.toLowerCase().includes(q) ||
           order.customerPhone.includes(q) ||
           order.motorcycle.plate.toLowerCase().includes(q) ||
+          order.motorcycle.brand.toLowerCase().includes(q) ||
           order.motorcycle.model.toLowerCase().includes(q) ||
+          (order.assignedTechnician || '').toLowerCase().includes(q) ||
           (orderEntryType === 'ASIENTO' && 'asiento'.includes(q))
         );
       }
 
       return true;
     });
-  }, [serviceOrders, statusFilter, typeFilter, entryTypeFilter, paymentFilter, searchTerm, rate]);
+  }, [
+    scopedServiceOrders,
+    statusFilter,
+    typeFilter,
+    entryTypeFilter,
+    paymentFilter,
+    searchTerm,
+    rate,
+    lockedEntryType,
+    isLockedUpholstery,
+  ]);
 
   const paymentOverview = useMemo(() => {
     let pendingCount = 0;
@@ -2695,7 +2734,8 @@ export const ServiceOrdersView: React.FC = () => {
     setTimeout(() => setEditSuccessMessage(null), 4000);
   };
 
-  const handleOpenNewOrderModal = (entryType: ServiceOrderEntryType = 'MOTOCICLETA') => {
+  const handleOpenNewOrderModal = (requestedType?: ServiceOrderEntryType) => {
+    const entryType: ServiceOrderEntryType = lockedEntryType || requestedType || 'MOTOCICLETA';
     setOrderForm({
       ...initialOrderForm,
       entryType,
@@ -3635,33 +3675,64 @@ export const ServiceOrdersView: React.FC = () => {
       {/* Header */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
-          <span className="text-xs font-bold text-amber-600 uppercase tracking-wider">
-            Taller Mecánico y Tapicería en Venezuela
+          <span
+            className={`text-xs font-bold uppercase tracking-wider ${
+              isLockedUpholstery ? 'text-purple-700' : 'text-amber-600'
+            }`}
+          >
+            {isLockedMechanic
+              ? 'Taller de Mecánica de Motos · Venezuela'
+              : isLockedUpholstery
+              ? 'Taller de Tapicería de Asientos · Venezuela'
+              : 'Taller Mecánico y Tapicería en Venezuela'}
           </span>
-          <h1 className="text-2xl font-bold font-display text-slate-900 mt-0.5">
-            Órdenes de Servicio y Reparaciones ($ y Bs)
+          <h1 className="text-2xl font-bold font-display text-slate-900 mt-0.5 flex items-center gap-2.5">
+            {isLockedUpholstery ? (
+              <span className="w-8 h-8 rounded-xl bg-purple-100 text-purple-700 inline-flex items-center justify-center shrink-0">
+                <Scissors className="w-4 h-4" />
+              </span>
+            ) : isLockedMechanic ? (
+              <span className="w-8 h-8 rounded-xl bg-amber-100 text-amber-700 inline-flex items-center justify-center shrink-0">
+                <Wrench className="w-4 h-4" />
+              </span>
+            ) : null}
+            <span>
+              {isLockedMechanic
+                ? 'Taller de Mecánica ($ y Bs)'
+                : isLockedUpholstery
+                ? 'Tapicería de Asientos de Motos ($ y Bs)'
+                : 'Órdenes de Servicio y Reparaciones ($ y Bs)'}
+            </span>
           </h1>
-          <p className="text-xs text-slate-500">
-            Registra motos, asigna repuestos y envía notificaciones por WhatsApp en cada fase a tasa oficial BCV (Bs. {rate.toFixed(2)}).
+          <p className="text-xs text-slate-500 mt-0.5">
+            {isLockedMechanic
+              ? `Administra el ingreso de motocicletas, diagnósticos, repuestos, mano de obra y avisos por WhatsApp a tasa oficial BCV (Bs. ${rate.toFixed(2)}).`
+              : isLockedUpholstery
+              ? `Administra las órdenes de tapizado de asientos de motos, fotos Antes/Después, abonos y facturas PDF a tasa oficial BCV (Bs. ${rate.toFixed(2)}).`
+              : `Registra motos, asigna repuestos y envía notificaciones por WhatsApp en cada fase a tasa oficial BCV (Bs. ${rate.toFixed(2)}).`}
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5 self-start sm:self-auto">
-          <button
-            onClick={() => handleOpenNewOrderModal('MOTOCICLETA')}
-            className="px-4 py-2.5 bg-slate-900 hover:bg-slate-800 text-white font-semibold text-xs rounded-xl shadow-xs transition-colors flex items-center gap-1.5 cursor-pointer"
-          >
-            <Plus className="w-4 h-4 text-amber-400" />
-            <span>Ingresar Motocicleta al Taller</span>
-          </button>
+          {!isLockedUpholstery && (
+            <button
+              onClick={() => handleOpenNewOrderModal('MOTOCICLETA')}
+              className="px-4 py-2.5 bg-slate-900 hover:bg-slate-800 text-white font-semibold text-xs rounded-xl shadow-xs transition-colors flex items-center gap-1.5 cursor-pointer"
+            >
+              <Plus className="w-4 h-4 text-amber-400" />
+              <span>Ingresar Motocicleta al Taller</span>
+            </button>
+          )}
 
-          <button
-            onClick={() => handleOpenNewOrderModal('ASIENTO')}
-            className="px-4 py-2.5 bg-purple-700 hover:bg-purple-800 text-white font-semibold text-xs rounded-xl shadow-xs transition-colors flex items-center gap-1.5 cursor-pointer"
-          >
-            <Scissors className="w-4 h-4 text-purple-200" />
-            <span>Ingresar Asiento</span>
-          </button>
+          {!isLockedMechanic && (
+            <button
+              onClick={() => handleOpenNewOrderModal('ASIENTO')}
+              className="px-4 py-2.5 bg-purple-700 hover:bg-purple-800 text-white font-semibold text-xs rounded-xl shadow-xs transition-colors flex items-center gap-1.5 cursor-pointer"
+            >
+              <Scissors className="w-4 h-4 text-purple-200" />
+              <span>{isLockedUpholstery ? 'Ingresar Asiento a Tapicería' : 'Ingresar Asiento'}</span>
+            </button>
+          )}
         </div>
       </div>
 
@@ -3690,21 +3761,29 @@ export const ServiceOrdersView: React.FC = () => {
               type="text"
               value={searchTerm}
               onChange={(e) => setSearchTerm(e.target.value)}
-              placeholder="Buscar por placa (ej. AE8C90G), cliente, número de orden o modelo..."
-              className="w-full pl-10 pr-4 py-2 text-xs rounded-lg border border-slate-200 bg-slate-50 focus:bg-white focus:outline-hidden focus:border-amber-500"
+              placeholder={
+                isLockedUpholstery
+                  ? 'Buscar por cliente, modelo de moto/asiento, número de orden o tapicero...'
+                  : 'Buscar por placa (ej. AE8C90G), cliente, número de orden, modelo o mecánico...'
+              }
+              className={`w-full pl-10 pr-4 py-2 text-xs rounded-lg border border-slate-200 bg-slate-50 focus:bg-white focus:outline-hidden ${
+                isLockedUpholstery ? 'focus:border-purple-500' : 'focus:border-amber-500'
+              }`}
             />
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            <select
-              value={entryTypeFilter}
-              onChange={(e) => setEntryTypeFilter(e.target.value as 'all' | ServiceOrderEntryType)}
-              className="text-xs p-2 rounded-lg border border-slate-200 bg-slate-50 font-semibold text-slate-800"
-            >
-              <option value="all">Motocicletas y Asientos</option>
-              <option value="MOTOCICLETA">Solo Motocicletas</option>
-              <option value="ASIENTO">Solo Asientos</option>
-            </select>
+            {!lockedEntryType && (
+              <select
+                value={entryTypeFilter}
+                onChange={(e) => setEntryTypeFilter(e.target.value as 'all' | ServiceOrderEntryType)}
+                className="text-xs p-2 rounded-lg border border-slate-200 bg-slate-50 font-semibold text-slate-800"
+              >
+                <option value="all">Motocicletas y Asientos</option>
+                <option value="MOTOCICLETA">Solo Motocicletas</option>
+                <option value="ASIENTO">Solo Asientos</option>
+              </select>
+            )}
 
             <select
               value={statusFilter}
@@ -3718,18 +3797,20 @@ export const ServiceOrdersView: React.FC = () => {
               <option value="ENTREGADA">4. Entregada</option>
             </select>
 
-            <select
-              value={typeFilter}
-              onChange={(e) => setTypeFilter(e.target.value)}
-              className="text-xs p-2 rounded-lg border border-slate-200 bg-slate-50 font-medium"
-            >
-              <option value="all">Todos los tipos</option>
-              {serviceTypes.map((t) => (
-                <option key={t} value={t}>
-                  {t}
-                </option>
-              ))}
-            </select>
+            {!isLockedUpholstery && (
+              <select
+                value={typeFilter}
+                onChange={(e) => setTypeFilter(e.target.value)}
+                className="text-xs p-2 rounded-lg border border-slate-200 bg-slate-50 font-medium"
+              >
+                <option value="all">Todos los trabajos</option>
+                {(isLockedMechanic ? mechanicServiceTypes : serviceTypes).map((t) => (
+                  <option key={t} value={t}>
+                    {t}
+                  </option>
+                ))}
+              </select>
+            )}
 
             <select
               value={paymentFilter}
@@ -3745,7 +3826,7 @@ export const ServiceOrdersView: React.FC = () => {
         </div>
 
         {/* Compact Payment Overview Strip */}
-        {serviceOrders.length > 0 && (
+        {scopedServiceOrders.length > 0 && (
           <div className="flex flex-wrap items-center justify-between gap-2 pt-2.5 border-t border-slate-100 text-xs">
             <div className="flex flex-wrap items-center gap-2">
               <button
@@ -3802,28 +3883,46 @@ export const ServiceOrdersView: React.FC = () => {
       <div className="space-y-4">
         {filteredOrders.length === 0 ? (
           <div className="bg-white rounded-xl border border-slate-200 p-12 text-center text-slate-500 text-xs">
-            {serviceOrders.length === 0 ? (
+            {scopedServiceOrders.length === 0 ? (
               <div className="space-y-3">
-                <Wrench className="w-10 h-10 text-slate-300 mx-auto" />
-                <p className="text-sm font-semibold text-slate-700">No hay órdenes de servicio en el taller</p>
+                {isLockedUpholstery ? (
+                  <Scissors className="w-10 h-10 text-purple-300 mx-auto" />
+                ) : (
+                  <Wrench className="w-10 h-10 text-slate-300 mx-auto" />
+                )}
+                <p className="text-sm font-semibold text-slate-700">
+                  {isLockedMechanic
+                    ? 'No hay órdenes en el Taller de Mecánica'
+                    : isLockedUpholstery
+                    ? 'No hay órdenes en el Taller de Tapicería de Asientos'
+                    : 'No hay órdenes de servicio en el taller'}
+                </p>
                 <p className="text-slate-400 max-w-sm mx-auto">
-                  Las órdenes por defecto han sido eliminadas. Las nuevas órdenes que registres quedarán guardadas permanentemente en el servidor.
+                  {isLockedMechanic
+                    ? 'Registra el ingreso de una motocicleta para controlar diagnósticos, repuestos, mano de obra y avisos por WhatsApp.'
+                    : isLockedUpholstery
+                    ? 'Registra un asiento para llevar control de fotos Antes/Después, trabajo de tapicería, abonos y factura de entrega.'
+                    : 'Las nuevas órdenes que registres quedarán guardadas permanentemente en el servidor.'}
                 </p>
                 <div className="flex flex-wrap items-center justify-center gap-2.5 pt-1">
-                  <button
-                    onClick={() => handleOpenNewOrderModal('MOTOCICLETA')}
-                    className="inline-flex items-center gap-2 px-4 py-2 bg-amber-500 hover:bg-amber-600 text-slate-950 font-bold rounded-lg text-xs transition-colors shadow-xs cursor-pointer"
-                  >
-                    <Plus className="w-4 h-4" />
-                    <span>Ingresar Motocicleta</span>
-                  </button>
-                  <button
-                    onClick={() => handleOpenNewOrderModal('ASIENTO')}
-                    className="inline-flex items-center gap-2 px-4 py-2 bg-purple-700 hover:bg-purple-800 text-white font-bold rounded-lg text-xs transition-colors shadow-xs cursor-pointer"
-                  >
-                    <Scissors className="w-4 h-4" />
-                    <span>Ingresar Asiento</span>
-                  </button>
+                  {!isLockedUpholstery && (
+                    <button
+                      onClick={() => handleOpenNewOrderModal('MOTOCICLETA')}
+                      className="inline-flex items-center gap-2 px-4 py-2 bg-amber-500 hover:bg-amber-600 text-slate-950 font-bold rounded-lg text-xs transition-colors shadow-xs cursor-pointer"
+                    >
+                      <Plus className="w-4 h-4" />
+                      <span>Ingresar Motocicleta</span>
+                    </button>
+                  )}
+                  {!isLockedMechanic && (
+                    <button
+                      onClick={() => handleOpenNewOrderModal('ASIENTO')}
+                      className="inline-flex items-center gap-2 px-4 py-2 bg-purple-700 hover:bg-purple-800 text-white font-bold rounded-lg text-xs transition-colors shadow-xs cursor-pointer"
+                    >
+                      <Scissors className="w-4 h-4" />
+                      <span>{isLockedUpholstery ? 'Ingresar Asiento a Tapicería' : 'Ingresar Asiento'}</span>
+                    </button>
+                  )}
                 </div>
               </div>
             ) : (
@@ -4525,33 +4624,35 @@ export const ServiceOrdersView: React.FC = () => {
             </div>
 
             <form onSubmit={handleCreateOrder} className="p-6 overflow-y-auto space-y-5 text-xs">
-              {/* Entry Type Switcher (Motocicleta vs Asiento) */}
-              <div className="grid grid-cols-2 gap-2 p-1.5 bg-slate-100 rounded-xl border border-slate-200">
-                <button
-                  type="button"
-                  onClick={() => handleSwitchNewOrderEntryType('MOTOCICLETA')}
-                  className={`py-2 px-3 rounded-lg font-bold text-xs flex items-center justify-center gap-2 transition-colors cursor-pointer ${
-                    orderForm.entryType === 'MOTOCICLETA'
-                      ? 'bg-slate-900 text-white shadow-xs'
-                      : 'text-slate-600 hover:text-slate-900'
-                  }`}
-                >
-                  <Wrench className={`w-4 h-4 ${orderForm.entryType === 'MOTOCICLETA' ? 'text-amber-400' : ''}`} />
-                  <span>Ingresar Motocicleta</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => handleSwitchNewOrderEntryType('ASIENTO')}
-                  className={`py-2 px-3 rounded-lg font-bold text-xs flex items-center justify-center gap-2 transition-colors cursor-pointer ${
-                    orderForm.entryType === 'ASIENTO'
-                      ? 'bg-purple-700 text-white shadow-xs'
-                      : 'text-slate-600 hover:text-slate-900'
-                  }`}
-                >
-                  <Scissors className={`w-4 h-4 ${orderForm.entryType === 'ASIENTO' ? 'text-purple-200' : ''}`} />
-                  <span>Ingresar Asiento</span>
-                </button>
-              </div>
+              {/* Entry Type Switcher (only shown when view is not locked to a single workshop) */}
+              {!lockedEntryType && (
+                <div className="grid grid-cols-2 gap-2 p-1.5 bg-slate-100 rounded-xl border border-slate-200">
+                  <button
+                    type="button"
+                    onClick={() => handleSwitchNewOrderEntryType('MOTOCICLETA')}
+                    className={`py-2 px-3 rounded-lg font-bold text-xs flex items-center justify-center gap-2 transition-colors cursor-pointer ${
+                      orderForm.entryType === 'MOTOCICLETA'
+                        ? 'bg-slate-900 text-white shadow-xs'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    <Wrench className={`w-4 h-4 ${orderForm.entryType === 'MOTOCICLETA' ? 'text-amber-400' : ''}`} />
+                    <span>Ingresar Motocicleta</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleSwitchNewOrderEntryType('ASIENTO')}
+                    className={`py-2 px-3 rounded-lg font-bold text-xs flex items-center justify-center gap-2 transition-colors cursor-pointer ${
+                      orderForm.entryType === 'ASIENTO'
+                        ? 'bg-purple-700 text-white shadow-xs'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    <Scissors className={`w-4 h-4 ${orderForm.entryType === 'ASIENTO' ? 'text-purple-200' : ''}`} />
+                    <span>Ingresar Asiento</span>
+                  </button>
+                </div>
+              )}
 
               {newOrderError && (
                 <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 flex items-center justify-between gap-2 text-xs font-medium">
@@ -4789,7 +4890,7 @@ export const ServiceOrdersView: React.FC = () => {
                       onChange={(e) => setOrderForm({ ...orderForm, serviceType: e.target.value as WorkshopServiceType })}
                       className="w-full p-2.5 rounded-lg border border-slate-200 bg-slate-50 font-bold text-amber-700"
                     >
-                      {serviceTypes.map((t) => (
+                      {(isLockedMechanic ? mechanicServiceTypes : serviceTypes).map((t) => (
                         <option key={t} value={t}>
                           {t}
                         </option>

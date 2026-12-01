@@ -200,7 +200,8 @@ const AppContent: React.FC = () => {
                     {currentView === 'admin_tesoreria' && <TreasuryFinanceView />}
                     {currentView === 'admin_inventario' && <InventoryView />}
                     {currentView === 'admin_mayorista' && <WholesalePricingView />}
-                    {currentView === 'admin_taller' && <ServiceOrdersView />}
+                    {currentView === 'admin_taller' && <ServiceOrdersView key="mecanica" mode="MOTOCICLETA" />}
+                    {currentView === 'admin_tapiceria' && <ServiceOrdersView key="tapiceria" mode="ASIENTO" />}
                     {currentView === 'admin_comisiones' && <CommissionsView />}
                     {currentView === 'admin_pedidos' && <OrdersView />}
                     {currentView === 'admin_clientes' && <CustomersView />}

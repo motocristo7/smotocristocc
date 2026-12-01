@@ -12,6 +12,7 @@ export type AdminModuleId =
   | 'admin_inventario'
   | 'admin_mayorista'
   | 'admin_taller'
+  | 'admin_tapiceria'
   | 'admin_comisiones'
   | 'admin_pedidos'
   | 'admin_clientes'
@@ -35,7 +36,8 @@ export const ADMIN_MODULES_CATALOG: AdminModuleCatalogItem[] = [
   { id: 'admin_clientes', label: 'Clientes y Motos', description: 'Consultar y registrar clientes y motocicletas' },
   { id: 'admin_inventario', label: 'Inventario', description: 'Ver y actualizar repuestos, precios y stock' },
   { id: 'admin_mayorista', label: 'Precios al Mayor', description: 'Configurar descuentos por volumen' },
-  { id: 'admin_taller', label: 'Órdenes de Taller', description: 'Recibir motos/asientos y actualizar estado de reparación' },
+  { id: 'admin_taller', label: 'Taller de Mecánica', description: 'Recibir motocicletas y gestionar órdenes de reparación mecánica' },
+  { id: 'admin_tapiceria', label: 'Tapicería de Asientos', description: 'Recibir asientos de motos, fotos Antes/Después y órdenes de tapizado' },
   { id: 'admin_comisiones', label: 'Comisiones de Taller', description: 'Revisar trabajos y comisiones de técnicos' },
   { id: 'admin_compras', label: 'Compras y Proveedores', description: 'Registrar compras de mercancía y proveedores' },
   { id: 'admin_gastos', label: 'Gastos Operativos', description: 'Registrar egresos y gastos diarios' },
@@ -60,9 +62,15 @@ export const STAFF_ROLE_PRESETS: StaffRolePreset[] = [
   },
   {
     id: 'taller_mecanico',
-    label: 'Mecánico / Tapicero',
-    defaultPosition: 'Mecánico / Tapicero',
+    label: 'Mecánico de Taller',
+    defaultPosition: 'Mecánico',
     modules: ['admin_taller', 'admin_tareas', 'admin_inventario', 'admin_clientes'],
+  },
+  {
+    id: 'taller_tapiceria',
+    label: 'Tapicero de Asientos',
+    defaultPosition: 'Tapicero',
+    modules: ['admin_tapiceria', 'admin_tareas', 'admin_clientes'],
   },
   {
     id: 'almacen_despacho',
@@ -85,6 +93,7 @@ export const STAFF_ROLE_PRESETS: StaffRolePreset[] = [
       'admin_inventario',
       'admin_mayorista',
       'admin_taller',
+      'admin_tapiceria',
       'admin_comisiones',
       'admin_compras',
       'admin_gastos',
@@ -547,6 +556,12 @@ export interface ServiceOrder {
   createdAt: string;
   updatedAt: string;
   notes?: string;
+}
+
+export function isSeatUpholsteryOrder(
+  order: Pick<ServiceOrder, 'entryType' | 'serviceType'>
+): boolean {
+  return order.entryType === 'ASIENTO' || (!order.entryType && order.serviceType === 'Tapicería y Asientos');
 }
 
 export function getServiceOrderPaymentSummary(

@@ -400,6 +400,7 @@ export const TreasuryFinanceView: React.FC = () => {
     recordTreasuryMovement,
     recordUsdtPurchase,
     recordBankTransfer,
+    updateTreasuryMovement,
     deleteTreasuryMovement,
     importUnpaidPurchaseOrdersToCommitments,
     totalLiquidityUSD,
@@ -530,6 +531,106 @@ export const TreasuryFinanceView: React.FC = () => {
   const [transferReference, setTransferReference] = useState('');
   const [transferNotes, setTransferNotes] = useState('');
   const [transferError, setTransferError] = useState('');
+
+  // Edit Existing Movement Modal (Editar Movimiento Reciente de Tesorería)
+  const [editingMovement, setEditingMovement] = useState<TreasuryMovement | null>(null);
+  const [editMovType, setEditMovType] = useState<TreasuryMovementType>('GASTO');
+  const [editMovAccountId, setEditMovAccountId] = useState('');
+  const [editMovDate, setEditMovDate] = useState(todayStr);
+  const [editMovCategory, setEditMovCategory] = useState('');
+  const [editMovDescription, setEditMovDescription] = useState('');
+  const [editMovInputCurrency, setEditMovInputCurrency] = useState<'USD' | 'BS' | 'USDT'>('USD');
+  const [editMovAmountInput, setEditMovAmountInput] = useState('');
+  const [editMovBcvRate, setEditMovBcvRate] = useState('');
+  const [editMovReference, setEditMovReference] = useState('');
+  const [editMovNotes, setEditMovNotes] = useState('');
+  const [editMovError, setEditMovError] = useState('');
+
+  const openEditMovementModal = (mv: TreasuryMovement) => {
+    const linkedAcc = treasuryAccounts.find((a) => a.id === mv.accountId);
+    const defaultCurr: 'USD' | 'BS' | 'USDT' = linkedAcc?.currency || 'USD';
+    const initialAmt =
+      defaultCurr === 'BS' ? Number(mv.amountBs || 0) : Number(mv.amountUSD || 0);
+    setEditingMovement(mv);
+    setEditMovType(mv.type);
+    setEditMovAccountId(mv.accountId || treasuryAccounts[0]?.id || '');
+    setEditMovDate(mv.date || todayStr);
+    setEditMovCategory(mv.category || '');
+    setEditMovDescription(mv.description || '');
+    setEditMovInputCurrency(defaultCurr);
+    setEditMovAmountInput(initialAmt > 0 ? String(Math.round(initialAmt * 100) / 100) : '');
+    setEditMovBcvRate(String(mv.bcvRate > 0 ? mv.bcvRate : bcvRate));
+    setEditMovReference(mv.reference || '');
+    setEditMovNotes(mv.notes || '');
+    setEditMovError('');
+  };
+
+  const handleEditMovementAccountChange = (nextAccId: string) => {
+    setEditMovAccountId(nextAccId);
+    const nextAcc = treasuryAccounts.find((a) => a.id === nextAccId);
+    const rateNum = parseFloat(editMovBcvRate) || bcvRate;
+    const currentVal = parseFloat(editMovAmountInput) || 0;
+    if (nextAcc && nextAcc.currency !== editMovInputCurrency) {
+      if (currentVal > 0 && rateNum > 0) {
+        if (editMovInputCurrency === 'BS' && nextAcc.currency !== 'BS') {
+          setEditMovAmountInput((currentVal / rateNum).toFixed(2));
+        } else if (editMovInputCurrency !== 'BS' && nextAcc.currency === 'BS') {
+          setEditMovAmountInput((currentVal * rateNum).toFixed(2));
+        }
+      }
+      setEditMovInputCurrency(nextAcc.currency);
+    }
+  };
+
+  const handleSaveEditMovement = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingMovement) return;
+    setEditMovError('');
+
+    if (!editMovAccountId) {
+      setEditMovError('Selecciona la cuenta o banco.');
+      return;
+    }
+    const amt = parseFloat(editMovAmountInput);
+    if (!Number.isFinite(amt) || amt <= 0) {
+      setEditMovError('Ingresa un monto válido mayor a 0.');
+      return;
+    }
+    if (!editMovDescription.trim()) {
+      setEditMovError('Ingresa el concepto o descripción del movimiento.');
+      return;
+    }
+    const parsedRate = parseFloat(editMovBcvRate);
+    const effectiveRate = Number.isFinite(parsedRate) && parsedRate > 0 ? parsedRate : bcvRate;
+
+    const result = updateTreasuryMovement(editingMovement.id, {
+      date: editMovDate || todayStr,
+      type: editMovType,
+      accountId: editMovAccountId,
+      category: editMovCategory.trim() || editingMovement.category,
+      description: editMovDescription.trim(),
+      amountInput: amt,
+      inputCurrency: editMovInputCurrency,
+      bcvRate: effectiveRate,
+      reference: editMovReference.trim() || undefined,
+      notes: editMovNotes.trim() || undefined,
+    });
+
+    if (!result) {
+      setEditMovError('No se pudo actualizar el movimiento. Verifica la cuenta y el monto.');
+      return;
+    }
+
+    const accountSwitchMsg = result.previousAccount
+      ? ` Saldo revertido en ${result.previousAccount.name} y aplicado en ${result.account.name}.`
+      : ` Saldo recalculado en ${result.account.name}.`;
+
+    setEditingMovement(null);
+    showBanner(
+      'success',
+      `Movimiento ${result.movement.movementNumber} actualizado.${accountSwitchMsg}`
+    );
+  };
 
   // Inline new category inside Commitment modal
   const [showInlineNewCmtCat, setShowInlineNewCmtCat] = useState(false);
@@ -2938,20 +3039,30 @@ export const TreasuryFinanceView: React.FC = () => {
                       </td>
 
                       <td className="py-3 px-3 text-right whitespace-nowrap">
-                        <button
-                          type="button"
-                          onClick={() => {
-                            deleteTreasuryMovement(mv.id, true);
-                            showBanner(
-                              'info',
-                              `Movimiento ${mv.movementNumber} eliminado y saldo revertido.`
-                            );
-                          }}
-                          className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 cursor-pointer"
-                          title="Eliminar movimiento y revertir saldo de cuenta"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
+                        <div className="inline-flex items-center gap-1">
+                          <button
+                            type="button"
+                            onClick={() => openEditMovementModal(mv)}
+                            className="p-1.5 rounded-lg text-slate-500 hover:text-amber-700 hover:bg-amber-50 cursor-pointer transition-colors"
+                            title="Editar movimiento (cambiar banco/cuenta, monto, tipo, fecha o concepto)"
+                          >
+                            <Pencil className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              deleteTreasuryMovement(mv.id, true);
+                              showBanner(
+                                'info',
+                                `Movimiento ${mv.movementNumber} eliminado y saldo revertido.`
+                              );
+                            }}
+                            className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 cursor-pointer transition-colors"
+                            title="Eliminar movimiento y revertir saldo de cuenta"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
                       </td>
                     </tr>
                   );
@@ -5233,6 +5344,301 @@ export const TreasuryFinanceView: React.FC = () => {
           </div>
         </div>
       )}
+      {/* Modal: Edit Existing Treasury Movement */}
+      {editingMovement && (() => {
+        const selectedEditAcc = treasuryAccounts.find((a) => a.id === editMovAccountId);
+        const origAcc = treasuryAccounts.find((a) => a.id === editingMovement.accountId);
+        const rateNum = parseFloat(editMovBcvRate) || bcvRate;
+        const amtNum = parseFloat(editMovAmountInput) || 0;
+        const previewUSD =
+          amtNum > 0
+            ? editMovInputCurrency === 'BS'
+              ? Math.round((amtNum / rateNum) * 100) / 100
+              : Math.round(amtNum * 100) / 100
+            : 0;
+        const previewBs =
+          amtNum > 0
+            ? editMovInputCurrency === 'BS'
+              ? Math.round(amtNum * 100) / 100
+              : Math.round(previewUSD * rateNum * 100) / 100
+            : 0;
+        const isSwitchingAccount = Boolean(
+          selectedEditAcc && editingMovement.accountId !== selectedEditAcc.id
+        );
+        const categorySuggestions = Array.from(
+          new Set([
+            ...(editMovType === 'INGRESO' ? incomeCategories : expenseCategories),
+            editingMovement.category,
+          ].filter(Boolean))
+        );
+
+        return (
+          <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4">
+            <div className="bg-white rounded-2xl border border-slate-200 w-full max-w-lg shadow-2xl overflow-hidden max-h-[92vh] flex flex-col">
+              <div className="px-5 py-4 border-b border-slate-200 bg-slate-900 text-white flex items-center justify-between shrink-0">
+                <div className="flex items-center gap-2.5">
+                  <div className="w-8 h-8 rounded-lg bg-amber-500/20 border border-amber-400/30 flex items-center justify-center text-amber-400">
+                    <Pencil className="w-4 h-4" />
+                  </div>
+                  <div>
+                    <h3 className="text-sm font-bold">
+                      Editar Movimiento {editingMovement.movementNumber}
+                    </h3>
+                    <p className="text-[11px] text-slate-300">
+                      Cambia el banco/cuenta, monto, tipo, fecha o concepto; los saldos se recalculan solos.
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setEditingMovement(null)}
+                  className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <form onSubmit={handleSaveEditMovement} className="p-5 overflow-y-auto space-y-4 text-xs">
+                {editMovError && (
+                  <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 font-medium flex items-center gap-2">
+                    <AlertTriangle className="w-4 h-4 shrink-0" />
+                    <span>{editMovError}</span>
+                  </div>
+                )}
+
+                {(editingMovement.expenseId ||
+                  editingMovement.purchaseOrderId ||
+                  editingMovement.commitmentId) && (
+                  <div className="p-3 rounded-xl bg-blue-50 border border-blue-200 text-blue-900 text-[11px] flex items-start gap-2">
+                    <ShieldCheck className="w-4 h-4 text-blue-600 shrink-0 mt-0.5" />
+                    <span>
+                      Este movimiento está vinculado a{' '}
+                      <strong>
+                        {editingMovement.purchaseOrderId
+                          ? 'un abono de Orden de Compra'
+                          : editingMovement.expenseId
+                            ? 'un Gasto Operativo'
+                            : 'un Pago Planificado'}
+                      </strong>
+                      . Al guardar los cambios, también se actualizarán el banco y el monto en ese registro.
+                    </span>
+                  </div>
+                )}
+
+                {/* Movement Type */}
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1.5">
+                    Tipo de Movimiento
+                  </label>
+                  <div className="grid grid-cols-3 gap-2">
+                    {(
+                      [
+                        { id: 'GASTO', label: 'Gasto / Salida' },
+                        { id: 'INGRESO', label: 'Ingreso / Entrada' },
+                        { id: 'PAGO_PLANIFICADO', label: 'Pago Planificado' },
+                      ] as const
+                    ).map((opt) => (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => setEditMovType(opt.id)}
+                        className={`py-2 px-2.5 rounded-xl text-[11px] font-bold border transition-colors cursor-pointer ${
+                          editMovType === opt.id
+                            ? opt.id === 'INGRESO'
+                              ? 'bg-emerald-600 text-white border-emerald-600'
+                              : opt.id === 'PAGO_PLANIFICADO'
+                                ? 'bg-blue-600 text-white border-blue-600'
+                                : 'bg-rose-600 text-white border-rose-600'
+                            : 'bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100'
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {/* Account / Bank Selector */}
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">
+                    Banco / Cuenta de Tesorería *
+                  </label>
+                  <select
+                    value={editMovAccountId}
+                    onChange={(e) => handleEditMovementAccountChange(e.target.value)}
+                    className="w-full px-3 py-2.5 rounded-xl border border-slate-300 bg-white font-semibold text-slate-900 focus:outline-none focus:ring-2 focus:ring-amber-500/30"
+                    required
+                  >
+                    <option value="">Selecciona una cuenta...</option>
+                    {treasuryAccounts.map((acc) => (
+                      <option key={acc.id} value={acc.id}>
+                        {acc.name} ({acc.currency}) — Saldo actual:{' '}
+                        {acc.currency === 'BS'
+                          ? formatBs(acc.nativeBalance)
+                          : acc.currency === 'USDT'
+                            ? `${(acc.nativeBalance || 0).toFixed(2)} USDT`
+                            : formatUSD(acc.nativeBalance)}
+                      </option>
+                    ))}
+                  </select>
+                  {isSwitchingAccount && selectedEditAcc && (
+                    <p className="mt-1.5 text-[11px] text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-2.5 py-1.5 font-medium">
+                      Cambio de cuenta: se revertirá el saldo en{' '}
+                      <strong>{origAcc?.name || editingMovement.accountName}</strong> y se aplicará en{' '}
+                      <strong>{selectedEditAcc.name}</strong>.
+                    </p>
+                  )}
+                </div>
+
+                {/* Amount, Currency & Rate */}
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  <div>
+                    <label className="block font-semibold text-slate-700 mb-1">Moneda</label>
+                    <select
+                      value={editMovInputCurrency}
+                      onChange={(e) =>
+                        setEditMovInputCurrency(e.target.value as 'USD' | 'BS' | 'USDT')
+                      }
+                      className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-slate-50 font-bold text-slate-800"
+                    >
+                      <option value="USD">Dólares ($)</option>
+                      <option value="BS">Bolívares (Bs)</option>
+                      <option value="USDT">USDT</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block font-semibold text-slate-700 mb-1">
+                      Monto ({editMovInputCurrency}) *
+                    </label>
+                    <input
+                      type="number"
+                      step="0.01"
+                      min="0.01"
+                      required
+                      value={editMovAmountInput}
+                      onChange={(e) => setEditMovAmountInput(e.target.value)}
+                      className="w-full px-3 py-2 rounded-xl border border-slate-300 font-mono font-bold text-slate-900 focus:outline-none focus:ring-2 focus:ring-amber-500/30"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-semibold text-slate-700 mb-1">Tasa BCV</label>
+                    <input
+                      type="number"
+                      step="0.01"
+                      min="0.01"
+                      value={editMovBcvRate}
+                      onChange={(e) => setEditMovBcvRate(e.target.value)}
+                      className="w-full px-3 py-2 rounded-xl border border-slate-200 font-mono text-slate-800"
+                    />
+                  </div>
+                </div>
+
+                {amtNum > 0 && (
+                  <div className="rounded-xl bg-slate-50 border border-slate-200 px-3.5 py-2.5 flex items-center justify-between text-[11px]">
+                    <span className="text-slate-600 font-medium">Equivalente recalculado:</span>
+                    <div className="font-mono font-bold text-slate-900">
+                      <span>{formatUSD(previewUSD)}</span>
+                      <span className="text-slate-400 mx-1.5">·</span>
+                      <span className="text-blue-700">{formatBs(previewBs)}</span>
+                    </div>
+                  </div>
+                )}
+
+                {/* Date & Category */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block font-semibold text-slate-700 mb-1">Fecha *</label>
+                    <input
+                      type="date"
+                      required
+                      value={editMovDate}
+                      onChange={(e) => setEditMovDate(e.target.value)}
+                      className="w-full px-3 py-2 rounded-xl border border-slate-200 font-mono text-slate-800"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-semibold text-slate-700 mb-1">Categoría</label>
+                    <input
+                      type="text"
+                      list="edit-movement-categories-list"
+                      value={editMovCategory}
+                      onChange={(e) => setEditMovCategory(e.target.value)}
+                      placeholder="Ej: Pago a Proveedores, Servicios..."
+                      className="w-full px-3 py-2 rounded-xl border border-slate-200 text-slate-800"
+                    />
+                    <datalist id="edit-movement-categories-list">
+                      {categorySuggestions.map((cat) => (
+                        <option key={cat} value={cat} />
+                      ))}
+                    </datalist>
+                  </div>
+                </div>
+
+                {/* Concept / Description */}
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">
+                    Concepto / Descripción *
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={editMovDescription}
+                    onChange={(e) => setEditMovDescription(e.target.value)}
+                    placeholder="Descripción del movimiento..."
+                    className="w-full px-3 py-2 rounded-xl border border-slate-200 text-slate-900 font-medium"
+                  />
+                </div>
+
+                {/* Reference & Notes */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block font-semibold text-slate-700 mb-1">
+                      Referencia (Opcional)
+                    </label>
+                    <input
+                      type="text"
+                      value={editMovReference}
+                      onChange={(e) => setEditMovReference(e.target.value)}
+                      placeholder="Ej: 00482910"
+                      className="w-full px-3 py-2 rounded-xl border border-slate-200 font-mono"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-semibold text-slate-700 mb-1">
+                      Notas (Opcional)
+                    </label>
+                    <input
+                      type="text"
+                      value={editMovNotes}
+                      onChange={(e) => setEditMovNotes(e.target.value)}
+                      placeholder="Observaciones adicionales..."
+                      className="w-full px-3 py-2 rounded-xl border border-slate-200"
+                    />
+                  </div>
+                </div>
+
+                {/* Actions */}
+                <div className="flex items-center justify-end gap-2 pt-3 border-t border-slate-200">
+                  <button
+                    type="button"
+                    onClick={() => setEditingMovement(null)}
+                    className="px-4 py-2 rounded-xl border border-slate-200 hover:bg-slate-50 text-slate-700 font-semibold cursor-pointer"
+                  >
+                    Cancelar
+                  </button>
+                  <button
+                    type="submit"
+                    className="px-4 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white font-bold inline-flex items-center gap-1.5 shadow-xs cursor-pointer"
+                  >
+                    <Check className="w-3.5 h-3.5 text-amber-400" />
+                    <span>Guardar Cambios</span>
+                  </button>
+                </div>
+              </form>
+            </div>
+          </div>
+        );
+      })()}
     </div>
   );
 };

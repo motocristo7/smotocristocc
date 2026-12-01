@@ -789,6 +789,25 @@ interface AppContextType {
     commissionBs: number;
     commissionUSD: number;
   } | null;
+  updateTreasuryMovement: (
+    id: string,
+    data: {
+      date: string;
+      type: TreasuryMovementType;
+      accountId: string;
+      category: string;
+      description: string;
+      amountInput: number;
+      inputCurrency?: 'USD' | 'BS' | 'USDT';
+      bcvRate?: number;
+      reference?: string;
+      notes?: string;
+    }
+  ) => {
+    movement: TreasuryMovement;
+    account: TreasuryAccount;
+    previousAccount?: TreasuryAccount;
+  } | null;
   deleteTreasuryMovement: (id: string, revertAccountBalance?: boolean) => void;
   importUnpaidPurchaseOrdersToCommitments: () => number;
   totalLiquidityUSD: number;
@@ -13127,6 +13146,249 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
     };
   };
 
+  const updateTreasuryMovement: AppContextType['updateTreasuryMovement'] = (id, data) => {
+    const existing = treasuryMovementsRef.current.find((m) => m.id === id);
+    if (!existing) return null;
+
+    const targetAccountExists = treasuryAccountsRef.current.find((a) => a.id === data.accountId);
+    if (!targetAccountExists) return null;
+
+    const rawInput = Math.max(0, Number(data.amountInput) || 0);
+    if (rawInput <= 0) return null;
+
+    // 1. Revert previous movement impact on its original account
+    let previousAccount: TreasuryAccount | undefined;
+    const oldAccount = treasuryAccountsRef.current.find((a) => a.id === existing.accountId);
+    if (oldAccount) {
+      const revertSign = existing.type === 'INGRESO' ? -1 : 1;
+      const oldRate = existing.bcvRate || settingsRef.current.bcvRate || 1;
+      const explicitNativeRevert =
+        oldAccount.currency === 'BS' && Number(existing.amountBs) > 0
+          ? revertSign * Number(existing.amountBs)
+          : revertSign * (Number(existing.amountUSD) || 0);
+      previousAccount = applyAccountDelta(
+        oldAccount,
+        revertSign * (Number(existing.amountUSD) || 0),
+        oldRate,
+        explicitNativeRevert
+      );
+    }
+
+    // 2. Re-fetch target account from ref (already reflects reversal if same account) and apply new impact
+    const freshTargetAccount = treasuryAccountsRef.current.find((a) => a.id === data.accountId);
+    if (!freshTargetAccount) return null;
+
+    const newRate =
+      Number(data.bcvRate) > 0
+        ? Number(data.bcvRate)
+        : existing.bcvRate || settingsRef.current.bcvRate || 1;
+    const effectiveCurrency = data.inputCurrency || freshTargetAccount.currency;
+    const newAmountUSD =
+      effectiveCurrency === 'BS'
+        ? Math.round((rawInput / newRate) * 100) / 100
+        : Math.round(rawInput * 100) / 100;
+    const newAmountBs =
+      effectiveCurrency === 'BS'
+        ? Math.round(rawInput * 100) / 100
+        : Math.round(newAmountUSD * newRate * 100) / 100;
+
+    const newSign = data.type === 'INGRESO' ? 1 : -1;
+    const explicitNativeDelta =
+      freshTargetAccount.currency === 'BS' && effectiveCurrency === 'BS'
+        ? newSign * Math.round(rawInput * 100) / 100
+        : freshTargetAccount.currency !== 'BS' && effectiveCurrency !== 'BS'
+          ? newSign * Math.round(rawInput * 100) / 100
+          : undefined;
+
+    const updatedAccount = applyAccountDelta(
+      freshTargetAccount,
+      newSign * newAmountUSD,
+      newRate,
+      explicitNativeDelta
+    );
+
+    const now = new Date().toISOString();
+    const updatedMovement: TreasuryMovement = {
+      ...existing,
+      date: data.date || existing.date,
+      type: data.type,
+      accountId: updatedAccount.id,
+      accountName: updatedAccount.name,
+      accountGroup: updatedAccount.group,
+      category:
+        data.category.trim() ||
+        (data.type === 'INGRESO' ? 'Ingreso Operativo' : 'Gasto Operativo'),
+      description: data.description.trim() || existing.description,
+      amountUSD: newAmountUSD,
+      bcvRate: newRate,
+      amountBs: newAmountBs,
+      reference: data.reference?.trim() || undefined,
+      notes: data.notes?.trim() || undefined,
+      salaryAdvanceAppliedUSD:
+        existing.salaryAdvanceCommitmentId && !existing.expenseId
+          ? newAmountUSD
+          : existing.salaryAdvanceAppliedUSD,
+      updatedAt: now,
+    };
+
+    pendingSyncTreasuryMovementIdsRef.current.add(updatedMovement.id);
+    const nextMovements = treasuryMovementsRef.current
+      .map((m) => (m.id === updatedMovement.id ? updatedMovement : m))
+      .sort(
+        (a, b) =>
+          (b.date || b.createdAt || '').localeCompare(a.date || a.createdAt || '') ||
+          (b.createdAt || '').localeCompare(a.createdAt || '')
+      );
+    treasuryMovementsRef.current = nextMovements;
+    setTreasuryMovements(nextMovements);
+    try {
+      safeSetStorageItem(STORAGE_KEYS.TREASURY_MOVEMENTS, JSON.stringify(nextMovements));
+    } catch {}
+    syncTreasuryMovementToFirestore(updatedMovement)
+      .then(() => pendingSyncTreasuryMovementIdsRef.current.delete(updatedMovement.id))
+      .catch(() => {});
+
+    // 3. Keep linked BusinessExpense synchronized if applicable
+    if (existing.expenseId) {
+      const linkedExp = expensesRef.current.find(
+        (ex) => ex.id === existing.expenseId && ex.treasuryMovementId === existing.id
+      );
+      if (linkedExp) {
+        const mapped = mapAccountToExpensePayment(updatedAccount);
+        const syncedExp: BusinessExpense = {
+          ...linkedExp,
+          date: updatedMovement.date,
+          category: updatedMovement.category,
+          description: updatedMovement.description,
+          amountUSD: newAmountUSD,
+          amountBs: newAmountBs,
+          bcvRate: newRate,
+          paymentCurrencyType: mapped.currencyType,
+          paymentMethod: mapped.method,
+          reference: updatedMovement.reference,
+          notes: updatedMovement.notes,
+          treasuryAccountId: updatedAccount.id,
+          treasuryAccountName: updatedAccount.name,
+          updatedAt: now,
+        };
+        pendingSyncExpenseIdsRef.current.add(syncedExp.id);
+        const nextExpenses = expensesRef.current.map((ex) =>
+          ex.id === syncedExp.id ? syncedExp : ex
+        );
+        expensesRef.current = nextExpenses;
+        setExpenses(nextExpenses);
+        try {
+          safeSetStorageItem(STORAGE_KEYS.EXPENSES, JSON.stringify(nextExpenses));
+        } catch {}
+        syncExpenseToFirestore(syncedExp)
+          .then(() => pendingSyncExpenseIdsRef.current.delete(syncedExp.id))
+          .catch(() => {});
+      }
+    }
+
+    // 4. Keep linked PurchaseOrder abono synchronized if applicable
+    if (existing.purchaseOrderId) {
+      const linkedPo = purchaseOrdersRef.current.find((po) => po.id === existing.purchaseOrderId);
+      if (linkedPo && (linkedPo.payments || []).length > 0) {
+        let poChanged = false;
+        const nextPoPayments = (linkedPo.payments || []).map((p) => {
+          if (
+            p.treasuryMovementId === existing.id ||
+            (existing.purchasePaymentId && p.id === existing.purchasePaymentId)
+          ) {
+            poChanged = true;
+            return {
+              ...p,
+              date: updatedMovement.date,
+              amountUSD: newAmountUSD,
+              amountBs: newAmountBs,
+              bcvRate: newRate,
+              reference: updatedMovement.reference,
+              notes: updatedMovement.notes,
+              treasuryAccountId: updatedAccount.id,
+              treasuryAccountName: updatedAccount.name,
+              deductedFromTreasury: true,
+            };
+          }
+          return p;
+        });
+
+        if (poChanged) {
+          const nextPaidUSD =
+            Math.round(nextPoPayments.reduce((s, p) => s + (Number(p.amountUSD) || 0), 0) * 100) /
+            100;
+          const nextStatus: PurchaseOrder['paymentStatus'] =
+            nextPaidUSD <= 0.009
+              ? 'PENDIENTE'
+              : nextPaidUSD + 0.01 >= linkedPo.totalUSD
+                ? 'PAGADO'
+                : 'PARCIAL';
+          const updatedPo: PurchaseOrder = {
+            ...linkedPo,
+            payments: nextPoPayments,
+            paidAmountUSD: nextPaidUSD,
+            paymentStatus: nextStatus,
+            updatedAt: now,
+          };
+          pendingSyncPurchaseOrderIdsRef.current.add(updatedPo.id);
+          const nextOrders = purchaseOrdersRef.current.map((po) =>
+            po.id === updatedPo.id ? updatedPo : po
+          );
+          purchaseOrdersRef.current = nextOrders;
+          setPurchaseOrders(nextOrders);
+          try {
+            idbSet(IDB_CACHE_KEYS.PURCHASE_ORDERS, nextOrders).catch(() => {});
+          } catch {}
+          syncPurchaseOrderToFirestore(updatedPo)
+            .then(() => pendingSyncPurchaseOrderIdsRef.current.delete(updatedPo.id))
+            .catch(() => {});
+        }
+      }
+    }
+
+    // 5. Keep linked TreasuryCommitment paid account metadata synchronized if applicable
+    if (existing.commitmentId) {
+      const linkedCmt = treasuryCommitmentsRef.current.find((c) => c.id === existing.commitmentId);
+      if (linkedCmt && linkedCmt.isPaid) {
+        const syncedCmt: TreasuryCommitment = {
+          ...linkedCmt,
+          paidAccountId: updatedAccount.id,
+          paidAccountName: updatedAccount.name,
+          paidAt: updatedMovement.date,
+          updatedAt: now,
+        };
+        pendingSyncTreasuryCommitmentIdsRef.current.add(syncedCmt.id);
+        const nextCmts = treasuryCommitmentsRef.current.map((c) =>
+          c.id === syncedCmt.id ? syncedCmt : c
+        );
+        treasuryCommitmentsRef.current = nextCmts;
+        setTreasuryCommitments(nextCmts);
+        try {
+          safeSetStorageItem(STORAGE_KEYS.TREASURY_COMMITMENTS, JSON.stringify(nextCmts));
+        } catch {}
+        syncTreasuryCommitmentToFirestore(syncedCmt)
+          .then(() => pendingSyncTreasuryCommitmentIdsRef.current.delete(syncedCmt.id))
+          .catch(() => {});
+      }
+    }
+
+    // 6. Keep standalone salary advance commitment delta synchronized if amount changed
+    if (
+      existing.salaryAdvanceCommitmentId &&
+      !existing.expenseId &&
+      Math.abs(newAmountUSD - (Number(existing.salaryAdvanceAppliedUSD) || 0)) > 0.009
+    ) {
+      const deltaAdv = newAmountUSD - (Number(existing.salaryAdvanceAppliedUSD) || 0);
+      adjustCommitmentForSalaryAdvance(existing.salaryAdvanceCommitmentId, deltaAdv);
+    }
+
+    return {
+      movement: updatedMovement,
+      account: updatedAccount,
+      previousAccount: previousAccount && previousAccount.id !== updatedAccount.id ? previousAccount : undefined,
+    };
+  };
+
   const deleteTreasuryMovement = (id: string, revertAccountBalance: boolean = true) => {
     const existing = treasuryMovementsRef.current.find((m) => m.id === id);
     if (existing && revertAccountBalance) {
@@ -15446,6 +15708,7 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
         recordTreasuryMovement,
         recordUsdtPurchase,
         recordBankTransfer,
+        updateTreasuryMovement,
         deleteTreasuryMovement,
         importUnpaidPurchaseOrdersToCommitments,
         totalLiquidityUSD,

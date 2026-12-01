@@ -254,6 +254,7 @@ export const PurchaseOrdersView: React.FC = () => {
   const [customPartImageUrl, setCustomPartImageUrl] = useState('');
   const [customPartError, setCustomPartError] = useState<string | null>(null);
   const [expandedItemIdx, setExpandedItemIdx] = useState<number | null>(null);
+  const [expandedOrderIds, setExpandedOrderIds] = useState<Record<string, boolean>>({});
   const [isImportExcelModalOpen, setIsImportExcelModalOpen] = useState(false);
 
   // Inline quick supplier creation inside Order Modal
@@ -382,6 +383,28 @@ export const PurchaseOrdersView: React.FC = () => {
   }, [purchaseOrders, searchTerm, filterMode, supplierFilterId]);
 
   // Filtered suppliers
+  const toggleOrderExpanded = (poId: string) => {
+    setExpandedOrderIds((prev) => ({
+      ...prev,
+      [poId]: !prev[poId],
+    }));
+  };
+
+  const allFilteredOrdersExpanded =
+    filteredOrders.length > 0 && filteredOrders.every((po) => Boolean(expandedOrderIds[po.id]));
+
+  const handleToggleAllOrdersExpanded = () => {
+    if (allFilteredOrdersExpanded) {
+      setExpandedOrderIds({});
+    } else {
+      const next: Record<string, boolean> = {};
+      filteredOrders.forEach((po) => {
+        next[po.id] = true;
+      });
+      setExpandedOrderIds(next);
+    }
+  };
+
   const filteredSuppliers = useMemo(() => {
     const q = supplierSearchTerm.trim().toLowerCase();
     if (!q) return suppliers;
@@ -1586,6 +1609,31 @@ export const PurchaseOrdersView: React.FC = () => {
                 <option value="DIVISAS">Pago en Divisas ($)</option>
                 <option value="BS_BCV">Pago en Bs a BCV</option>
               </select>
+
+              {filteredOrders.length > 0 && (
+                <button
+                  type="button"
+                  onClick={handleToggleAllOrdersExpanded}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-200 rounded-xl text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap"
+                  title={
+                    allFilteredOrdersExpanded
+                      ? 'Plegar todas las órdenes de compra'
+                      : 'Desplegar todas las órdenes de compra'
+                  }
+                >
+                  {allFilteredOrdersExpanded ? (
+                    <>
+                      <ChevronUp className="w-3.5 h-3.5" />
+                      <span>Plegar todas</span>
+                    </>
+                  ) : (
+                    <>
+                      <ChevronDown className="w-3.5 h-3.5" />
+                      <span>Desplegar todas</span>
+                    </>
+                  )}
+                </button>
+              )}
             </div>
           </div>
 
@@ -1615,7 +1663,7 @@ export const PurchaseOrdersView: React.FC = () => {
               )}
             </div>
           ) : (
-            <div className="space-y-3">
+            <div className="space-y-2.5">
               {filteredOrders.map((po) => {
                 const remainingUSD = Math.max(
                   0,
@@ -1626,215 +1674,154 @@ export const PurchaseOrdersView: React.FC = () => {
                   po.paymentType === 'CREDITO' && remainingUSD > 0.01
                     ? getDaysUntilDue(po.creditDueDate)
                     : null;
+                const isExpanded = Boolean(expandedOrderIds[po.id]);
+                const totalUnits = po.items.reduce((sum, it) => sum + (Number(it.quantity) || 0), 0);
 
                 return (
                   <div
                     key={po.id}
-                    className="bg-white rounded-2xl border border-slate-200 p-4 sm:p-5 shadow-2xs hover:border-slate-300 transition-colors"
+                    className={`bg-white rounded-2xl border shadow-2xs transition-colors overflow-hidden ${
+                      isExpanded
+                        ? 'border-amber-300 ring-1 ring-amber-200/60'
+                        : 'border-slate-200 hover:border-slate-300'
+                    }`}
                   >
-                    <div className="flex flex-col xl:flex-row xl:items-start justify-between gap-4">
-                      {/* Left Column: Header, Supplier, Parts */}
-                      <div className="space-y-3 flex-1 min-w-0">
-                        <div className="flex flex-wrap items-center gap-2">
-                          <span className="font-mono font-bold text-sm text-slate-900 bg-slate-100 px-2.5 py-1 rounded-lg">
-                            #{po.orderNumber}
-                          </span>
-                          {po.supplierInvoiceNumber && (
-                            <span className="font-mono text-xs font-semibold text-slate-700 bg-slate-50 border border-slate-200 px-2 py-0.5 rounded-md">
-                              Fact. Prov: #{po.supplierInvoiceNumber}
-                            </span>
+                    {/* Compact Collapsible Summary Row */}
+                    <div
+                      role="button"
+                      tabIndex={0}
+                      onClick={() => toggleOrderExpanded(po.id)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' || e.key === ' ') {
+                          e.preventDefault();
+                          toggleOrderExpanded(po.id);
+                        }
+                      }}
+                      className={`px-4 py-3 flex flex-col lg:flex-row lg:items-center justify-between gap-3 cursor-pointer select-none transition-colors ${
+                        isExpanded ? 'bg-slate-50/90 border-b border-slate-200' : 'hover:bg-slate-50/60'
+                      }`}
+                    >
+                      {/* Left: Toggle Icon + Key Order Identifiers */}
+                      <div className="flex items-start sm:items-center gap-3 min-w-0 flex-1">
+                        <span
+                          className={`mt-0.5 sm:mt-0 w-7 h-7 rounded-lg border flex items-center justify-center shrink-0 transition-colors ${
+                            isExpanded
+                              ? 'bg-slate-900 text-amber-400 border-slate-900'
+                              : 'bg-slate-100 text-slate-600 border-slate-200'
+                          }`}
+                          aria-hidden="true"
+                        >
+                          {isExpanded ? (
+                            <ChevronUp className="w-4 h-4" />
+                          ) : (
+                            <ChevronDown className="w-4 h-4" />
                           )}
-                          <span
-                            className={`text-[11px] font-bold px-2.5 py-0.5 rounded-md ${
-                              po.paymentType === 'CREDITO'
-                                ? 'bg-amber-100 text-amber-800'
-                                : 'bg-slate-900 text-amber-400'
-                            }`}
-                          >
-                            {po.paymentType === 'CREDITO'
-                              ? `A CRÉDITO (${po.creditDays || 15} días)`
-                              : 'DE CONTADO'}
-                          </span>
-                          <span
-                            className={`text-[11px] font-bold px-2.5 py-0.5 rounded-md ${
-                              isBsBcv
-                                ? 'bg-blue-100 text-blue-800'
-                                : 'bg-emerald-100 text-emerald-800'
-                            }`}
-                          >
-                            {isBsBcv ? 'Pago: Bs a BCV' : 'Pago: Divisas ($)'}
-                          </span>
-                          {dueInfo && (
-                            <span
-                              className={`text-[11px] font-bold px-2 py-0.5 rounded-md ${
-                                dueInfo.tone === 'danger'
-                                  ? 'bg-rose-100 text-rose-700'
-                                  : dueInfo.tone === 'warn'
-                                  ? 'bg-amber-100 text-amber-800'
-                                  : 'bg-slate-100 text-slate-600'
-                              }`}
-                            >
-                              {dueInfo.label}
-                            </span>
-                          )}
-                          <span
-                            className={`text-[11px] font-bold px-2.5 py-0.5 rounded-md inline-flex items-center gap-1 ${
-                              po.receivedStatus === 'RECIBIDA'
-                                ? 'bg-emerald-100 text-emerald-800'
-                                : 'bg-indigo-100 text-indigo-800'
-                            }`}
-                          >
-                            {po.receivedStatus === 'RECIBIDA' ? (
-                              <>
-                                <PackageCheck className="w-3.5 h-3.5" />
-                                <span>
-                                  Recibida{po.receivedDate ? ` · Llegó: ${po.receivedDate}` : ''}
-                                </span>
-                              </>
-                            ) : (
-                              <>
-                                <Clock className="w-3.5 h-3.5" />
-                                <span>Pendiente por llegar</span>
-                              </>
-                            )}
-                          </span>
-                          {po.stockApplied && (
-                            <span className="text-[10px] font-semibold px-2 py-0.5 rounded-md bg-emerald-50 text-emerald-700 border border-emerald-200">
-                              ✓ Stock sumado
-                            </span>
-                          )}
-                        </div>
+                        </span>
 
-                        {/* Supplier & Vendor Details */}
-                        <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-slate-700">
-                          <div className="flex items-center gap-1.5 font-semibold text-slate-900">
-                            <span className="px-1.5 py-0.5 rounded bg-amber-100 text-amber-900 font-mono text-[11px]">
+                        <div className="min-w-0 flex-1 space-y-1">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span className="font-mono font-bold text-xs sm:text-sm text-slate-900 bg-slate-100 px-2 py-0.5 rounded-md border border-slate-200">
+                              #{po.orderNumber}
+                            </span>
+                            <span className="px-1.5 py-0.5 rounded bg-amber-100 text-amber-900 font-mono text-[11px] font-bold">
                               {po.supplierCode}
                             </span>
-                            <span>{po.supplierName}</span>
+                            <span className="font-bold text-xs sm:text-sm text-slate-900 truncate max-w-[220px] sm:max-w-[320px]">
+                              {po.supplierName}
+                            </span>
+                            <span className="text-[11px] font-medium text-slate-500">
+                              · {po.items.length} {po.items.length === 1 ? 'repuesto' : 'repuestos'} ({totalUnits} uds)
+                            </span>
+                            <span className="text-[11px] text-slate-400">
+                              · {new Date(po.createdAt).toLocaleDateString('es-VE')}
+                            </span>
                           </div>
-                          <div className="flex items-center gap-1 text-slate-600">
-                            <UserCheck className="w-3.5 h-3.5 text-slate-400" />
-                            <span>Vendedor: <strong>{po.vendorName}</strong></span>
-                          </div>
-                          <div className="flex items-center gap-1 font-mono text-slate-600">
-                            <Phone className="w-3.5 h-3.5 text-emerald-600" />
-                            <span>{po.vendorPhone}</span>
-                          </div>
-                          <span className="text-slate-400">
-                            Emitida: {new Date(po.createdAt).toLocaleDateString('es-VE')}
-                          </span>
-                        </div>
 
-                        {/* Repuestos List (Full names, zero truncation) */}
-                        <div className="bg-slate-50 rounded-xl border border-slate-200/80 p-3">
-                          <div className="text-[11px] font-bold uppercase tracking-wider text-slate-500 mb-1.5">
-                            Repuestos comprados ({po.items.length}):
-                          </div>
-                          <div className="space-y-1">
-                            {po.items.map((item, idx) => (
-                              <div
-                                key={`${po.id}-it-${idx}`}
-                                className="flex flex-wrap items-baseline justify-between gap-2 text-xs text-slate-800 border-b border-slate-200/60 last:border-none pb-1 last:pb-0"
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span
+                              className={`text-[10px] font-bold px-2 py-0.5 rounded-md ${
+                                po.paymentType === 'CREDITO'
+                                  ? 'bg-amber-100 text-amber-800'
+                                  : 'bg-slate-900 text-amber-400'
+                              }`}
+                            >
+                              {po.paymentType === 'CREDITO'
+                                ? `CRÉDITO (${po.creditDays || 15}d)`
+                                : 'CONTADO'}
+                            </span>
+                            <span
+                              className={`text-[10px] font-bold px-2 py-0.5 rounded-md ${
+                                isBsBcv
+                                  ? 'bg-blue-100 text-blue-800'
+                                  : 'bg-emerald-100 text-emerald-800'
+                              }`}
+                            >
+                              {isBsBcv ? 'Bs a BCV' : 'Divisas ($)'}
+                            </span>
+                            <span
+                              className={`text-[10px] font-bold px-2 py-0.5 rounded-md inline-flex items-center gap-1 ${
+                                po.receivedStatus === 'RECIBIDA'
+                                  ? 'bg-emerald-100 text-emerald-800'
+                                  : 'bg-indigo-100 text-indigo-800'
+                              }`}
+                            >
+                              {po.receivedStatus === 'RECIBIDA' ? (
+                                <>
+                                  <PackageCheck className="w-3 h-3" />
+                                  <span>Recibida</span>
+                                </>
+                              ) : (
+                                <>
+                                  <Clock className="w-3 h-3" />
+                                  <span>Por llegar</span>
+                                </>
+                              )}
+                            </span>
+                            {dueInfo && (
+                              <span
+                                className={`text-[10px] font-bold px-2 py-0.5 rounded-md ${
+                                  dueInfo.tone === 'danger'
+                                    ? 'bg-rose-100 text-rose-700'
+                                    : dueInfo.tone === 'warn'
+                                      ? 'bg-amber-100 text-amber-800'
+                                      : 'bg-slate-100 text-slate-600'
+                                }`}
                               >
-                                <div className="flex-1 min-w-45">
-                                  <span className="font-mono font-bold text-slate-900 mr-1.5">
-                                    {item.quantity}x
-                                  </span>
-                                  <span className="font-medium break-words">{item.name}</span>
-                                  {item.sku && (
-                                    <span className="ml-1.5 font-mono text-[10px] text-slate-500">
-                                      ({item.sku})
-                                    </span>
-                                  )}
-                                </div>
-                                <div className="font-mono text-slate-600 shrink-0">
-                                  {formatUSD(item.unitCostUSD)} c/u →{' '}
-                                  <strong className="text-slate-900">
-                                    {formatUSD(item.totalCostUSD)}
-                                  </strong>
-                                </div>
-                              </div>
-                            ))}
+                                {dueInfo.label}
+                              </span>
+                            )}
+                            {po.supplierInvoiceNumber && (
+                              <span className="font-mono text-[10px] font-semibold text-slate-600 bg-white border border-slate-200 px-1.5 py-0.5 rounded">
+                                Fact: #{po.supplierInvoiceNumber}
+                              </span>
+                            )}
                           </div>
                         </div>
-
-                        {/* Payment Methods Used (clickable to edit / link Treasury account) */}
-                        {po.payments && po.payments.length > 0 && (
-                          <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
-                            <span className="text-slate-500 font-semibold">Pagos aplicados:</span>
-                            {po.payments.map((pay) => {
-                              const isDeducted = Boolean(
-                                pay.deductedFromTreasury && pay.treasuryAccountName
-                              );
-                              return (
-                                <button
-                                  key={pay.id}
-                                  type="button"
-                                  onClick={() => openEditPaymentModal(po, pay)}
-                                  title={
-                                    isDeducted
-                                      ? `Descontado de ${pay.treasuryAccountName}. Haz clic para editar abono o cambiar cuenta.`
-                                      : 'Este abono no se ha descontado de Tesorería. Haz clic para seleccionar la cuenta y descontarlo.'
-                                  }
-                                  className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md border font-medium transition-colors cursor-pointer ${
-                                    isDeducted
-                                      ? 'bg-emerald-50 hover:bg-emerald-100 border-emerald-200 text-emerald-900'
-                                      : 'bg-amber-50 hover:bg-amber-100 border-amber-300 text-amber-900'
-                                  }`}
-                                >
-                                  {renderCurrencyIcon(pay.currencyCategory)}
-                                  <span>{pay.paymentMethod}:</span>
-                                  <strong className="font-mono">{formatUSD(pay.amountUSD)}</strong>
-                                  {isDeducted ? (
-                                    <span className="text-[10px] text-emerald-700 font-semibold">
-                                      · {pay.treasuryAccountName}
-                                    </span>
-                                  ) : (
-                                    <span className="text-[10px] text-amber-700 font-bold">
-                                      · Sin Tesorería
-                                    </span>
-                                  )}
-                                  <Edit3 className="w-3 h-3 opacity-70 ml-0.5" />
-                                </button>
-                              );
-                            })}
-                          </div>
-                        )}
                       </div>
 
-                      {/* Right Column: Financials & Actions */}
-                      <div className="xl:w-80 shrink-0 flex flex-col justify-between gap-3 bg-slate-50/70 rounded-xl border border-slate-200 p-3.5">
-                        <div className="space-y-1.5">
-                          <div className="flex items-center justify-between text-xs text-slate-600">
-                            <span>Total Compra:</span>
-                            <span className="font-mono font-bold text-slate-900">
+                      {/* Right: Compact Financial Summary & Quick Actions */}
+                      <div className="flex flex-wrap items-center justify-between lg:justify-end gap-3 pl-10 lg:pl-0 shrink-0">
+                        <div className="flex items-center gap-3 text-right">
+                          <div>
+                            <span className="block text-[10px] uppercase font-semibold text-slate-400">
+                              Total
+                            </span>
+                            <span className="font-mono font-bold text-xs sm:text-sm text-slate-900 tabular-nums">
                               {formatUSD(po.totalUSD)}
                             </span>
                           </div>
-                          <div className="flex items-center justify-between text-xs text-emerald-700">
-                            <span>Abonado / Pagado:</span>
-                            <span className="font-mono font-bold">
-                              {formatUSD(po.paidAmountUSD || 0)}
-                            </span>
-                          </div>
-                          <div className="pt-1.5 border-t border-slate-200 flex items-baseline justify-between">
-                            <span className="text-xs font-bold text-slate-700">
-                              {remainingUSD > 0.01 ? 'Saldo que se debe:' : 'Estado de Pago:'}
-                            </span>
+                          <div className="border-l border-slate-200 pl-3">
                             {remainingUSD > 0.01 ? (
-                              <div className="text-right">
-                                <span className="font-mono font-extrabold text-base text-amber-700 block">
+                              <>
+                                <span className="block text-[10px] uppercase font-semibold text-amber-700">
+                                  Saldo
+                                </span>
+                                <span className="font-mono font-extrabold text-xs sm:text-sm text-amber-700 tabular-nums">
                                   {formatUSD(remainingUSD)}
                                 </span>
-                                {isBsBcv && (
-                                  <span className="text-[10px] font-semibold text-blue-700 block">
-                                    Bs a BCV del día de pago
-                                  </span>
-                                )}
-                              </div>
+                              </>
                             ) : (
-                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-100 text-emerald-800 text-xs font-bold">
+                              <span className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-emerald-100 text-emerald-800 text-[11px] font-bold">
                                 <CheckCircle2 className="w-3.5 h-3.5" />
                                 PAGADO
                               </span>
@@ -1842,91 +1829,268 @@ export const PurchaseOrdersView: React.FC = () => {
                           </div>
                         </div>
 
-                        {/* Action Buttons */}
-                        <div className="grid grid-cols-2 gap-1.5 pt-2 border-t border-slate-200">
+                        <div
+                          className="flex items-center gap-1.5"
+                          onClick={(e) => e.stopPropagation()}
+                        >
                           {remainingUSD > 0.01 && (
                             <button
                               type="button"
                               onClick={() => openPaymentModal(po)}
-                              className="col-span-2 inline-flex items-center justify-center gap-1.5 px-3 py-2 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold rounded-lg transition-colors cursor-pointer shadow-2xs"
+                              className="inline-flex items-center gap-1 px-2.5 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold rounded-lg transition-colors cursor-pointer shadow-2xs"
+                              title="Registrar abono o pago a esta orden"
                             >
                               <DollarSign className="w-3.5 h-3.5" />
-                              <span>Registrar Abono / Pago</span>
+                              <span>Abonar</span>
                             </button>
                           )}
-
-                          {po.receivedStatus === 'PENDIENTE' && (
-                            <button
-                              type="button"
-                              onClick={() => openReceiveModal(po)}
-                              className="col-span-2 inline-flex items-center justify-center gap-1.5 px-3 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold rounded-lg transition-colors cursor-pointer"
-                            >
-                              <PackageCheck className="w-3.5 h-3.5" />
-                              <span>Marcar Mercancía Recibida</span>
-                            </button>
-                          )}
-
                           <button
                             type="button"
-                            onClick={() => triggerWhatsAppDebtNotification(po)}
-                            className="inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 text-[11px] font-bold rounded-lg transition-colors cursor-pointer"
-                            title="Enviar factura / saldo por WhatsApp con PDF al vendedor"
+                            onClick={() => toggleOrderExpanded(po.id)}
+                            className="inline-flex items-center gap-1 px-2.5 py-1.5 bg-white hover:bg-slate-100 text-slate-700 border border-slate-200 text-[11px] font-semibold rounded-lg transition-colors cursor-pointer"
                           >
-                            <MessageSquare className="w-3.5 h-3.5" />
-                            <span>WhatsApp PDF</span>
+                            <span>{isExpanded ? 'Plegar' : 'Detalles'}</span>
+                            {isExpanded ? (
+                              <ChevronUp className="w-3.5 h-3.5" />
+                            ) : (
+                              <ChevronDown className="w-3.5 h-3.5" />
+                            )}
                           </button>
-
-                          <button
-                            type="button"
-                            onClick={() => {
-                              downloadPurchaseOrderPDF(po, settings, products).catch((err) =>
-                                console.warn('Error descargando PDF de orden de compra:', err)
-                              );
-                            }}
-                            className="inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 bg-white hover:bg-slate-100 text-slate-700 border border-slate-200 text-[11px] font-semibold rounded-lg transition-colors cursor-pointer"
-                            title="Descargar PDF de la orden de compra"
-                          >
-                            <FileDown className="w-3.5 h-3.5" />
-                            <span>PDF</span>
-                          </button>
-
-                          <button
-                            type="button"
-                            onClick={() => setDetailOrder(po)}
-                            className="inline-flex items-center justify-center gap-1 px-2.5 py-1.5 bg-white hover:bg-slate-100 text-slate-700 border border-slate-200 text-[11px] font-semibold rounded-lg transition-colors cursor-pointer"
-                          >
-                            <Eye className="w-3.5 h-3.5" />
-                            <span>Detalle</span>
-                          </button>
-
-                          <div className="flex items-center gap-1">
-                            <button
-                              type="button"
-                              onClick={() => openEditOrderModal(po)}
-                              className="flex-1 inline-flex items-center justify-center gap-1 px-2 py-1.5 bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-300 text-[11px] font-bold rounded-lg transition-colors cursor-pointer"
-                              title="Editar orden de compra (repuestos, montos, proveedor, fechas y pagos)"
-                            >
-                              <Edit3 className="w-3.5 h-3.5 text-amber-700" />
-                              <span>Editar</span>
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() =>
-                                setConfirmDelete({
-                                  type: 'order',
-                                  id: po.id,
-                                  label: `${po.orderNumber} (${po.supplierName})`,
-                                })
-                              }
-                              className="p-1.5 bg-white hover:bg-rose-50 text-rose-600 border border-slate-200 hover:border-rose-200 rounded-lg transition-colors cursor-pointer"
-                              title="Eliminar orden"
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
-                            </button>
-                          </div>
                         </div>
                       </div>
                     </div>
+
+                    {/* Expanded Full Details */}
+                    {isExpanded && (
+                      <div className="p-4 sm:p-5 flex flex-col xl:flex-row xl:items-start justify-between gap-4">
+                        {/* Left Column: Vendor, Parts & Payments */}
+                        <div className="space-y-3 flex-1 min-w-0">
+                          {/* Supplier & Vendor Details */}
+                          <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-slate-700">
+                            <div className="flex items-center gap-1 text-slate-600">
+                              <UserCheck className="w-3.5 h-3.5 text-slate-400" />
+                              <span>
+                                Vendedor: <strong>{po.vendorName}</strong>
+                              </span>
+                            </div>
+                            <div className="flex items-center gap-1 font-mono text-slate-600">
+                              <Phone className="w-3.5 h-3.5 text-emerald-600" />
+                              <span>{po.vendorPhone}</span>
+                            </div>
+                            {po.receivedStatus === 'RECIBIDA' && po.receivedDate && (
+                              <span className="text-emerald-700 font-medium">
+                                Llegó: {po.receivedDate}
+                              </span>
+                            )}
+                            {po.stockApplied && (
+                              <span className="text-[10px] font-semibold px-2 py-0.5 rounded-md bg-emerald-50 text-emerald-700 border border-emerald-200">
+                                ✓ Stock sumado
+                              </span>
+                            )}
+                          </div>
+
+                          {/* Repuestos List (Full names, zero truncation) */}
+                          <div className="bg-slate-50 rounded-xl border border-slate-200/80 p-3">
+                            <div className="text-[11px] font-bold uppercase tracking-wider text-slate-500 mb-1.5">
+                              Repuestos comprados ({po.items.length}):
+                            </div>
+                            <div className="space-y-1">
+                              {po.items.map((item, idx) => (
+                                <div
+                                  key={`${po.id}-it-${idx}`}
+                                  className="flex flex-wrap items-baseline justify-between gap-2 text-xs text-slate-800 border-b border-slate-200/60 last:border-none pb-1 last:pb-0"
+                                >
+                                  <div className="flex-1 min-w-45">
+                                    <span className="font-mono font-bold text-slate-900 mr-1.5">
+                                      {item.quantity}x
+                                    </span>
+                                    <span className="font-medium break-words">{item.name}</span>
+                                    {item.sku && (
+                                      <span className="ml-1.5 font-mono text-[10px] text-slate-500">
+                                        ({item.sku})
+                                      </span>
+                                    )}
+                                  </div>
+                                  <div className="font-mono text-slate-600 shrink-0">
+                                    {formatUSD(item.unitCostUSD)} c/u →{' '}
+                                    <strong className="text-slate-900">
+                                      {formatUSD(item.totalCostUSD)}
+                                    </strong>
+                                  </div>
+                                </div>
+                              ))}
+                            </div>
+                          </div>
+
+                          {/* Payment Methods Used (clickable to edit / link Treasury account) */}
+                          {po.payments && po.payments.length > 0 && (
+                            <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                              <span className="text-slate-500 font-semibold">Pagos aplicados:</span>
+                              {po.payments.map((pay) => {
+                                const isDeducted = Boolean(
+                                  pay.deductedFromTreasury && pay.treasuryAccountName
+                                );
+                                return (
+                                  <button
+                                    key={pay.id}
+                                    type="button"
+                                    onClick={() => openEditPaymentModal(po, pay)}
+                                    title={
+                                      isDeducted
+                                        ? `Descontado de ${pay.treasuryAccountName}. Haz clic para editar abono o cambiar cuenta.`
+                                        : 'Este abono no se ha descontado de Tesorería. Haz clic para seleccionar la cuenta y descontarlo.'
+                                    }
+                                    className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md border font-medium transition-colors cursor-pointer ${
+                                      isDeducted
+                                        ? 'bg-emerald-50 hover:bg-emerald-100 border-emerald-200 text-emerald-900'
+                                        : 'bg-amber-50 hover:bg-amber-100 border-amber-300 text-amber-900'
+                                    }`}
+                                  >
+                                    {renderCurrencyIcon(pay.currencyCategory)}
+                                    <span>{pay.paymentMethod}:</span>
+                                    <strong className="font-mono">{formatUSD(pay.amountUSD)}</strong>
+                                    {isDeducted ? (
+                                      <span className="text-[10px] text-emerald-700 font-semibold">
+                                        · {pay.treasuryAccountName}
+                                      </span>
+                                    ) : (
+                                      <span className="text-[10px] text-amber-700 font-bold">
+                                        · Sin Tesorería
+                                      </span>
+                                    )}
+                                    <Edit3 className="w-3 h-3 opacity-70 ml-0.5" />
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          )}
+                        </div>
+
+                        {/* Right Column: Financials & Actions */}
+                        <div className="xl:w-80 shrink-0 flex flex-col justify-between gap-3 bg-slate-50/70 rounded-xl border border-slate-200 p-3.5">
+                          <div className="space-y-1.5">
+                            <div className="flex items-center justify-between text-xs text-slate-600">
+                              <span>Total Compra:</span>
+                              <span className="font-mono font-bold text-slate-900">
+                                {formatUSD(po.totalUSD)}
+                              </span>
+                            </div>
+                            <div className="flex items-center justify-between text-xs text-emerald-700">
+                              <span>Abonado / Pagado:</span>
+                              <span className="font-mono font-bold">
+                                {formatUSD(po.paidAmountUSD || 0)}
+                              </span>
+                            </div>
+                            <div className="pt-1.5 border-t border-slate-200 flex items-baseline justify-between">
+                              <span className="text-xs font-bold text-slate-700">
+                                {remainingUSD > 0.01 ? 'Saldo que se debe:' : 'Estado de Pago:'}
+                              </span>
+                              {remainingUSD > 0.01 ? (
+                                <div className="text-right">
+                                  <span className="font-mono font-extrabold text-base text-amber-700 block">
+                                    {formatUSD(remainingUSD)}
+                                  </span>
+                                  {isBsBcv && (
+                                    <span className="text-[10px] font-semibold text-blue-700 block">
+                                      Bs a BCV del día de pago
+                                    </span>
+                                  )}
+                                </div>
+                              ) : (
+                                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-100 text-emerald-800 text-xs font-bold">
+                                  <CheckCircle2 className="w-3.5 h-3.5" />
+                                  PAGADO
+                                </span>
+                              )}
+                            </div>
+                          </div>
+
+                          {/* Action Buttons */}
+                          <div className="grid grid-cols-2 gap-1.5 pt-2 border-t border-slate-200">
+                            {remainingUSD > 0.01 && (
+                              <button
+                                type="button"
+                                onClick={() => openPaymentModal(po)}
+                                className="col-span-2 inline-flex items-center justify-center gap-1.5 px-3 py-2 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold rounded-lg transition-colors cursor-pointer shadow-2xs"
+                              >
+                                <DollarSign className="w-3.5 h-3.5" />
+                                <span>Registrar Abono / Pago</span>
+                              </button>
+                            )}
+
+                            {po.receivedStatus === 'PENDIENTE' && (
+                              <button
+                                type="button"
+                                onClick={() => openReceiveModal(po)}
+                                className="col-span-2 inline-flex items-center justify-center gap-1.5 px-3 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold rounded-lg transition-colors cursor-pointer"
+                              >
+                                <PackageCheck className="w-3.5 h-3.5" />
+                                <span>Marcar Mercancía Recibida</span>
+                              </button>
+                            )}
+
+                            <button
+                              type="button"
+                              onClick={() => triggerWhatsAppDebtNotification(po)}
+                              className="inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 text-[11px] font-bold rounded-lg transition-colors cursor-pointer"
+                              title="Enviar factura / saldo por WhatsApp con PDF al vendedor"
+                            >
+                              <MessageSquare className="w-3.5 h-3.5" />
+                              <span>WhatsApp PDF</span>
+                            </button>
+
+                            <button
+                              type="button"
+                              onClick={() => {
+                                downloadPurchaseOrderPDF(po, settings, products).catch((err) =>
+                                  console.warn('Error descargando PDF de orden de compra:', err)
+                                );
+                              }}
+                              className="inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 bg-white hover:bg-slate-100 text-slate-700 border border-slate-200 text-[11px] font-semibold rounded-lg transition-colors cursor-pointer"
+                              title="Descargar PDF de la orden de compra"
+                            >
+                              <FileDown className="w-3.5 h-3.5" />
+                              <span>PDF</span>
+                            </button>
+
+                            <button
+                              type="button"
+                              onClick={() => setDetailOrder(po)}
+                              className="inline-flex items-center justify-center gap-1 px-2.5 py-1.5 bg-white hover:bg-slate-100 text-slate-700 border border-slate-200 text-[11px] font-semibold rounded-lg transition-colors cursor-pointer"
+                            >
+                              <Eye className="w-3.5 h-3.5" />
+                              <span>Ficha completa</span>
+                            </button>
+
+                            <div className="flex items-center gap-1">
+                              <button
+                                type="button"
+                                onClick={() => openEditOrderModal(po)}
+                                className="flex-1 inline-flex items-center justify-center gap-1 px-2 py-1.5 bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-300 text-[11px] font-bold rounded-lg transition-colors cursor-pointer"
+                                title="Editar orden de compra (repuestos, montos, proveedor, fechas y pagos)"
+                              >
+                                <Edit3 className="w-3.5 h-3.5 text-amber-700" />
+                                <span>Editar</span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setConfirmDelete({
+                                    type: 'order',
+                                    id: po.id,
+                                    label: `${po.orderNumber} (${po.supplierName})`,
+                                  })
+                                }
+                                className="p-1.5 bg-white hover:bg-rose-50 text-rose-600 border border-slate-200 hover:border-rose-200 rounded-lg transition-colors cursor-pointer"
+                                title="Eliminar orden"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
+                          </div>
+                        </div>
+                      </div>
+                    )}
                   </div>
                 );
               })}

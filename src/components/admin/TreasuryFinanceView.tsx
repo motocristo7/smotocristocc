@@ -399,6 +399,7 @@ export const TreasuryFinanceView: React.FC = () => {
     markCommitmentPaidFromAccount,
     recordTreasuryMovement,
     recordUsdtPurchase,
+    recordBankTransfer,
     deleteTreasuryMovement,
     importUnpaidPurchaseOrdersToCommitments,
     totalLiquidityUSD,
@@ -516,6 +517,19 @@ export const TreasuryFinanceView: React.FC = () => {
   const [usdtDate, setUsdtDate] = useState(todayStr);
   const [usdtReference, setUsdtReference] = useState('');
   const [usdtNotes, setUsdtNotes] = useState('');
+
+  // Transferencia entre Bancos Nacionales (con comisión opcional descontada en origen)
+  const [isBankTransferModalOpen, setIsBankTransferModalOpen] = useState(false);
+  const [transferSourceAccountId, setTransferSourceAccountId] = useState('');
+  const [transferTargetAccountId, setTransferTargetAccountId] = useState('');
+  const [transferInputCurrency, setTransferInputCurrency] = useState<'BS' | 'USD'>('BS');
+  const [transferAmountInput, setTransferAmountInput] = useState('');
+  const [transferCommissionMode, setTransferCommissionMode] = useState<'AMOUNT' | 'PERCENT'>('AMOUNT');
+  const [transferCommissionInput, setTransferCommissionInput] = useState('');
+  const [transferDate, setTransferDate] = useState(todayStr);
+  const [transferReference, setTransferReference] = useState('');
+  const [transferNotes, setTransferNotes] = useState('');
+  const [transferError, setTransferError] = useState('');
 
   // Inline new category inside Commitment modal
   const [showInlineNewCmtCat, setShowInlineNewCmtCat] = useState(false);
@@ -1535,6 +1549,188 @@ export const TreasuryFinanceView: React.FC = () => {
     bcvRate,
   ]);
 
+  // National Bank accounts eligible for bank-to-bank transfers
+  const nationalBankAccounts = useMemo(
+    () => treasuryAccounts.filter((a) => a.group === 'BANCO_NACIONAL'),
+    [treasuryAccounts]
+  );
+
+  const openBankTransferModal = (preselectedSourceId?: string) => {
+    const banks = treasuryAccounts.filter((a) => a.group === 'BANCO_NACIONAL');
+    if (banks.length < 2) {
+      showBanner(
+        'info',
+        'Necesitas al menos 2 cuentas de Bancos Nacionales para transferir entre ellas. Puedes crear otra con "+ Añadir".'
+      );
+      openNewAccountModal('BANCO_NACIONAL');
+      return;
+    }
+
+    const source =
+      (preselectedSourceId && banks.find((b) => b.id === preselectedSourceId)) || banks[0];
+    const target = banks.find((b) => b.id !== source.id) || banks[1];
+
+    setTransferSourceAccountId(source.id);
+    setTransferTargetAccountId(target.id);
+    setTransferInputCurrency(source.currency === 'USD' ? 'USD' : 'BS');
+    setTransferAmountInput('');
+    setTransferCommissionMode('AMOUNT');
+    setTransferCommissionInput('');
+    setTransferDate(todayStr);
+    setTransferReference('');
+    setTransferNotes('');
+    setTransferError('');
+    setIsBankTransferModalOpen(true);
+  };
+
+  const handleSwapBankTransferAccounts = () => {
+    setTransferSourceAccountId(transferTargetAccountId);
+    setTransferTargetAccountId(transferSourceAccountId);
+    if (transferError) setTransferError('');
+  };
+
+  const bankTransferPreview = useMemo(() => {
+    const sourceAcc = nationalBankAccounts.find((a) => a.id === transferSourceAccountId) || null;
+    const targetAcc = nationalBankAccounts.find((a) => a.id === transferTargetAccountId) || null;
+
+    const rawAmount = parseFloat(transferAmountInput || '0');
+    const validAmount = !isNaN(rawAmount) && rawAmount > 0 ? Math.round(rawAmount * 100) / 100 : 0;
+
+    const rawCommissionVal = parseFloat(transferCommissionInput || '0');
+    const validCommissionRaw =
+      !isNaN(rawCommissionVal) && rawCommissionVal > 0 ? rawCommissionVal : 0;
+
+    const computedCommissionInput =
+      transferCommissionMode === 'PERCENT'
+        ? Math.round(validAmount * (validCommissionRaw / 100) * 100) / 100
+        : Math.round(validCommissionRaw * 100) / 100;
+
+    const amountBs =
+      transferInputCurrency === 'BS'
+        ? validAmount
+        : Math.round(validAmount * bcvRate * 100) / 100;
+    const amountUSD =
+      transferInputCurrency === 'USD'
+        ? validAmount
+        : Math.round((validAmount / bcvRate) * 100) / 100;
+
+    const commissionBs =
+      transferInputCurrency === 'BS'
+        ? computedCommissionInput
+        : Math.round(computedCommissionInput * bcvRate * 100) / 100;
+    const commissionUSD =
+      transferInputCurrency === 'USD'
+        ? computedCommissionInput
+        : Math.round((computedCommissionInput / bcvRate) * 100) / 100;
+
+    const totalSourceBs = Math.round((amountBs + commissionBs) * 100) / 100;
+    const totalSourceUSD = Math.round((amountUSD + commissionUSD) * 100) / 100;
+
+    const sourceDeductNative = sourceAcc
+      ? sourceAcc.currency === 'BS'
+        ? totalSourceBs
+        : totalSourceUSD
+      : 0;
+    const sourceTransferNative = sourceAcc
+      ? sourceAcc.currency === 'BS'
+        ? amountBs
+        : amountUSD
+      : 0;
+    const sourceCommissionNative = sourceAcc
+      ? sourceAcc.currency === 'BS'
+        ? commissionBs
+        : commissionUSD
+      : 0;
+    const targetCreditNative = targetAcc
+      ? targetAcc.currency === 'BS'
+        ? amountBs
+        : amountUSD
+      : 0;
+
+    const sourceNextNative = sourceAcc
+      ? Math.round(((Number(sourceAcc.nativeBalance) || 0) - sourceDeductNative) * 100) / 100
+      : 0;
+    const targetNextNative = targetAcc
+      ? Math.round(((Number(targetAcc.nativeBalance) || 0) + targetCreditNative) * 100) / 100
+      : 0;
+
+    const exceedsSourceBalance = Boolean(
+      sourceAcc && sourceDeductNative > (Number(sourceAcc.nativeBalance) || 0) + 0.009
+    );
+
+    return {
+      sourceAcc,
+      targetAcc,
+      validAmount,
+      computedCommissionInput,
+      amountBs,
+      amountUSD,
+      commissionBs,
+      commissionUSD,
+      totalSourceBs,
+      totalSourceUSD,
+      sourceDeductNative,
+      sourceTransferNative,
+      sourceCommissionNative,
+      targetCreditNative,
+      sourceNextNative,
+      targetNextNative,
+      exceedsSourceBalance,
+    };
+  }, [
+    nationalBankAccounts,
+    transferSourceAccountId,
+    transferTargetAccountId,
+    transferAmountInput,
+    transferCommissionMode,
+    transferCommissionInput,
+    transferInputCurrency,
+    bcvRate,
+  ]);
+
+  const handleSaveBankTransfer = (e: React.FormEvent) => {
+    e.preventDefault();
+
+    if (!transferSourceAccountId || !transferTargetAccountId) {
+      setTransferError('Selecciona la cuenta bancaria de origen y la cuenta de destino.');
+      return;
+    }
+    if (transferSourceAccountId === transferTargetAccountId) {
+      setTransferError('La cuenta de origen y la cuenta de destino deben ser diferentes.');
+      return;
+    }
+    if (bankTransferPreview.validAmount <= 0) {
+      setTransferError('Ingresa un monto a transferir mayor a 0.');
+      return;
+    }
+
+    const res = recordBankTransfer({
+      date: transferDate || todayStr,
+      sourceAccountId: transferSourceAccountId,
+      targetAccountId: transferTargetAccountId,
+      amount: bankTransferPreview.validAmount,
+      commission: bankTransferPreview.computedCommissionInput,
+      inputCurrency: transferInputCurrency,
+      bcvRate,
+      reference: transferReference.trim() || undefined,
+      notes: transferNotes.trim() || undefined,
+    });
+
+    if (res) {
+      const feeMsg =
+        res.commissionBs > 0
+          ? ` · Comisión descontada de ${res.sourceAccount.name}: ${formatBs(res.commissionBs)}`
+          : '';
+      showBanner(
+        'success',
+        `Transferencia registrada: ${formatBs(res.transferredBs)} de ${res.sourceAccount.name} → ${res.targetAccount.name}${feeMsg}.`
+      );
+      setIsBankTransferModalOpen(false);
+    } else {
+      setTransferError('No se pudo registrar la transferencia. Verifica las cuentas y montos.');
+    }
+  };
+
   return (
     <div className="space-y-6">
       {/* Header Bar */}
@@ -1578,6 +1774,15 @@ export const TreasuryFinanceView: React.FC = () => {
           >
             <Wallet className="w-3.5 h-3.5 text-slate-500" />
             Nueva Cuenta
+          </button>
+          <button
+            type="button"
+            onClick={() => openBankTransferModal()}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-blue-200 bg-blue-50 hover:bg-blue-100 text-xs font-bold text-blue-900 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+            title="Transferir dinero entre cuentas de Bancos Nacionales con opción de comisión bancaria"
+          >
+            <ArrowLeftRight className="w-3.5 h-3.5 text-blue-600" />
+            Transferir Bancos
           </button>
           <button
             type="button"
@@ -1950,6 +2155,17 @@ export const TreasuryFinanceView: React.FC = () => {
                             </div>
 
                             <div className="flex items-center gap-0.5 opacity-80 group-hover:opacity-100">
+                              {grp.group === 'BANCO_NACIONAL' && grp.accounts.length >= 2 && (
+                                <button
+                                  type="button"
+                                  onClick={() => openBankTransferModal(acc.id)}
+                                  className="px-2 py-1 rounded-lg bg-blue-100 hover:bg-blue-200 text-blue-900 text-[10px] font-bold cursor-pointer transition-colors inline-flex items-center gap-1"
+                                  title={`Transferir desde ${acc.name} hacia otro banco nacional`}
+                                >
+                                  <ArrowLeftRight className="w-2.5 h-2.5" />
+                                  <span>Transferir</span>
+                                </button>
+                              )}
                               {grp.group === 'BILLETERA_DIVISAS' && (
                                 <button
                                   type="button"
@@ -1983,6 +2199,34 @@ export const TreasuryFinanceView: React.FC = () => {
                           </div>
                         </div>
                       ))}
+                    </div>
+                  )}
+
+                  {grp.group === 'BANCO_NACIONAL' && (
+                    <div className="mt-auto pt-3 border-t border-blue-200/80">
+                      <div className="rounded-xl bg-blue-50/90 border border-blue-200/90 p-2.5 flex items-center justify-between gap-2">
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-1.5">
+                            <ArrowLeftRight className="w-3.5 h-3.5 text-blue-700 shrink-0" />
+                            <span className="text-[11px] font-bold text-blue-950 truncate">
+                              Transferir entre Bancos
+                            </span>
+                          </div>
+                          <p className="text-[10px] text-blue-700/90 truncate mt-0.5">
+                            {grp.accounts.length >= 2
+                              ? 'Con opción de comisión bancaria en origen'
+                              : 'Agrega al menos 2 bancos para transferir'}
+                          </p>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => openBankTransferModal()}
+                          className="px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer transition-colors shrink-0 shadow-xs"
+                        >
+                          <ArrowLeftRight className="w-3 h-3" />
+                          <span>{grp.accounts.length >= 2 ? 'Transferir' : '+ Banco'}</span>
+                        </button>
+                      </div>
                     </div>
                   )}
 
@@ -4530,6 +4774,462 @@ export const TreasuryFinanceView: React.FC = () => {
                 </button>
               </div>
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* Modal: Transferencia entre Bancos Nacionales (con comisión opcional descontada en origen) */}
+      {isBankTransferModalOpen && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4"
+          onClick={() => setIsBankTransferModalOpen(false)}
+        >
+          <div
+            className="bg-white rounded-2xl border border-slate-200 w-full max-w-lg shadow-2xl overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between gap-3">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <div className="w-8 h-8 rounded-lg bg-blue-50 text-blue-600 flex items-center justify-center shrink-0">
+                  <ArrowLeftRight className="w-4 h-4" />
+                </div>
+                <div className="min-w-0">
+                  <h3 className="text-base font-bold text-slate-900 truncate">
+                    Transferencia entre Bancos Nacionales
+                  </h3>
+                  <p className="text-[11px] text-slate-500">
+                    Mueve saldo entre tus cuentas bancarias y descuenta la comisión en la cuenta de origen
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setIsBankTransferModalOpen(false)}
+                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 cursor-pointer shrink-0"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <form
+              onSubmit={handleSaveBankTransfer}
+              className="p-5 space-y-4 text-xs max-h-[82vh] overflow-y-auto"
+            >
+              {transferError && (
+                <div className="p-2.5 rounded-lg bg-rose-50 border border-rose-200 text-rose-700 font-semibold">
+                  {transferError}
+                </div>
+              )}
+
+              {/* Source & Target National Bank Accounts */}
+              <div className="space-y-2.5">
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">
+                    Cuenta de Origen (de donde sale el dinero) *
+                  </label>
+                  <select
+                    value={transferSourceAccountId}
+                    onChange={(e) => {
+                      const nextSourceId = e.target.value;
+                      setTransferSourceAccountId(nextSourceId);
+                      if (nextSourceId === transferTargetAccountId) {
+                        const alt = nationalBankAccounts.find((b) => b.id !== nextSourceId);
+                        if (alt) setTransferTargetAccountId(alt.id);
+                      }
+                      if (transferError) setTransferError('');
+                    }}
+                    className="w-full px-3 py-2.5 rounded-xl border border-slate-200 bg-white font-semibold text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500/30"
+                  >
+                    {nationalBankAccounts.map((acc) => (
+                      <option key={acc.id} value={acc.id}>
+                        {acc.name} — Saldo: {formatNativeBalance(acc.currency, acc.nativeBalance)}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div className="flex justify-center -my-1">
+                  <button
+                    type="button"
+                    onClick={handleSwapBankTransferAccounts}
+                    className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-slate-100 hover:bg-blue-50 border border-slate-200 hover:border-blue-300 text-[11px] font-bold text-slate-600 hover:text-blue-700 transition-colors cursor-pointer"
+                    title="Invertir cuenta de origen y cuenta de destino"
+                  >
+                    <ArrowLeftRight className="w-3 h-3" />
+                    <span>Invertir cuentas</span>
+                  </button>
+                </div>
+
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">
+                    Cuenta de Destino (a donde llega el dinero) *
+                  </label>
+                  <select
+                    value={transferTargetAccountId}
+                    onChange={(e) => {
+                      setTransferTargetAccountId(e.target.value);
+                      if (transferError) setTransferError('');
+                    }}
+                    className="w-full px-3 py-2.5 rounded-xl border border-slate-200 bg-white font-semibold text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500/30"
+                  >
+                    {nationalBankAccounts
+                      .filter((acc) => acc.id !== transferSourceAccountId)
+                      .map((acc) => (
+                        <option key={acc.id} value={acc.id}>
+                          {acc.name} — Saldo: {formatNativeBalance(acc.currency, acc.nativeBalance)}
+                        </option>
+                      ))}
+                  </select>
+                </div>
+              </div>
+
+              {/* Date & Input Currency */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">
+                    Fecha de transferencia *
+                  </label>
+                  <input
+                    type="date"
+                    value={transferDate}
+                    onChange={(e) => setTransferDate(e.target.value)}
+                    className="w-full px-3 py-2 rounded-xl border border-slate-200 font-mono focus:outline-none focus:ring-2 focus:ring-blue-500/30"
+                  />
+                </div>
+
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">
+                    Moneda del monto
+                  </label>
+                  <div className="grid grid-cols-2 gap-1 p-1 rounded-xl bg-slate-100">
+                    <button
+                      type="button"
+                      onClick={() => setTransferInputCurrency('BS')}
+                      className={`py-1.5 rounded-lg font-bold transition-colors cursor-pointer ${
+                        transferInputCurrency === 'BS'
+                          ? 'bg-white text-blue-700 shadow-2xs'
+                          : 'text-slate-600 hover:text-slate-900'
+                      }`}
+                    >
+                      Bolívares (Bs.)
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setTransferInputCurrency('USD')}
+                      className={`py-1.5 rounded-lg font-bold transition-colors cursor-pointer ${
+                        transferInputCurrency === 'USD'
+                          ? 'bg-white text-blue-700 shadow-2xs'
+                          : 'text-slate-600 hover:text-slate-900'
+                      }`}
+                    >
+                      Dólares ($ BCV)
+                    </button>
+                  </div>
+                </div>
+              </div>
+
+              {/* Transfer Amount */}
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">
+                  Monto a transferir ({transferInputCurrency === 'BS' ? 'Bs.' : 'USD'}) *
+                </label>
+                <div className="relative">
+                  <input
+                    type="number"
+                    step="any"
+                    min="0.01"
+                    value={transferAmountInput}
+                    onChange={(e) => {
+                      setTransferAmountInput(e.target.value);
+                      if (transferError) setTransferError('');
+                    }}
+                    placeholder={transferInputCurrency === 'BS' ? 'Ej: 15000.00' : 'Ej: 100.00'}
+                    className="w-full pl-3 pr-14 py-2.5 rounded-xl border border-blue-200 bg-blue-50/30 font-mono text-sm font-bold text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500/25"
+                  />
+                  <span className="absolute right-3 top-1/2 -translate-y-1/2 text-[11px] font-mono font-bold text-blue-700">
+                    {transferInputCurrency === 'BS' ? 'Bs.' : 'USD'}
+                  </span>
+                </div>
+                {bankTransferPreview.validAmount > 0 && (
+                  <p className="text-[10px] text-slate-500 font-mono mt-1 tabular-nums">
+                    Equivalente BCV:{' '}
+                    {transferInputCurrency === 'BS'
+                      ? formatUSD(bankTransferPreview.amountUSD)
+                      : formatBs(bankTransferPreview.amountBs)}
+                  </p>
+                )}
+              </div>
+
+              {/* Optional Transaction Commission (Deducted from Source Account) */}
+              <div className="rounded-xl border border-amber-200/90 bg-amber-50/50 p-3.5 space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <label className="block font-bold text-slate-800">
+                      Comisión de transacción (Opcional)
+                    </label>
+                    <p className="text-[10px] text-slate-600">
+                      Si el banco cobra comisión, se descuenta únicamente de la cuenta de origen.
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-1 p-0.5 rounded-lg bg-white border border-amber-200">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setTransferCommissionMode('AMOUNT');
+                        setTransferCommissionInput('');
+                      }}
+                      className={`px-2 py-1 rounded-md text-[10px] font-bold cursor-pointer transition-colors ${
+                        transferCommissionMode === 'AMOUNT'
+                          ? 'bg-amber-500 text-slate-950'
+                          : 'text-slate-600 hover:text-slate-900'
+                      }`}
+                    >
+                      Monto ({transferInputCurrency === 'BS' ? 'Bs.' : '$'})
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setTransferCommissionMode('PERCENT');
+                        setTransferCommissionInput('');
+                      }}
+                      className={`px-2 py-1 rounded-md text-[10px] font-bold cursor-pointer transition-colors ${
+                        transferCommissionMode === 'PERCENT'
+                          ? 'bg-amber-500 text-slate-950'
+                          : 'text-slate-600 hover:text-slate-900'
+                      }`}
+                    >
+                      Porcentaje (%)
+                    </button>
+                  </div>
+                </div>
+
+                {/* Quick Commission Presets */}
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setTransferCommissionInput('');
+                    }}
+                    className={`px-2 py-1 rounded-md text-[10px] font-bold border transition-colors cursor-pointer ${
+                      !transferCommissionInput || parseFloat(transferCommissionInput) <= 0
+                        ? 'bg-slate-900 text-white border-slate-900'
+                        : 'bg-white text-slate-600 border-slate-200 hover:border-slate-300'
+                    }`}
+                  >
+                    Sin comisión
+                  </button>
+                  {['0.3', '0.5', '1', '1.5'].map((pct) => (
+                    <button
+                      key={pct}
+                      type="button"
+                      onClick={() => {
+                        setTransferCommissionMode('PERCENT');
+                        setTransferCommissionInput(pct);
+                      }}
+                      className={`px-2 py-1 rounded-md text-[10px] font-bold border transition-colors cursor-pointer font-mono ${
+                        transferCommissionMode === 'PERCENT' && transferCommissionInput === pct
+                          ? 'bg-amber-500 text-slate-950 border-amber-500'
+                          : 'bg-white text-amber-900 border-amber-200 hover:bg-amber-100/70'
+                      }`}
+                    >
+                      {pct}%
+                    </button>
+                  ))}
+                </div>
+
+                <div className="relative">
+                  <input
+                    type="number"
+                    step="any"
+                    min="0"
+                    value={transferCommissionInput}
+                    onChange={(e) => setTransferCommissionInput(e.target.value)}
+                    placeholder={
+                      transferCommissionMode === 'PERCENT'
+                        ? 'Ej: 0.3 (0.3% interbancaria)'
+                        : transferInputCurrency === 'BS'
+                          ? 'Ej: 45.00 Bs (dejar vacío si es 0)'
+                          : 'Ej: 0.50 USD (dejar vacío si es 0)'
+                    }
+                    className="w-full pl-3 pr-14 py-2 rounded-xl border border-amber-300 bg-white font-mono text-xs font-bold text-slate-900 focus:outline-none focus:ring-2 focus:ring-amber-500/30"
+                  />
+                  <span className="absolute right-3 top-1/2 -translate-y-1/2 text-[11px] font-mono font-bold text-amber-700">
+                    {transferCommissionMode === 'PERCENT'
+                      ? '%'
+                      : transferInputCurrency === 'BS'
+                        ? 'Bs.'
+                        : 'USD'}
+                  </span>
+                </div>
+
+                {bankTransferPreview.commissionBs > 0 && (
+                  <p className="text-[11px] font-semibold text-amber-900 font-mono tabular-nums">
+                    Comisión a descontar en origen: {formatBs(bankTransferPreview.commissionBs)} (≈{' '}
+                    {formatUSD(bankTransferPreview.commissionUSD)})
+                  </p>
+                )}
+              </div>
+
+              {/* Live Treasury Impact Preview */}
+              {bankTransferPreview.validAmount > 0 && (
+                <div className="rounded-xl border border-slate-200 bg-slate-50 p-3.5 space-y-2.5">
+                  <div className="flex items-center justify-between gap-2 pb-2 border-b border-slate-200">
+                    <span className="text-[11px] font-bold text-slate-700 uppercase tracking-wide">
+                      Resumen del Movimiento en Bancos
+                    </span>
+                    <span className="text-[10px] font-mono font-semibold text-slate-500 tabular-nums">
+                      BCV: Bs. {bcvRate.toFixed(2)}
+                    </span>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-[11px]">
+                    {/* Source Account Deduction */}
+                    <div className="rounded-lg bg-white border border-rose-200 p-2.5 space-y-1">
+                      <p className="text-[10px] font-bold text-rose-700 uppercase">
+                        Sale de origen:
+                      </p>
+                      <p className="font-bold text-slate-900 truncate">
+                        {bankTransferPreview.sourceAcc?.name || 'Cuenta origen'}
+                      </p>
+                      {bankTransferPreview.sourceAcc && (
+                        <>
+                          <div className="text-[10px] text-slate-600 font-mono tabular-nums space-y-0.5">
+                            <p>
+                              Transferencia: -{' '}
+                              {formatNativeBalance(
+                                bankTransferPreview.sourceAcc.currency,
+                                bankTransferPreview.sourceTransferNative
+                              )}
+                            </p>
+                            {bankTransferPreview.sourceCommissionNative > 0 && (
+                              <p className="text-amber-800 font-semibold">
+                                Comisión: -{' '}
+                                {formatNativeBalance(
+                                  bankTransferPreview.sourceAcc.currency,
+                                  bankTransferPreview.sourceCommissionNative
+                                )}
+                              </p>
+                            )}
+                          </div>
+                          <p className="font-mono font-bold text-rose-600 tabular-nums pt-0.5 border-t border-slate-100">
+                            Total: -{' '}
+                            {formatNativeBalance(
+                              bankTransferPreview.sourceAcc.currency,
+                              bankTransferPreview.sourceDeductNative
+                            )}
+                          </p>
+                          <p className="text-[10px] text-slate-500 font-mono tabular-nums">
+                            Nuevo saldo:{' '}
+                            <span
+                              className={
+                                bankTransferPreview.sourceNextNative < 0
+                                  ? 'font-bold text-rose-600'
+                                  : 'font-bold text-slate-800'
+                              }
+                            >
+                              {formatNativeBalance(
+                                bankTransferPreview.sourceAcc.currency,
+                                bankTransferPreview.sourceNextNative
+                              )}
+                            </span>
+                          </p>
+                        </>
+                      )}
+                    </div>
+
+                    {/* Destination Account Credit */}
+                    <div className="rounded-lg bg-white border border-emerald-200 p-2.5 space-y-1">
+                      <p className="text-[10px] font-bold text-emerald-700 uppercase">
+                        Ingresa a destino:
+                      </p>
+                      <p className="font-bold text-slate-900 truncate">
+                        {bankTransferPreview.targetAcc?.name || 'Cuenta destino'}
+                      </p>
+                      {bankTransferPreview.targetAcc && (
+                        <>
+                          <p className="font-mono font-bold text-emerald-600 tabular-nums">
+                            +{' '}
+                            {formatNativeBalance(
+                              bankTransferPreview.targetAcc.currency,
+                              bankTransferPreview.targetCreditNative
+                            )}
+                          </p>
+                          <p className="text-[10px] text-slate-500">
+                            Monto neto acreditado (sin comisión)
+                          </p>
+                          <p className="text-[10px] text-slate-500 font-mono tabular-nums pt-0.5 border-t border-slate-100">
+                            Nuevo saldo:{' '}
+                            <span className="font-bold text-emerald-700">
+                              {formatNativeBalance(
+                                bankTransferPreview.targetAcc.currency,
+                                bankTransferPreview.targetNextNative
+                              )}
+                            </span>
+                          </p>
+                        </>
+                      )}
+                    </div>
+                  </div>
+
+                  {bankTransferPreview.exceedsSourceBalance && bankTransferPreview.sourceAcc && (
+                    <div className="flex items-start gap-1.5 text-[11px] text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-2.5 py-2">
+                      <AlertTriangle className="w-3.5 h-3.5 text-amber-600 shrink-0 mt-0.5" />
+                      <span>
+                        El total a descontar supera el saldo actual de{' '}
+                        <strong>{bankTransferPreview.sourceAcc.name}</strong>. Puedes continuar y
+                        la cuenta quedará en saldo negativo hasta que ajustes o registres ingresos.
+                      </span>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* Reference & Notes */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">
+                    N° de Referencia (Opcional)
+                  </label>
+                  <input
+                    type="text"
+                    value={transferReference}
+                    onChange={(e) => setTransferReference(e.target.value)}
+                    placeholder="Ej: 00482910"
+                    className="w-full px-3 py-2 rounded-xl border border-slate-200 font-mono focus:outline-none focus:ring-2 focus:ring-blue-500/30"
+                  />
+                </div>
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">
+                    Nota / Motivo (Opcional)
+                  </label>
+                  <input
+                    type="text"
+                    value={transferNotes}
+                    onChange={(e) => setTransferNotes(e.target.value)}
+                    placeholder="Ej: Pago móvil interbancario, fondeo"
+                    className="w-full px-3 py-2 rounded-xl border border-slate-200 focus:outline-none focus:ring-2 focus:ring-blue-500/30"
+                  />
+                </div>
+              </div>
+
+              {/* Actions */}
+              <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-200">
+                <button
+                  type="button"
+                  onClick={() => setIsBankTransferModalOpen(false)}
+                  className="px-4 py-2 rounded-xl border border-slate-200 hover:bg-slate-50 text-slate-700 font-semibold cursor-pointer"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="submit"
+                  className="px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-bold inline-flex items-center gap-1.5 shadow-xs cursor-pointer"
+                >
+                  <ArrowLeftRight className="w-3.5 h-3.5" />
+                  <span>Confirmar Transferencia</span>
+                </button>
+              </div>
+            </form>
           </div>
         </div>
       )}

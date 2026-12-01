@@ -6,7 +6,7 @@ import https from 'https';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import crypto from 'crypto';
-
+import os from 'os';
 import fs from 'fs';
 import {
   INITIAL_SETTINGS,
@@ -38,16 +38,28 @@ app.use(express.text({ type: ['text/plain', 'application/json'], limit: '20mb' }
 
 const DATA_DIR = path.resolve(__dirname, 'data');
 const UPLOADS_DIR = path.join(DATA_DIR, 'uploads');
+const TMP_UPLOADS_DIR = path.join(os.tmpdir(), 'servimotos-uploads');
 const DB_FILE = path.join(DATA_DIR, 'database.json');
 
 try {
   fs.mkdirSync(UPLOADS_DIR, { recursive: true });
+} catch {}
+try {
+  fs.mkdirSync(TMP_UPLOADS_DIR, { recursive: true });
 } catch {}
 
 // Serve uploaded images directly with long-term caching (never stored as base64 in DB)
 app.use(
   '/uploads',
   express.static(UPLOADS_DIR, {
+    maxAge: '365d',
+    immutable: true,
+    fallthrough: true,
+  })
+);
+app.use(
+  '/uploads',
+  express.static(TMP_UPLOADS_DIR, {
     maxAge: '365d',
     immutable: true,
     fallthrough: true,
@@ -2094,7 +2106,8 @@ function detectImageExtension(buf: Buffer, contentType: string): string | null {
   return null;
 }
 
-// Binary image upload endpoint (used automatically when Firebase Storage bucket is unavailable/not activated)
+// Image upload endpoint (accepts both JSON { base64Data, folder, prefix, contentType } and raw binary image/*)
+// Always writes a real binary image file to disk and returns a /uploads/... URL (never stores base64 in DB).
 app.post(
   '/api/uploads/image',
   express.raw({
@@ -2103,24 +2116,54 @@ app.post(
   }),
   (req, res) => {
     try {
-      const buf = Buffer.isBuffer(req.body) ? req.body : null;
+      let buf: Buffer | null = null;
+      let rawFolder = typeof req.query.folder === 'string' ? req.query.folder.trim() : '';
+      let rawPrefix = typeof req.query.prefix === 'string' ? req.query.prefix : '';
+      let contentType = String(req.headers['content-type'] || '');
+
+      if (Buffer.isBuffer(req.body) && req.body.length > 0) {
+        buf = req.body;
+      } else if (req.body && typeof req.body === 'object' && typeof (req.body as any).base64Data === 'string') {
+        const bodyObj = req.body as {
+          base64Data: string;
+          folder?: string;
+          prefix?: string;
+          contentType?: string;
+        };
+        const cleanedB64 = bodyObj.base64Data.replace(/^data:image\/[a-zA-Z0-9.+-]+;base64,/, '').trim();
+        if (cleanedB64) {
+          buf = Buffer.from(cleanedB64, 'base64');
+        }
+        if (typeof bodyObj.folder === 'string' && bodyObj.folder.trim()) {
+          rawFolder = bodyObj.folder.trim();
+        }
+        if (typeof bodyObj.prefix === 'string' && bodyObj.prefix.trim()) {
+          rawPrefix = bodyObj.prefix.trim();
+        }
+        if (typeof bodyObj.contentType === 'string' && bodyObj.contentType.trim()) {
+          contentType = bodyObj.contentType.trim();
+        }
+      }
+
       if (!buf || buf.length === 0) {
         return res.status(400).json({ success: false, error: 'Imagen vacía o formato inválido.' });
       }
+      if (buf.length > 10 * 1024 * 1024) {
+        return res.status(413).json({ success: false, error: 'La imagen supera el límite máximo de 10 MB.' });
+      }
 
-      const rawFolder = typeof req.query.folder === 'string' ? req.query.folder.trim() : 'products';
-      const safeFolder = ALLOWED_UPLOAD_FOLDERS.has(rawFolder) ? rawFolder : 'products';
+      const safeFolder = ALLOWED_UPLOAD_FOLDERS.has(rawFolder || 'products')
+        ? rawFolder || 'products'
+        : 'products';
 
-      const rawPrefix = typeof req.query.prefix === 'string' ? req.query.prefix : 'img';
       const safePrefix =
-        rawPrefix
+        (rawPrefix || 'img')
           .normalize('NFD')
           .replace(/[\u0300-\u036f]/g, '')
           .replace(/[^a-zA-Z0-9_-]+/g, '_')
           .replace(/^_+|_+$/g, '')
           .slice(0, 40) || 'img';
 
-      const contentType = String(req.headers['content-type'] || '');
       const ext = detectImageExtension(buf, contentType);
       if (!ext) {
         return res.status(400).json({
@@ -2129,14 +2172,28 @@ app.post(
         });
       }
 
-      const folderDir = path.join(UPLOADS_DIR, safeFolder);
-      fs.mkdirSync(folderDir, { recursive: true });
-
       const uniqueSuffix = crypto.randomBytes(6).toString('hex');
       const filename = `${safePrefix}_${Date.now()}_${uniqueSuffix}.${ext}`;
-      const fullPath = path.join(folderDir, filename);
 
-      fs.writeFileSync(fullPath, buf);
+      let saved = false;
+      for (const baseDir of [UPLOADS_DIR, TMP_UPLOADS_DIR]) {
+        try {
+          const folderDir = path.join(baseDir, safeFolder);
+          fs.mkdirSync(folderDir, { recursive: true });
+          fs.writeFileSync(path.join(folderDir, filename), buf);
+          saved = true;
+          break;
+        } catch {
+          // Try next writable directory
+        }
+      }
+
+      if (!saved) {
+        return res.status(500).json({
+          success: false,
+          error: 'No se pudo escribir la imagen en el almacenamiento del servidor.',
+        });
+      }
 
       return res.json({
         success: true,

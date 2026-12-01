@@ -192,6 +192,7 @@ import {
   migrateLegacyLocalStorageToIdb,
   setInMemoryProductsCatalog,
 } from '../utils/indexedDbCache';
+import { setCloudinaryRuntimeConfig } from '../services/storageService';
 
 function normalizePhoneKey(phone?: string): string {
   if (!phone) return '';
@@ -733,6 +734,27 @@ interface AppContextType {
     sourceAccount: TreasuryAccount;
     targetAccount: TreasuryAccount;
     effectiveUsdtRate: number;
+  } | null;
+  recordBankTransfer: (data: {
+    date: string;
+    sourceAccountId: string;
+    targetAccountId: string;
+    amount: number;
+    commission?: number;
+    inputCurrency?: 'BS' | 'USD';
+    bcvRate?: number;
+    reference?: string;
+    notes?: string;
+  }) => {
+    expenseMovement: TreasuryMovement;
+    incomeMovement: TreasuryMovement;
+    commissionMovement?: TreasuryMovement;
+    sourceAccount: TreasuryAccount;
+    targetAccount: TreasuryAccount;
+    transferredBs: number;
+    transferredUSD: number;
+    commissionBs: number;
+    commissionUSD: number;
   } | null;
   deleteTreasuryMovement: (id: string, revertAccountBalance?: boolean) => void;
   importUnpaidPurchaseOrdersToCommitments: () => number;
@@ -1847,6 +1869,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       return INITIAL_SETTINGS;
     }
   });
+
+  // Sync Cloudinary unsigned upload configuration from settings into storageService
+  useEffect(() => {
+    setCloudinaryRuntimeConfig({
+      cloudName: settings.cloudinaryCloudName,
+      uploadPreset: settings.cloudinaryUploadPreset,
+    });
+  }, [settings.cloudinaryCloudName, settings.cloudinaryUploadPreset]);
 
   // Track latest verified live BCV sync in this session so stale server/Firestore snapshots never overwrite it
   const latestLiveBcvRef = useRef<{
@@ -12422,6 +12452,201 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
     };
   };
 
+  const recordBankTransfer: AppContextType['recordBankTransfer'] = (data) => {
+    const sourceAccount = treasuryAccountsRef.current.find((a) => a.id === data.sourceAccountId);
+    const initialTargetAccount = treasuryAccountsRef.current.find(
+      (a) => a.id === data.targetAccountId
+    );
+    if (!sourceAccount || !initialTargetAccount) return null;
+    if (sourceAccount.id === initialTargetAccount.id) return null;
+
+    const inputCurrency: 'BS' | 'USD' = data.inputCurrency === 'USD' ? 'USD' : 'BS';
+    const rawAmount = Math.round(Math.max(0, Number(data.amount) || 0) * 100) / 100;
+    const rawCommission = Math.round(Math.max(0, Number(data.commission) || 0) * 100) / 100;
+    if (rawAmount <= 0) return null;
+
+    const safeBcvRate =
+      Number(data.bcvRate) > 0 ? Number(data.bcvRate) : settingsRef.current.bcvRate || 1;
+
+    const transferredBs =
+      inputCurrency === 'BS'
+        ? rawAmount
+        : Math.round(rawAmount * safeBcvRate * 100) / 100;
+    const transferredUSD =
+      inputCurrency === 'USD'
+        ? rawAmount
+        : Math.round((rawAmount / safeBcvRate) * 100) / 100;
+
+    const commissionBs =
+      rawCommission <= 0
+        ? 0
+        : inputCurrency === 'BS'
+          ? rawCommission
+          : Math.round(rawCommission * safeBcvRate * 100) / 100;
+    const commissionUSD =
+      rawCommission <= 0
+        ? 0
+        : inputCurrency === 'USD'
+          ? rawCommission
+          : Math.round((rawCommission / safeBcvRate) * 100) / 100;
+
+    const totalSourceDeductBs = Math.round((transferredBs + commissionBs) * 100) / 100;
+    const totalSourceDeductUSD = Math.round((transferredUSD + commissionUSD) * 100) / 100;
+
+    // 1) Deduct transferred amount + optional transaction commission from the source account
+    const sourceExplicitNativeDelta =
+      sourceAccount.currency === 'BS' ? -totalSourceDeductBs : -totalSourceDeductUSD;
+    const updatedSourceAccount = applyAccountDelta(
+      sourceAccount,
+      -totalSourceDeductUSD,
+      safeBcvRate,
+      sourceExplicitNativeDelta
+    );
+
+    // 2) Re-read target account from ref and credit ONLY the transferred amount (never deduct commission from destination)
+    const freshTargetAccount =
+      treasuryAccountsRef.current.find((a) => a.id === data.targetAccountId) ||
+      initialTargetAccount;
+    const targetExplicitNativeDelta =
+      freshTargetAccount.currency === 'BS' ? transferredBs : transferredUSD;
+    const updatedTargetAccount = applyAccountDelta(
+      freshTargetAccount,
+      transferredUSD,
+      safeBcvRate,
+      targetExplicitNativeDelta
+    );
+
+    // 3) Create linked TreasuryMovements (GASTO on source, INGRESO on target, plus optional GASTO for bank commission on source)
+    const now = new Date().toISOString();
+    const movDate = data.date || now.split('T')[0];
+    const ts = Date.now();
+    const randTag = Math.random().toString(36).slice(2, 6);
+    const transferGroupId = `trf-${ts}-${randTag}`;
+    const expenseMovementId = `mov-${ts}-trf-out-${randTag}`;
+    const incomeMovementId = `mov-${ts}-trf-in-${randTag}`;
+    const commissionMovementId = `mov-${ts}-trf-fee-${randTag}`;
+
+    const baseMovNum = nextMovementNumber();
+    const numMatch = baseMovNum.match(/^(.+-)(\d+)$/);
+    const expenseMovNum = baseMovNum;
+    const incomeMovNum = numMatch
+      ? `${numMatch[1]}${String(parseInt(numMatch[2], 10) + 1).padStart(4, '0')}`
+      : `${baseMovNum}-B`;
+    const commissionMovNum = numMatch
+      ? `${numMatch[1]}${String(parseInt(numMatch[2], 10) + 2).padStart(4, '0')}`
+      : `${baseMovNum}-C`;
+
+    const fmtBs = (v: number) =>
+      `Bs. ${v.toLocaleString('es-VE', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+    const hasCommission = commissionBs > 0 || commissionUSD > 0;
+    const userNote = data.notes?.trim() || '';
+    const commissionNote = hasCommission
+      ? `Comisión descontada en origen: ${fmtBs(commissionBs)}`
+      : '';
+    const combinedNotes = [userNote, commissionNote].filter(Boolean).join(' · ') || undefined;
+    const cleanRef = data.reference?.trim() || undefined;
+
+    const expenseMovement: TreasuryMovement = {
+      id: expenseMovementId,
+      movementNumber: expenseMovNum,
+      date: movDate,
+      type: 'GASTO',
+      accountId: updatedSourceAccount.id,
+      accountName: updatedSourceAccount.name,
+      accountGroup: updatedSourceAccount.group,
+      category: 'Transferencia entre Bancos',
+      description: `Transferencia enviada → ${updatedTargetAccount.name} (${fmtBs(transferredBs)})`,
+      amountUSD: transferredUSD,
+      bcvRate: safeBcvRate,
+      amountBs: transferredBs,
+      reference: cleanRef,
+      linkedMovementId: incomeMovementId,
+      transferGroupId,
+      notes: combinedNotes,
+      createdAt: now,
+      updatedAt: now,
+    };
+
+    const incomeMovement: TreasuryMovement = {
+      id: incomeMovementId,
+      movementNumber: incomeMovNum,
+      date: movDate,
+      type: 'INGRESO',
+      accountId: updatedTargetAccount.id,
+      accountName: updatedTargetAccount.name,
+      accountGroup: updatedTargetAccount.group,
+      category: 'Transferencia entre Bancos',
+      description: `Transferencia recibida ← ${updatedSourceAccount.name} (${fmtBs(transferredBs)})`,
+      amountUSD: transferredUSD,
+      bcvRate: safeBcvRate,
+      amountBs: transferredBs,
+      reference: cleanRef,
+      linkedMovementId: expenseMovementId,
+      transferGroupId,
+      notes: userNote || undefined,
+      createdAt: now,
+      updatedAt: now,
+    };
+
+    const createdMovements: TreasuryMovement[] = [incomeMovement, expenseMovement];
+    let commissionMovement: TreasuryMovement | undefined;
+
+    if (hasCommission) {
+      commissionMovement = {
+        id: commissionMovementId,
+        movementNumber: commissionMovNum,
+        date: movDate,
+        type: 'GASTO',
+        accountId: updatedSourceAccount.id,
+        accountName: updatedSourceAccount.name,
+        accountGroup: updatedSourceAccount.group,
+        category: 'Comisión Bancaria',
+        description: `Comisión por transferencia → ${updatedTargetAccount.name} (${fmtBs(commissionBs)})`,
+        amountUSD: commissionUSD,
+        bcvRate: safeBcvRate,
+        amountBs: commissionBs,
+        reference: cleanRef,
+        linkedMovementId: expenseMovementId,
+        transferGroupId,
+        notes: userNote || undefined,
+        createdAt: now,
+        updatedAt: now,
+      };
+      createdMovements.unshift(commissionMovement);
+    }
+
+    createdMovements.forEach((mv) => pendingSyncTreasuryMovementIdsRef.current.add(mv.id));
+
+    const nextMovements = [...createdMovements, ...treasuryMovementsRef.current].sort(
+      (a, b) =>
+        (b.date || b.createdAt || '').localeCompare(a.date || a.createdAt || '') ||
+        (b.createdAt || '').localeCompare(a.createdAt || '')
+    );
+    treasuryMovementsRef.current = nextMovements;
+    setTreasuryMovements(nextMovements);
+    try {
+      safeSetStorageItem(STORAGE_KEYS.TREASURY_MOVEMENTS, JSON.stringify(nextMovements));
+    } catch {}
+
+    createdMovements.forEach((mv) => {
+      syncTreasuryMovementToFirestore(mv)
+        .then(() => pendingSyncTreasuryMovementIdsRef.current.delete(mv.id))
+        .catch(() => {});
+    });
+
+    return {
+      expenseMovement,
+      incomeMovement,
+      commissionMovement,
+      sourceAccount: updatedSourceAccount,
+      targetAccount: updatedTargetAccount,
+      transferredBs,
+      transferredUSD,
+      commissionBs,
+      commissionUSD,
+    };
+  };
+
   const deleteTreasuryMovement = (id: string, revertAccountBalance: boolean = true) => {
     const existing = treasuryMovementsRef.current.find((m) => m.id === id);
     if (existing && revertAccountBalance) {
@@ -12576,6 +12801,18 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
             .catch(() => {});
         }
       }
+    }
+
+    // If this movement belongs to a multi-leg bank transfer group (out + in + optional commission), revert & remove all legs together
+    if (existing?.transferGroupId) {
+      const groupSiblings = treasuryMovementsRef.current.filter(
+        (m) => m.transferGroupId === existing.transferGroupId && m.id !== existing.id
+      );
+      groupSiblings.forEach((sib) => {
+        if (treasuryMovementsRef.current.some((m) => m.id === sib.id)) {
+          deleteTreasuryMovement(sib.id, revertAccountBalance);
+        }
+      });
     }
 
     // If this movement was paired with another (e.g. USDT purchase deducting Bs from source account), revert & remove the paired movement too
@@ -14685,6 +14922,7 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
         markCommitmentPaidFromAccount,
         recordTreasuryMovement,
         recordUsdtPurchase,
+        recordBankTransfer,
         deleteTreasuryMovement,
         importUnpaidPurchaseOrdersToCommitments,
         totalLiquidityUSD,

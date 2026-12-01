@@ -691,6 +691,9 @@ export interface BusinessSettings {
   customExpenseCategories?: string[];
   customIncomeCategories?: string[];
   customCommitmentCategories?: string[];
+  // Cloudinary (subida pública sin firma para fotos del catálogo, taller y compras)
+  cloudinaryCloudName?: string;
+  cloudinaryUploadPreset?: string;
   customExpensePosBanks?: string[];
   customWorkshopServicePresets?: WorkshopServicePreset[];
 }
@@ -1014,7 +1017,8 @@ export interface TreasuryMovement {
   salaryAdvanceCommitmentId?: string; // Compromiso de sueldo/gasto fijo descontado por vale
   salaryAdvanceAppliedUSD?: number; // Monto USD descontado al compromiso por este vale
   debtId?: string; // ID de la deuda vinculada cuando es un abono o pago de deuda
-  linkedMovementId?: string; // ID del movimiento hermano (ej. compra de USDT que descuenta Bs de otra cuenta)
+  linkedMovementId?: string; // ID del movimiento hermano (ej. compra de USDT o transferencia entre cuentas)
+  transferGroupId?: string; // ID compartido por todos los movimientos de una transferencia (salida, ingreso y comisión bancaria)
   notes?: string;
   createdAt: string;
   updatedAt?: string;

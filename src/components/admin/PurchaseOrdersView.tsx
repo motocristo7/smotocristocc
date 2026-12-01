@@ -22,7 +22,7 @@ import {
 } from '../../utils/pricing';
 import { downloadPurchaseOrderPDF } from '../../utils/pdfInvoice';
 import { normalizeImageUrl } from '../../utils/imageUrl';
-import { uploadImageToFirebaseStorage } from '../../services/storageService';
+import { uploadImageToCloudinary } from '../../services/storageService';
 import {
   downloadPurchaseOrderTemplate,
   ParsedPOExcelItem,
@@ -743,7 +743,7 @@ export const PurchaseOrdersView: React.FC = () => {
     e.target.value = '';
     if (!file || !file.type.startsWith('image/')) return;
     try {
-      const storageUrl = await uploadImageToFirebaseStorage(
+      const storageUrl = await uploadImageToCloudinary(
         file,
         'purchase-orders',
         customPartSku.trim() || customPartName.trim() || 'compra',
@@ -758,7 +758,7 @@ export const PurchaseOrdersView: React.FC = () => {
         setCustomPartImageUrl(storageUrl);
       }
     } catch (err: any) {
-      setCustomPartError(err?.message || 'No se pudo subir la imagen a Firebase Storage.');
+      setCustomPartError(err?.message || 'No se pudo subir la imagen a Cloudinary.');
     }
   };
 

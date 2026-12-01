@@ -1,20 +1,65 @@
-import { ref, uploadBytes, getDownloadURL } from 'firebase/storage';
-import { storage } from '../firebase';
-
 export type StorageImageFolder =
   | 'products'
   | 'service-orders'
   | 'purchase-orders'
   | 'settings';
 
+export interface CloudinaryConfig {
+  cloudName: string;
+  uploadPreset: string;
+}
+
+let runtimeCloudinaryConfig: CloudinaryConfig = {
+  cloudName: '',
+  uploadPreset: '',
+};
+
+export function setCloudinaryRuntimeConfig(config: {
+  cloudName?: string;
+  uploadPreset?: string;
+}): void {
+  runtimeCloudinaryConfig = {
+    cloudName: typeof config.cloudName === 'string' ? config.cloudName.trim() : '',
+    uploadPreset: typeof config.uploadPreset === 'string' ? config.uploadPreset.trim() : '',
+  };
+}
+
+export function getCloudinaryConfig(): CloudinaryConfig {
+  const envCloudName =
+    typeof import.meta !== 'undefined' && import.meta.env?.VITE_CLOUDINARY_CLOUD_NAME
+      ? String(import.meta.env.VITE_CLOUDINARY_CLOUD_NAME).trim()
+      : '';
+  const envUploadPreset =
+    typeof import.meta !== 'undefined' && import.meta.env?.VITE_CLOUDINARY_UPLOAD_PRESET
+      ? String(import.meta.env.VITE_CLOUDINARY_UPLOAD_PRESET).trim()
+      : '';
+
+  return {
+    cloudName: runtimeCloudinaryConfig.cloudName || envCloudName,
+    uploadPreset: runtimeCloudinaryConfig.uploadPreset || envUploadPreset,
+  };
+}
+
+export function isCloudinaryConfigured(): boolean {
+  const { cloudName, uploadPreset } = getCloudinaryConfig();
+  return Boolean(cloudName && uploadPreset);
+}
+
 export function isBase64ImageUrl(url?: unknown): boolean {
   return typeof url === 'string' && url.trim().toLowerCase().startsWith('data:image/');
+}
+
+export function isCloudinaryUrl(url?: unknown): boolean {
+  if (typeof url !== 'string') return false;
+  const lower = url.trim().toLowerCase();
+  return lower.includes('res.cloudinary.com') || lower.includes('cloudinary.com');
 }
 
 export function isFirebaseStorageUrl(url?: unknown): boolean {
   if (typeof url !== 'string') return false;
   const lower = url.trim().toLowerCase();
   return (
+    isCloudinaryUrl(lower) ||
     lower.includes('firebasestorage.googleapis.com') ||
     lower.includes('firebasestorage.app') ||
     lower.includes('storage.googleapis.com')
@@ -25,112 +70,6 @@ export function isServerUploadedImageUrl(url?: unknown): boolean {
   if (typeof url !== 'string') return false;
   const trimmed = url.trim();
   return trimmed.startsWith('/uploads/') || trimmed.toLowerCase().includes('/uploads/');
-}
-
-// Circuit breaker: if Firebase Storage bucket is not activated yet (404/CORS),
-// avoid waiting 5.5s on every subsequent image upload during the session.
-const FIREBASE_STORAGE_UPLOAD_TIMEOUT_MS = 5500;
-const FIREBASE_STORAGE_COOLDOWN_MS = 10 * 60 * 1000;
-let firebaseStorageUnavailableUntil = 0;
-
-function withTimeout<T>(promise: Promise<T>, ms: number, timeoutMessage: string): Promise<T> {
-  return new Promise<T>((resolve, reject) => {
-    const timer = window.setTimeout(() => {
-      reject(new Error(timeoutMessage));
-    }, ms);
-    promise.then(
-      (value) => {
-        window.clearTimeout(timer);
-        resolve(value);
-      },
-      (err) => {
-        window.clearTimeout(timer);
-        reject(err);
-      }
-    );
-  });
-}
-
-async function uploadBlobToServerStorage(
-  blob: Blob,
-  folder: StorageImageFolder,
-  safePrefix: string
-): Promise<string> {
-  const controller = new AbortController();
-  const timer = window.setTimeout(() => controller.abort(), 20000);
-  try {
-    const params = new URLSearchParams({
-      folder,
-      prefix: safePrefix,
-    });
-    const response = await fetch(`/api/uploads/image?${params.toString()}`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': blob.type || 'image/jpeg',
-      },
-      body: blob,
-      signal: controller.signal,
-    });
-
-    const data = await response.json().catch(() => null);
-    if (!response.ok || !data?.success || typeof data?.url !== 'string' || !data.url) {
-      throw new Error(data?.error || `Error HTTP ${response.status} al guardar la imagen.`);
-    }
-    if (isBase64ImageUrl(data.url)) {
-      throw new Error('El servidor devolvió una URL inválida.');
-    }
-    return data.url;
-  } finally {
-    window.clearTimeout(timer);
-  }
-}
-
-async function uploadBlobWithCloudAndFallback(
-  blob: Blob,
-  folder: StorageImageFolder,
-  safePrefix: string,
-  ext: string,
-  contentType: string
-): Promise<string> {
-  const randomSuffix = Math.random().toString(36).slice(2, 8);
-  const storagePath = `${folder}/${safePrefix}_${Date.now()}_${randomSuffix}.${ext}`;
-  const storageRef = ref(storage, storagePath);
-
-  let firebaseError: unknown = null;
-
-  if (Date.now() >= firebaseStorageUnavailableUntil) {
-    try {
-      await withTimeout(
-        uploadBytes(storageRef, blob, {
-          contentType,
-          cacheControl: 'public, max-age=31536000',
-        }),
-        FIREBASE_STORAGE_UPLOAD_TIMEOUT_MS,
-        'Firebase Storage no respondió a tiempo (bucket no activado o bloqueado por CORS).'
-      );
-      const downloadUrl = await withTimeout(
-        getDownloadURL(storageRef),
-        FIREBASE_STORAGE_UPLOAD_TIMEOUT_MS,
-        'Firebase Storage tardó demasiado en devolver la URL.'
-      );
-      if (downloadUrl && !isBase64ImageUrl(downloadUrl)) {
-        return downloadUrl;
-      }
-    } catch (err) {
-      firebaseError = err;
-      firebaseStorageUnavailableUntil = Date.now() + FIREBASE_STORAGE_COOLDOWN_MS;
-      console.warn(
-        'Firebase Storage no disponible aún; usando servidor de imágenes de la aplicación (/uploads):',
-        err instanceof Error ? err.message : err
-      );
-    }
-  }
-
-  try {
-    return await uploadBlobToServerStorage(blob, folder, safePrefix);
-  } catch (serverErr) {
-    throw buildFriendlyStorageError(firebaseError || serverErr);
-  }
 }
 
 function sanitizeStoragePrefix(raw?: string): string {
@@ -223,39 +162,105 @@ export async function compressImageFileToBlob(
   });
 }
 
-function buildFriendlyStorageError(error: unknown): Error {
-  const rawMessage = error instanceof Error ? error.message : String(error || '');
-  const code = (error as { code?: string } | null)?.code || '';
+function buildFriendlyCloudinaryError(rawMessage: string, status?: number): Error {
+  const lower = (rawMessage || '').toLowerCase();
 
-  if (code === 'storage/unauthorized' || rawMessage.includes('storage/unauthorized')) {
+  if (lower.includes('whitelisted for unsigned') || lower.includes('must be whitelisted')) {
     return new Error(
-      'Permiso denegado en Firebase Storage. Habilita las reglas de escritura en tu bucket de Firebase Storage para subir imágenes.'
+      'Tu Upload Preset en Cloudinary está en modo "Signed". Cámbialo a "Unsigned" (Sin firma) en Cloudinary → Settings → Upload → Upload presets.'
     );
   }
-  if (code === 'storage/bucket-not-found' || rawMessage.includes('storage/bucket-not-found')) {
+  if (lower.includes('upload preset not found') || lower.includes('preset not found')) {
     return new Error(
-      'Firebase Storage no está activado aún en este proyecto. Activa Storage en Firebase Console para guardar fotos en la nube.'
+      'No se encontró ese Upload Preset en Cloudinary. Verifica que el nombre esté escrito exactamente igual en Ajustes.'
     );
   }
-  if (code === 'storage/quota-exceeded' || rawMessage.includes('quota')) {
-    return new Error('Se alcanzó el límite de cuota de Firebase Storage.');
+  if (lower.includes('invalid cloud_name') || lower.includes('cloud_name') || status === 404) {
+    return new Error(
+      'El Cloud Name de Cloudinary no es válido. Verifícalo en tu panel de Cloudinary y guárdalo en Ajustes.'
+    );
   }
-  if (code === 'storage/retry-limit-exceeded' || rawMessage.includes('network')) {
-    return new Error('Error de conexión al subir la imagen. Verifica tu internet e intenta nuevamente.');
+  if (lower.includes('abort') || lower.includes('timeout')) {
+    return new Error(
+      'La subida a Cloudinary tardó demasiado. Verifica tu conexión a internet e intenta nuevamente.'
+    );
   }
+  if (lower.includes('failed to fetch') || lower.includes('network')) {
+    return new Error(
+      'Error de red al conectar con Cloudinary. Verifica tu conexión a internet e intenta nuevamente.'
+    );
+  }
+
   return new Error(
     rawMessage
-      ? `No se pudo subir la imagen: ${rawMessage}`
-      : 'No se pudo subir la imagen.'
+      ? `No se pudo subir la imagen a Cloudinary: ${rawMessage}`
+      : 'No se pudo subir la imagen a Cloudinary.'
   );
 }
 
+async function uploadBlobToCloudinary(
+  blob: Blob,
+  folder: StorageImageFolder,
+  safePrefix: string,
+  ext: string
+): Promise<string> {
+  const { cloudName, uploadPreset } = getCloudinaryConfig();
+
+  if (!cloudName || !uploadPreset) {
+    throw new Error(
+      'Falta configurar Cloudinary. Ve a Ajustes → Almacenamiento de Imágenes (Cloudinary) e ingresa tu Cloud Name y tu Upload Preset público (Unsigned).'
+    );
+  }
+
+  const endpoint = `https://api.cloudinary.com/v1_1/${encodeURIComponent(cloudName)}/image/upload`;
+  const randomSuffix = Math.random().toString(36).slice(2, 8);
+  const fileName = `${safePrefix}_${Date.now()}_${randomSuffix}.${ext}`;
+
+  const formData = new FormData();
+  formData.append('file', blob, fileName);
+  formData.append('upload_preset', uploadPreset);
+  formData.append('folder', `servimotos/${folder}`);
+
+  const controller = new AbortController();
+  const timeoutId = window.setTimeout(() => controller.abort(), 30000);
+
+  try {
+    const response = await fetch(endpoint, {
+      method: 'POST',
+      body: formData,
+      signal: controller.signal,
+    });
+
+    const data = await response.json().catch(() => null);
+    if (!response.ok) {
+      const apiMsg = data?.error?.message || `HTTP ${response.status}`;
+      throw buildFriendlyCloudinaryError(apiMsg, response.status);
+    }
+
+    const secureUrl = typeof data?.secure_url === 'string' ? data.secure_url.trim() : '';
+    if (!secureUrl || isBase64ImageUrl(secureUrl)) {
+      throw new Error('Cloudinary no devolvió una URL HTTPS válida para la imagen.');
+    }
+
+    return secureUrl;
+  } catch (err) {
+    if (err instanceof Error && err.message.startsWith('Tu Upload Preset')) throw err;
+    if (err instanceof Error && err.message.startsWith('No se encontró')) throw err;
+    if (err instanceof Error && err.message.startsWith('El Cloud Name')) throw err;
+    if (err instanceof Error && err.message.startsWith('Falta configurar Cloudinary')) throw err;
+    if (err instanceof Error && err.message.startsWith('No se pudo subir la imagen a Cloudinary')) throw err;
+    throw buildFriendlyCloudinaryError(err instanceof Error ? err.message : String(err || ''));
+  } finally {
+    window.clearTimeout(timeoutId);
+  }
+}
+
 /**
- * Compresses an image File to a JPEG Blob, uploads it to Firebase Storage
- * (or automatically to the app's /uploads image server if Firebase Storage is not activated),
- * and returns a clean URL. Never returns base64.
+ * Compresses an image File to a JPEG Blob, uploads it directly to Cloudinary
+ * using the configured public unsigned upload preset, and returns its permanent HTTPS CDN URL.
+ * Never returns base64.
  */
-export async function uploadImageToFirebaseStorage(
+export async function uploadImageToCloudinary(
   file: File,
   folder: StorageImageFolder,
   filenamePrefix?: string,
@@ -264,14 +269,14 @@ export async function uploadImageToFirebaseStorage(
 ): Promise<string> {
   const blob = await compressImageFileToBlob(file, maxDimension, quality);
   const safePrefix = sanitizeStoragePrefix(filenamePrefix);
-  return uploadBlobWithCloudAndFallback(blob, folder, safePrefix, 'jpg', 'image/jpeg');
+  return uploadBlobToCloudinary(blob, folder, safePrefix, 'jpg');
 }
 
 /**
- * Converts a legacy base64 Data URL into a Blob and uploads it,
- * returning a permanent URL. Used to migrate legacy inline photos automatically.
+ * Converts a legacy base64 Data URL into a Blob and uploads it to Cloudinary,
+ * returning its permanent HTTPS CDN URL.
  */
-export async function uploadDataUrlToFirebaseStorage(
+export async function uploadDataUrlToCloudinary(
   dataUrl: string,
   folder: StorageImageFolder,
   filenamePrefix?: string
@@ -295,8 +300,12 @@ export async function uploadDataUrlToFirebaseStorage(
   const blob = new Blob([bytes], { type: mimeType });
 
   const safePrefix = sanitizeStoragePrefix(filenamePrefix);
-  return uploadBlobWithCloudAndFallback(blob, folder, safePrefix, ext, mimeType);
+  return uploadBlobToCloudinary(blob, folder, safePrefix, ext);
 }
+
+// Backwards-compatible aliases so existing callers seamlessly use Cloudinary
+export const uploadImageToFirebaseStorage = uploadImageToCloudinary;
+export const uploadDataUrlToFirebaseStorage = uploadDataUrlToCloudinary;
 
 /**
  * Recursively strips any base64 data:image/* strings from an object/array so base64

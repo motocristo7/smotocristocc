@@ -30,7 +30,7 @@ import {
   hasValidWhatsAppPhone,
 } from '../../utils/whatsapp';
 import { downloadServiceOrderPDF } from '../../utils/pdfInvoice';
-import { uploadImageToFirebaseStorage } from '../../services/storageService';
+import { uploadImageToCloudinary } from '../../services/storageService';
 import {
   Wrench,
   Plus,
@@ -1738,11 +1738,11 @@ const SeatPhotoUploader: React.FC<SeatPhotoUploaderProps> = ({
     setUploadError(null);
     setIsProcessing(true);
     try {
-      const storageUrl = await uploadImageToFirebaseStorage(file, 'service-orders', 'asiento', 1080, 0.82);
+      const storageUrl = await uploadImageToCloudinary(file, 'service-orders', 'asiento', 1080, 0.82);
       onChange(storageUrl);
     } catch (err: any) {
-      console.warn('Error subiendo foto de asiento a Firebase Storage:', err);
-      setUploadError(err?.message || 'No se pudo subir la foto a Firebase Storage. Intenta nuevamente.');
+      console.warn('Error subiendo foto de asiento a Cloudinary:', err);
+      setUploadError(err?.message || 'No se pudo subir la foto a Cloudinary. Intenta nuevamente.');
     } finally {
       setIsProcessing(false);
     }
@@ -2310,7 +2310,7 @@ export const ServiceOrdersView: React.FC = () => {
     if (!file || !file.type.startsWith('image/')) return;
     setUploadingDeliveryOrderId(order.id);
     try {
-      const storageUrl = await uploadImageToFirebaseStorage(
+      const storageUrl = await uploadImageToCloudinary(
         file,
         'service-orders',
         `orden_${order.orderNumber || order.id}_entrega`,
@@ -2318,7 +2318,7 @@ export const ServiceOrdersView: React.FC = () => {
         0.82
       );
       updateServiceOrder(order.id, { seatDeliveryPhoto: storageUrl });
-      setEditSuccessMessage(`¡Foto de entrega guardada en Firebase Storage para la orden #${order.orderNumber}!`);
+      setEditSuccessMessage(`¡Foto de entrega guardada en Cloudinary para la orden #${order.orderNumber}!`);
       setTimeout(() => setEditSuccessMessage(null), 4000);
     } catch (err) {
       console.warn('Error subiendo foto de entrega del asiento:', err);

@@ -168,13 +168,23 @@ export function isEmbeddedImageUrl(url?: string): boolean {
 }
 
 /**
- * Returns true if the URL is hosted on Firebase Storage or the app's /uploads image server.
+ * Returns true if the URL is hosted on Cloudinary CDN.
+ */
+export function isCloudinaryImageUrl(url?: string): boolean {
+  if (!url) return false;
+  const lower = url.trim().toLowerCase();
+  return lower.includes('res.cloudinary.com') || lower.includes('cloudinary.com');
+}
+
+/**
+ * Returns true if the URL is hosted on Cloudinary, Firebase Storage, or the app's /uploads image server.
  */
 export function isFirebaseStorageImageUrl(url?: string): boolean {
   if (!url) return false;
   const trimmed = url.trim();
   const lower = trimmed.toLowerCase();
   return (
+    isCloudinaryImageUrl(trimmed) ||
     lower.includes('firebasestorage.googleapis.com') ||
     lower.includes('firebasestorage.app') ||
     lower.includes('storage.googleapis.com') ||
@@ -193,7 +203,7 @@ export function isPresetFallbackImageUrl(url?: string): boolean {
 }
 
 /**
- * Returns true if the URL is a real uploaded photo hosted on Firebase Storage / server uploads (or legacy embedded photo).
+ * Returns true if the URL is a real uploaded photo hosted on Cloudinary / cloud storage (or legacy embedded photo).
  */
 export function isUploadedImageUrl(url?: string): boolean {
   if (!url) return false;

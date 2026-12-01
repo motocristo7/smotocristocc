@@ -26,8 +26,10 @@ import {
   KeyRound,
   Lock,
   Percent,
+  UploadCloud,
 } from 'lucide-react';
 import { productHasWholesaleTiers } from '../../utils/wholesalePricing';
+import { getCloudinaryConfig } from '../../services/storageService';
 
 export const SettingsView: React.FC = () => {
   const {
@@ -536,6 +538,112 @@ export const SettingsView: React.FC = () => {
             <pre className="text-[10px] font-mono bg-slate-900 text-amber-300/90 p-2.5 rounded-lg overflow-x-auto max-h-32 border border-slate-800">
               {JSON.stringify(firebaseConfigData, null, 2)}
             </pre>
+          </div>
+        </div>
+
+        {/* Almacenamiento de Imágenes en la Nube (Cloudinary · Upload Preset Público sin Firma) */}
+        <div className="bg-white rounded-xl border border-slate-200 p-6 shadow-2xs space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h3 className="text-sm font-bold text-slate-900 uppercase tracking-wider flex items-center gap-2">
+              <UploadCloud className="w-4 h-4 text-sky-600" />
+              <span>Imágenes del Catálogo (Cloudinary · Sin Tarjeta)</span>
+            </h3>
+            {(() => {
+              const effectiveCloud =
+                (formData.cloudinaryCloudName || '').trim() || getCloudinaryConfig().cloudName;
+              const effectivePreset =
+                (formData.cloudinaryUploadPreset || '').trim() || getCloudinaryConfig().uploadPreset;
+              const isReady = Boolean(effectiveCloud && effectivePreset);
+              return (
+                <span
+                  className={`text-[10px] font-bold px-2.5 py-0.5 rounded-full uppercase tracking-wider ${
+                    isReady
+                      ? 'bg-emerald-100 text-emerald-800 border border-emerald-200'
+                      : 'bg-amber-100 text-amber-900 border border-amber-200'
+                  }`}
+                >
+                  {isReady ? '✓ Cloudinary Configurado' : 'Pendiente de Configurar'}
+                </span>
+              );
+            })()}
+          </div>
+
+          <p className="text-xs text-slate-600 leading-relaxed">
+            Las fotos de productos, órdenes de taller y compras se suben directamente a <strong>Cloudinary</strong> usando un <strong>Upload Preset público sin firma (Unsigned)</strong>. Funciona gratis desde Venezuela sin tarjeta ni facturación.
+          </p>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-xs">
+            <div>
+              <label className="block font-semibold text-slate-700 mb-1">
+                Cloud Name (Nombre de nube) *
+              </label>
+              <input
+                type="text"
+                value={formData.cloudinaryCloudName || ''}
+                onChange={(e) =>
+                  setFormData({ ...formData, cloudinaryCloudName: e.target.value.trim() })
+                }
+                placeholder="Ej. dxy123abc"
+                className="w-full p-2.5 rounded-lg border border-slate-200 bg-slate-50 focus:bg-white font-mono font-semibold text-slate-900"
+              />
+              <p className="text-[10px] text-slate-500 mt-1">
+                Aparece en el panel principal (Dashboard) de tu cuenta en Cloudinary.
+              </p>
+            </div>
+
+            <div>
+              <label className="block font-semibold text-slate-700 mb-1">
+                Upload Preset (Modo Unsigned / Sin firma) *
+              </label>
+              <input
+                type="text"
+                value={formData.cloudinaryUploadPreset || ''}
+                onChange={(e) =>
+                  setFormData({ ...formData, cloudinaryUploadPreset: e.target.value.trim() })
+                }
+                placeholder="Ej. servimotos_catalogo"
+                className="w-full p-2.5 rounded-lg border border-slate-200 bg-slate-50 focus:bg-white font-mono font-semibold text-slate-900"
+              />
+              <p className="text-[10px] text-slate-500 mt-1">
+                Debe estar configurado en <strong>Signing Mode: Unsigned</strong>.
+              </p>
+            </div>
+          </div>
+
+          <div className="p-3 rounded-lg bg-sky-50/70 border border-sky-200/80 text-[11px] text-sky-950 space-y-1">
+            <p className="font-bold text-sky-900">Cómo obtener estos 2 datos gratis en 2 minutos:</p>
+            <ol className="list-decimal list-inside space-y-0.5 text-sky-900/90">
+              <li>
+                Crea o abre tu cuenta gratis en{' '}
+                <a
+                  href="https://cloudinary.com"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="underline font-semibold"
+                >
+                  cloudinary.com
+                </a>{' '}
+                y copia tu <strong>Cloud Name</strong> del Dashboard.
+              </li>
+              <li>
+                Ve a <strong>Settings (Engranaje) → Upload → Upload presets → Add upload preset</strong>.
+              </li>
+              <li>
+                Ponle un nombre (ej. <code>servimotos_catalogo</code>), cambia <strong>Signing Mode</strong> a{' '}
+                <strong>Unsigned</strong>, guarda en Cloudinary, pega ambos datos arriba y pulsa <strong>Guardar Cloudinary</strong>.
+              </li>
+            </ol>
+          </div>
+
+          <div className="flex items-center justify-end">
+            <button
+              type="submit"
+              disabled={isSaving}
+              className="px-4 py-2 bg-sky-600 hover:bg-sky-700 disabled:opacity-60 text-white font-bold text-xs rounded-lg shadow-xs flex items-center gap-1.5 transition-colors cursor-pointer"
+            >
+              <Save className="w-3.5 h-3.5" />
+              <span>{isSaving ? 'Guardando...' : 'Guardar Cloudinary'}</span>
+            </button>
           </div>
         </div>
 

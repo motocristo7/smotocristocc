@@ -2209,6 +2209,163 @@ app.post(
   }
 );
 
+function isBlockedProxyHostname(rawHost: string): boolean {
+  const host = (rawHost || '').trim().toLowerCase().replace(/^\[|\]$/g, '');
+  if (!host) return true;
+  if (
+    host === 'localhost' ||
+    host === '0.0.0.0' ||
+    host === '::1' ||
+    host.endsWith('.local') ||
+    host.endsWith('.internal') ||
+    host === 'metadata.google.internal' ||
+    host.startsWith('127.') ||
+    host.startsWith('10.') ||
+    host.startsWith('192.168.') ||
+    host.startsWith('169.254.') ||
+    host.startsWith('fe80:') ||
+    host.startsWith('fc') ||
+    host.startsWith('fd')
+  ) {
+    return true;
+  }
+  const m172 = host.match(/^172\.(\d+)\./);
+  if (m172) {
+    const second = parseInt(m172[1], 10);
+    if (second >= 16 && second <= 31) return true;
+  }
+  return false;
+}
+
+function detectImageMimeFromBuffer(buf: Buffer): string | null {
+  if (!buf || buf.length < 12) return null;
+  if (buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) return 'image/jpeg';
+  if (buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47) return 'image/png';
+  if (buf[0] === 0x47 && buf[1] === 0x49 && buf[2] === 0x46 && buf[3] === 0x38) return 'image/gif';
+  if (
+    buf[0] === 0x52 &&
+    buf[1] === 0x49 &&
+    buf[2] === 0x46 &&
+    buf[3] === 0x46 &&
+    buf[8] === 0x57 &&
+    buf[9] === 0x45 &&
+    buf[10] === 0x42 &&
+    buf[11] === 0x50
+  ) {
+    return 'image/webp';
+  }
+  return null;
+}
+
+function fetchRemoteImageBuffer(
+  targetUrl: string,
+  maxRedirects = 6,
+  timeoutMs = 12000,
+  maxBytes = 15 * 1024 * 1024
+): Promise<{ buffer: Buffer; contentType: string }> {
+  return new Promise((resolve, reject) => {
+    let parsed: URL;
+    try {
+      parsed = new URL(targetUrl);
+    } catch {
+      return reject(new Error('URL inválida'));
+    }
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+      return reject(new Error('Protocolo no permitido'));
+    }
+    if (isBlockedProxyHostname(parsed.hostname)) {
+      return reject(new Error('Destino bloqueado'));
+    }
+
+    const client = parsed.protocol === 'https:' ? https : http;
+    const req = client.get(
+      parsed.toString(),
+      {
+        headers: {
+          'User-Agent':
+            'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36',
+          Accept: 'image/avif,image/webp,image/apng,image/*,*/*;q=0.8',
+        },
+        timeout: timeoutMs,
+      },
+      (upstream) => {
+        const status = upstream.statusCode || 0;
+        const location = upstream.headers.location;
+        if (status >= 300 && status < 400 && location) {
+          upstream.resume();
+          if (maxRedirects <= 0) {
+            return reject(new Error('Demasiadas redirecciones'));
+          }
+          try {
+            const nextUrl = new URL(location, parsed).toString();
+            fetchRemoteImageBuffer(nextUrl, maxRedirects - 1, timeoutMs, maxBytes)
+              .then(resolve)
+              .catch(reject);
+          } catch {
+            reject(new Error('Redirección inválida'));
+          }
+          return;
+        }
+
+        if (status < 200 || status >= 300) {
+          upstream.resume();
+          return reject(new Error(`HTTP ${status}`));
+        }
+
+        const chunks: Buffer[] = [];
+        let totalBytes = 0;
+        upstream.on('data', (chunk: Buffer) => {
+          totalBytes += chunk.length;
+          if (totalBytes > maxBytes) {
+            upstream.destroy();
+            reject(new Error('Imagen demasiado grande'));
+            return;
+          }
+          chunks.push(chunk);
+        });
+        upstream.on('end', () => {
+          const buffer = Buffer.concat(chunks);
+          const rawCt = String(upstream.headers['content-type'] || '')
+            .split(';')[0]
+            .trim()
+            .toLowerCase();
+          const detectedMime = detectImageMimeFromBuffer(buffer);
+          const finalMime = rawCt.startsWith('image/') ? rawCt : detectedMime;
+          if (!finalMime) {
+            return reject(new Error('El enlace no devolvió una imagen válida'));
+          }
+          resolve({ buffer, contentType: finalMime });
+        });
+        upstream.on('error', (err) => reject(err));
+      }
+    );
+
+    req.on('timeout', () => {
+      req.destroy(new Error('Tiempo de espera agotado'));
+    });
+    req.on('error', (err) => reject(err));
+  });
+}
+
+// Same-origin image proxy so PDF generation (jsPDF/canvas) can embed Google Drive & external photos without CORS blocks
+app.get('/api/image-proxy', async (req, res) => {
+  const rawUrl = String(req.query.url || '').trim();
+  if (!rawUrl) {
+    return res.status(400).json({ error: 'Falta el parámetro url.' });
+  }
+  try {
+    const { buffer, contentType } = await fetchRemoteImageBuffer(rawUrl);
+    res.setHeader('Content-Type', contentType);
+    res.setHeader('Access-Control-Allow-Origin', '*');
+    res.setHeader('Cache-Control', 'public, max-age=3600');
+    return res.status(200).send(buffer);
+  } catch (err: any) {
+    return res.status(422).json({
+      error: err?.message || 'No se pudo obtener la imagen desde el enlace proporcionado.',
+    });
+  }
+});
+
 async function startServer() {
   // Ensure database exists on disk immediately
   try {

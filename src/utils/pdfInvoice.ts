@@ -2,7 +2,12 @@ import { jsPDF } from 'jspdf';
 import QRCode from 'qrcode';
 import { Sale, BusinessSettings, Product, ServiceOrder, TechnicianPayout, PurchaseOrder, isSaleWithCredit, getServiceOrderPaymentSummary } from '../types';
 import { formatUSD, formatBs, getPublicAppOrigin } from './whatsapp';
-import { normalizeImageUrl, extractGoogleDriveId, getGoogleDriveThumbnailUrl } from './imageUrl';
+import {
+  normalizeImageUrl,
+  isGoogleDriveUrl,
+  extractGoogleDriveId,
+  getGoogleDriveThumbnailUrl,
+} from './imageUrl';
 import { getInMemoryProductsCatalog } from './indexedDbCache';
 
 interface LoadedImageInfo {
@@ -48,7 +53,7 @@ function resolveProductImageUrl(
 function tryLoadImageToCanvas(
   src: string,
   maxDimension: number,
-  timeoutMs = 4500
+  timeoutMs = 10000
 ): Promise<LoadedImageInfo | null> {
   if (typeof window === 'undefined' || !src) return Promise.resolve(null);
 
@@ -63,7 +68,7 @@ function tryLoadImageToCanvas(
 
     const timer = window.setTimeout(() => finish(null), timeoutMs);
     const img = new Image();
-    if (!src.startsWith('data:')) {
+    if (!src.startsWith('data:') && !src.startsWith('blob:')) {
       img.crossOrigin = 'anonymous';
     }
 
@@ -102,23 +107,82 @@ function tryLoadImageToCanvas(
   });
 }
 
-async function loadPdfImage(rawUrl?: string, maxDimension = 420): Promise<LoadedImageInfo | null> {
-  if (!rawUrl || !rawUrl.trim()) return null;
-  const normalized = normalizeImageUrl(rawUrl);
-  if (!normalized) return null;
-
-  const primary = await tryLoadImageToCanvas(normalized, maxDimension);
-  if (primary) return primary;
-
-  const driveId = extractGoogleDriveId(rawUrl);
-  if (driveId) {
-    const thumbUrl = getGoogleDriveThumbnailUrl(driveId, Math.max(400, maxDimension));
-    if (thumbUrl !== normalized) {
-      return tryLoadImageToCanvas(thumbUrl, maxDimension);
+async function fetchImageViaProxyToCanvas(
+  targetUrl: string,
+  maxDimension: number,
+  timeoutMs = 12000
+): Promise<LoadedImageInfo | null> {
+  if (typeof window === 'undefined' || !targetUrl) return null;
+  const controller = new AbortController();
+  const timer = window.setTimeout(() => controller.abort(), timeoutMs);
+  let objectUrl: string | null = null;
+  try {
+    const proxyEndpoint = `/api/image-proxy?url=${encodeURIComponent(targetUrl)}`;
+    const response = await fetch(proxyEndpoint, {
+      method: 'GET',
+      signal: controller.signal,
+    });
+    if (!response.ok) return null;
+    const blob = await response.blob();
+    if (!blob || blob.size === 0) return null;
+    objectUrl = URL.createObjectURL(blob);
+    return await tryLoadImageToCanvas(objectUrl, maxDimension, timeoutMs);
+  } catch {
+    return null;
+  } finally {
+    window.clearTimeout(timer);
+    if (objectUrl) {
+      try {
+        URL.revokeObjectURL(objectUrl);
+      } catch {}
     }
   }
+}
 
-  return null;
+async function loadPdfImage(rawUrl?: string, maxDimension = 420): Promise<LoadedImageInfo | null> {
+  if (!rawUrl || !rawUrl.trim()) return null;
+  const trimmed = rawUrl.trim();
+  const normalized = normalizeImageUrl(trimmed);
+  if (!normalized) return null;
+
+  // Data URLs or same-origin relative URLs load directly with no CORS issues
+  if (normalized.startsWith('data:') || normalized.startsWith('blob:') || normalized.startsWith('/')) {
+    return tryLoadImageToCanvas(normalized, maxDimension, 10000);
+  }
+
+  // Google Drive links do not send CORS headers for canvas export; fetch via same-origin server proxy first
+  const driveId = extractGoogleDriveId(trimmed) || extractGoogleDriveId(normalized);
+  if (driveId || isGoogleDriveUrl(trimmed) || isGoogleDriveUrl(normalized)) {
+    const targetSize = Math.max(1200, maxDimension);
+    const driveCandidates: string[] = [];
+    if (driveId) {
+      driveCandidates.push(
+        `https://lh3.googleusercontent.com/d/${driveId}=w${targetSize}`,
+        getGoogleDriveThumbnailUrl(driveId, targetSize),
+        `https://drive.google.com/uc?export=view&id=${driveId}`
+      );
+    } else {
+      driveCandidates.push(normalized);
+    }
+
+    for (const candidate of driveCandidates) {
+      const proxied = await fetchImageViaProxyToCanvas(candidate, maxDimension, 12000);
+      if (proxied) return proxied;
+    }
+
+    // Last-resort direct attempt (in case deployed without Express proxy)
+    for (const candidate of driveCandidates) {
+      const direct = await tryLoadImageToCanvas(candidate, maxDimension, 8000);
+      if (direct) return direct;
+    }
+    return null;
+  }
+
+  // Cloudinary and other CORS-enabled HTTPS hosts: try direct first, then fall back to server proxy
+  const primary = await tryLoadImageToCanvas(normalized, maxDimension, 10000);
+  if (primary) return primary;
+
+  return fetchImageViaProxyToCanvas(normalized, maxDimension, 12000);
 }
 
 async function preloadPdfImageMap(
@@ -1365,7 +1429,13 @@ export async function generateServiceOrderInvoicePDF(
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(8.8);
     doc.setTextColor(109, 40, 217); // purple-700
-    doc.text('REGISTRO FOTOGRÁFICO DE TAPICERÍA · ANTES Y DESPUÉS DEL ASIENTO', margin, y);
+    doc.text(
+      isSeatOrder
+        ? 'REGISTRO FOTOGRÁFICO DE TAPICERÍA · ANTES Y DESPUÉS DEL ASIENTO'
+        : 'REGISTRO FOTOGRÁFICO DEL TALLER · ANTES Y DESPUÉS',
+      margin,
+      y
+    );
     y += 3;
 
     const drawSeatPhotoCard = (
@@ -1407,32 +1477,37 @@ export async function generateServiceOrderInvoicePDF(
         doc.setLineWidth(0.25);
         doc.roundedRect(photoBoxX, photoBoxY, photoBoxW, photoBoxH, 1.2, 1.2, 'FD');
         doc.setFont('helvetica', 'italic');
-        doc.setFontSize(7.4);
+        doc.setFontSize(7.2);
         doc.setTextColor(148, 163, 184);
-        doc.text(emptyText, photoBoxX + photoBoxW / 2, photoBoxY + photoBoxH / 2 + 1, { align: 'center' });
+        const lines = doc.splitTextToSize(emptyText, photoBoxW - 6);
+        doc.text(lines, photoBoxX + photoBoxW / 2, photoBoxY + photoBoxH / 2, { align: 'center' });
       }
     };
 
     // Left Card: ANTES (Recibido)
     drawSeatPhotoCard(
       margin,
-      'ANTES · ASIENTO RECIBIDO',
+      isSeatOrder ? 'ANTES · ASIENTO RECIBIDO' : 'ANTES · INGRESO AL TALLER',
       [109, 40, 217], // purple-700
       [196, 181, 253], // purple-300
       [250, 245, 255], // purple-50
       loadedSeatIntakePhoto,
-      'Sin foto de recepción registrada'
+      order.seatIntakePhoto
+        ? 'No se pudo cargar la foto (verifica que el enlace sea público)'
+        : 'Sin foto de recepción registrada'
     );
 
     // Right Card: DESPUÉS (Entregado)
     drawSeatPhotoCard(
       margin + cardW + cardGap,
-      'DESPUÉS · ASIENTO ENTREGADO',
+      isSeatOrder ? 'DESPUÉS · ASIENTO ENTREGADO' : 'DESPUÉS · TRABAJO ENTREGADO',
       [5, 150, 105], // emerald-600
       [167, 243, 208], // emerald-200
       [236, 253, 245], // emerald-50
       loadedSeatDeliveryPhoto,
-      'Foto de entrega pendiente por subir'
+      order.seatDeliveryPhoto
+        ? 'No se pudo cargar la foto (verifica que el enlace sea público)'
+        : 'Foto de entrega pendiente por subir'
     );
 
     y += cardH + 6;

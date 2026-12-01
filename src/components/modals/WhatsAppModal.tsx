@@ -28,7 +28,7 @@ import {
 } from 'lucide-react';
 
 export const WhatsAppModal: React.FC = () => {
-  const { whatsappModalData, setWhatsappModalData, settings, products } = useApp();
+  const { whatsappModalData, setWhatsappModalData, settings, products, serviceOrders } = useApp();
   const [copied, setCopied] = useState(false);
   const [downloadedPdf, setDownloadedPdf] = useState(false);
   const [isGeneratingPdf, setIsGeneratingPdf] = useState(false);
@@ -70,7 +70,10 @@ export const WhatsAppModal: React.FC = () => {
   const activeIsSupplier = Boolean(!isSecondaryActive && (whatsappModalData.isSupplier || whatsappModalData.purchaseOrder));
 
   const sale = whatsappModalData.sale;
-  const serviceOrder = whatsappModalData.serviceOrder;
+  const serviceOrder = whatsappModalData.serviceOrder
+    ? serviceOrders.find((o) => o.id === whatsappModalData.serviceOrder?.id) ||
+      whatsappModalData.serviceOrder
+    : undefined;
   const technicianPayout = whatsappModalData.technicianPayout;
   const purchaseOrder = whatsappModalData.purchaseOrder;
   const hasPdf = !isSecondaryActive && Boolean(sale || serviceOrder || technicianPayout || purchaseOrder);

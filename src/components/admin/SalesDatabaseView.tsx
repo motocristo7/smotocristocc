@@ -55,6 +55,109 @@ import {
   Minus,
 } from 'lucide-react';
 
+const ALL_PAYMENT_METHODS: { value: PaymentMethod; label: string }[] = [
+  { value: 'Dólares Efectivo (USD)', label: 'Dólares Efectivo (USD)' },
+  { value: 'Efectivo Bs', label: 'Efectivo Bs' },
+  { value: 'Pago Móvil', label: 'Pago Móvil' },
+  { value: 'Transferencia Bancaria Bs', label: 'Transferencia Bancaria Bs' },
+  { value: 'Punto de Venta (Bs)', label: 'Punto de Venta (Bs)' },
+  { value: 'Binance Pay (USDT)', label: 'Binance Pay (USDT)' },
+];
+
+function saleMatchesPaymentMethod(sale: Sale, method: PaymentMethod): boolean {
+  const type = sale.paymentType || 'CONTADO';
+  const hasSplits = type === 'MIXTO' && Array.isArray(sale.paymentSplits) && sale.paymentSplits.length > 0;
+  const hasCreditPayments = Array.isArray(sale.creditPayments) && sale.creditPayments.length > 0;
+
+  if (hasSplits) {
+    const matchesCashSplit = sale.paymentSplits!.some(
+      (sp) => sp.splitType !== 'CREDITO' && (Number(sp.amountUSD) || 0) > 0 && sp.paymentMethod === method
+    );
+    if (matchesCashSplit) return true;
+    if (hasCreditPayments) {
+      return sale.creditPayments!.some((cp) => cp.paymentMethod === method);
+    }
+    return false;
+  }
+
+  if (type === 'CREDITO' || type === 'APARTADO') {
+    if (hasCreditPayments) {
+      return sale.creditPayments!.some((cp) => cp.paymentMethod === method);
+    }
+    if ((sale.creditPaidAmount || 0) > 0) {
+      return sale.paymentMethod === method;
+    }
+    return false;
+  }
+
+  return sale.paymentMethod === method;
+}
+
+function getSaleCollectedByMethod(
+  sale: Sale,
+  method: PaymentMethod,
+  fallbackRate: number
+): { usd: number; bs: number } {
+  if (sale.isVoided) return { usd: 0, bs: 0 };
+
+  const type = sale.paymentType || 'CONTADO';
+  const saleRate = sale.bcvRate || fallbackRate;
+  const hasSplits = type === 'MIXTO' && Array.isArray(sale.paymentSplits) && sale.paymentSplits.length > 0;
+  const hasCreditPayments = Array.isArray(sale.creditPayments) && sale.creditPayments.length > 0;
+
+  let usd = 0;
+  let bs = 0;
+
+  if (hasSplits) {
+    for (const sp of sale.paymentSplits!) {
+      if (sp.splitType !== 'CREDITO' && sp.paymentMethod === method) {
+        const spUSD = Number(sp.amountUSD) || 0;
+        const spBs = Number(sp.amountBs) || spUSD * saleRate;
+        usd += spUSD;
+        bs += spBs;
+      }
+    }
+    if (hasCreditPayments) {
+      for (const cp of sale.creditPayments!) {
+        if (cp.paymentMethod === method) {
+          const cpUSD = Number(cp.amountUSD) || 0;
+          const cpBs = Number(cp.amountBs) || cpUSD * (cp.bcvRate || saleRate);
+          usd += cpUSD;
+          bs += cpBs;
+        }
+      }
+    }
+    return { usd, bs };
+  }
+
+  if (type === 'CREDITO' || type === 'APARTADO') {
+    if (hasCreditPayments) {
+      for (const cp of sale.creditPayments!) {
+        if (cp.paymentMethod === method) {
+          const cpUSD = Number(cp.amountUSD) || 0;
+          const cpBs = Number(cp.amountBs) || cpUSD * (cp.bcvRate || saleRate);
+          usd += cpUSD;
+          bs += cpBs;
+        }
+      }
+      return { usd, bs };
+    }
+    if ((sale.creditPaidAmount || 0) > 0 && sale.paymentMethod === method) {
+      const paidUSD = Number(sale.creditPaidAmount) || 0;
+      return { usd: paidUSD, bs: paidUSD * saleRate };
+    }
+    return { usd: 0, bs: 0 };
+  }
+
+  if (sale.paymentMethod === method) {
+    const totalUSD = Number(sale.total) || 0;
+    const totalBs = Number(sale.totalBs) || totalUSD * saleRate;
+    return { usd: totalUSD, bs: totalBs };
+  }
+
+  return { usd: 0, bs: 0 };
+}
+
 export const SalesDatabaseView: React.FC = () => {
   const {
     sales,
@@ -82,6 +185,7 @@ export const SalesDatabaseView: React.FC = () => {
   const [creditStatusFilter, setCreditStatusFilter] = useState<'ALL' | SaleCreditStatus | 'OVERDUE'>('ALL');
   const [dateFilter, setDateFilter] = useState<'ALL' | 'TODAY' | 'WEEK' | 'MONTH'>('ALL');
   const [sellerFilter, setSellerFilter] = useState<string>('ALL');
+  const [paymentMethodFilter, setPaymentMethodFilter] = useState<'ALL' | PaymentMethod>('ALL');
   const [selectedSaleDetail, setSelectedSaleDetail] = useState<Sale | null>(null);
 
   // Modal para registrar abono (en Bolívares o Divisas)
@@ -190,8 +294,8 @@ export const SalesDatabaseView: React.FC = () => {
     return Array.from(map.entries()).map(([id, name]) => ({ id, name }));
   }, [staffUsers, sales]);
 
-  // Filtered sales
-  const filteredSales = useMemo(() => {
+  // Base filtered sales (all filters except paymentMethodFilter, so payment method counts reflect active filters)
+  const baseFilteredSales = useMemo(() => {
     const today = new Date();
     const todayStr = today.toISOString().split('T')[0];
 
@@ -251,7 +355,19 @@ export const SalesDatabaseView: React.FC = () => {
         const matchesDoc = (sale.customerDocument || '').toLowerCase().includes(q);
         const matchesSeller = (sale.soldByUserName || '').toLowerCase().includes(q);
         const matchesItem = sale.items.some((i) => i.name.toLowerCase().includes(q) || (i.sku || '').toLowerCase().includes(q));
-        if (!matchesInvoice && !matchesCustomer && !matchesPhone && !matchesDoc && !matchesSeller && !matchesItem) {
+        const matchesPaymentMethod =
+          (sale.paymentMethod || '').toLowerCase().includes(q) ||
+          (sale.paymentSplits || []).some((sp) => (sp.paymentMethod || '').toLowerCase().includes(q)) ||
+          (sale.creditPayments || []).some((cp) => (cp.paymentMethod || '').toLowerCase().includes(q));
+        if (
+          !matchesInvoice &&
+          !matchesCustomer &&
+          !matchesPhone &&
+          !matchesDoc &&
+          !matchesSeller &&
+          !matchesItem &&
+          !matchesPaymentMethod
+        ) {
           return false;
         }
       }
@@ -259,6 +375,65 @@ export const SalesDatabaseView: React.FC = () => {
       return true;
     });
   }, [sales, conditionFilter, sellerFilter, creditStatusFilter, dateFilter, searchTerm]);
+
+  // Counts per payment method within the current non-method filters
+  const paymentMethodCounts = useMemo(() => {
+    const counts: Record<PaymentMethod, number> = {
+      'Dólares Efectivo (USD)': 0,
+      'Efectivo Bs': 0,
+      'Pago Móvil': 0,
+      'Transferencia Bancaria Bs': 0,
+      'Punto de Venta (Bs)': 0,
+      'Binance Pay (USDT)': 0,
+    };
+    for (const sale of baseFilteredSales) {
+      for (const m of ALL_PAYMENT_METHODS) {
+        if (saleMatchesPaymentMethod(sale, m.value)) {
+          counts[m.value] += 1;
+        }
+      }
+    }
+    return counts;
+  }, [baseFilteredSales]);
+
+  // Final filtered sales (including payment method filter)
+  const filteredSales = useMemo(() => {
+    if (paymentMethodFilter === 'ALL') return baseFilteredSales;
+    return baseFilteredSales.filter((sale) => saleMatchesPaymentMethod(sale, paymentMethodFilter));
+  }, [baseFilteredSales, paymentMethodFilter]);
+
+  // Collected total for the active payment method filter (excluding voided sales)
+  const filteredPaymentSummary = useMemo(() => {
+    if (paymentMethodFilter === 'ALL') return null;
+    let totalUSD = 0;
+    let totalBs = 0;
+    let activeCount = 0;
+    for (const sale of filteredSales) {
+      if (sale.isVoided) continue;
+      const { usd, bs } = getSaleCollectedByMethod(sale, paymentMethodFilter, rate);
+      totalUSD += usd;
+      totalBs += bs;
+      activeCount += 1;
+    }
+    return { totalUSD, totalBs, activeCount };
+  }, [filteredSales, paymentMethodFilter, rate]);
+
+  const hasActiveFilters =
+    Boolean(searchTerm.trim()) ||
+    conditionFilter !== 'ALL' ||
+    creditStatusFilter !== 'ALL' ||
+    dateFilter !== 'ALL' ||
+    sellerFilter !== 'ALL' ||
+    paymentMethodFilter !== 'ALL';
+
+  const clearAllFilters = () => {
+    setSearchTerm('');
+    setConditionFilter('ALL');
+    setCreditStatusFilter('ALL');
+    setDateFilter('ALL');
+    setSellerFilter('ALL');
+    setPaymentMethodFilter('ALL');
+  };
 
   // Overall statistics
   const stats = useMemo(() => {
@@ -1336,6 +1511,77 @@ export const SalesDatabaseView: React.FC = () => {
             </div>
           )}
         </div>
+
+        {/* Forma de Pago Filter */}
+        <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-100 text-xs">
+          <div className="flex items-center gap-1.5 flex-wrap">
+            <span className="text-[11px] font-semibold text-slate-500 flex items-center gap-1">
+              <CreditCard className="w-3.5 h-3.5 text-slate-400" />
+              <span>Forma de pago:</span>
+            </span>
+            <button
+              type="button"
+              onClick={() => setPaymentMethodFilter('ALL')}
+              className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold transition-colors cursor-pointer ${
+                paymentMethodFilter === 'ALL'
+                  ? 'bg-slate-800 text-white'
+                  : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+              }`}
+            >
+              Todas ({baseFilteredSales.length})
+            </button>
+            {ALL_PAYMENT_METHODS.map((m) => {
+              const count = paymentMethodCounts[m.value] || 0;
+              const isSelected = paymentMethodFilter === m.value;
+              return (
+                <button
+                  key={m.value}
+                  type="button"
+                  onClick={() => setPaymentMethodFilter(isSelected ? 'ALL' : m.value)}
+                  className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold transition-colors cursor-pointer ${
+                    isSelected
+                      ? 'bg-emerald-600 text-white shadow-2xs'
+                      : count > 0
+                        ? 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                        : 'bg-slate-50 text-slate-400 hover:bg-slate-100'
+                  }`}
+                >
+                  {m.label} ({count})
+                </button>
+              );
+            })}
+          </div>
+
+          {hasActiveFilters && (
+            <button
+              type="button"
+              onClick={clearAllFilters}
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-semibold text-rose-700 bg-rose-50 hover:bg-rose-100 border border-rose-200 transition-colors cursor-pointer"
+            >
+              <X className="w-3 h-3" />
+              <span>Limpiar filtros</span>
+            </button>
+          )}
+        </div>
+
+        {/* Active Payment Method Summary */}
+        {paymentMethodFilter !== 'ALL' && filteredPaymentSummary && (
+          <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-xl bg-emerald-50 border border-emerald-200 text-xs">
+            <div className="flex items-center gap-2 text-emerald-950 font-semibold">
+              <Banknote className="w-4 h-4 text-emerald-700 shrink-0" />
+              <span>
+                Cobrado en <span className="font-bold">{paymentMethodFilter}</span> ({filteredPaymentSummary.activeCount}{' '}
+                {filteredPaymentSummary.activeCount === 1 ? 'venta activa' : 'ventas activas'}):
+              </span>
+            </div>
+            <div className="flex items-center gap-3 font-mono font-bold text-emerald-900">
+              <span>{formatUSD(filteredPaymentSummary.totalUSD)}</span>
+              <span className="text-emerald-700 text-[11px] font-semibold">
+                ({formatBs(filteredPaymentSummary.totalBs)})
+              </span>
+            </div>
+          </div>
+        )}
       </div>
 
       {/* Sales List Table */}
@@ -1360,17 +1606,31 @@ export const SalesDatabaseView: React.FC = () => {
             <div>
               <p className="font-bold text-sm text-slate-700">No se encontraron ventas con estos filtros</p>
               <p className="text-xs text-slate-400 mt-0.5">
-                {searchTerm ? 'Prueba con otro término de búsqueda o limpia los filtros.' : 'Comienza registrando una venta en el Punto de Venta.'}
+                {hasActiveFilters
+                  ? 'Prueba con otro criterio o limpia los filtros activos.'
+                  : 'Comienza registrando una venta en el Punto de Venta.'}
               </p>
             </div>
-            <button
-              type="button"
-              onClick={() => setCurrentView('admin_pos')}
-              className="inline-flex items-center gap-1.5 px-4 py-2 bg-amber-600 hover:bg-amber-700 text-white font-bold text-xs rounded-xl shadow-xs transition-colors cursor-pointer"
-            >
-              <Plus className="w-4 h-4" />
-              <span>Ir al Punto de Venta</span>
-            </button>
+            <div className="flex items-center justify-center gap-2">
+              {hasActiveFilters && (
+                <button
+                  type="button"
+                  onClick={clearAllFilters}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 bg-slate-200 hover:bg-slate-300 text-slate-800 font-bold text-xs rounded-xl transition-colors cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                  <span>Limpiar filtros</span>
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setCurrentView('admin_pos')}
+                className="inline-flex items-center gap-1.5 px-4 py-2 bg-amber-600 hover:bg-amber-700 text-white font-bold text-xs rounded-xl shadow-xs transition-colors cursor-pointer"
+              >
+                <Plus className="w-4 h-4" />
+                <span>Ir al Punto de Venta</span>
+              </button>
+            </div>
           </div>
         ) : (
           <div className="overflow-x-auto">

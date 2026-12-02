@@ -29,22 +29,55 @@ const LEGACY_ASSET_PATH_MAP: Record<string, string> = {
 };
 
 /**
+ * Extracts the first http(s) URL from a pasted string (handles accidental text around the link).
+ */
+export function extractFirstHttpUrl(raw?: string): string {
+  if (!raw) return '';
+  const trimmed = raw.trim();
+  if (!trimmed) return '';
+  const match = trimmed.match(/https?:\/\/[^\s"'<>]+/i);
+  return match ? match[0] : trimmed;
+}
+
+/**
+ * Returns true if the URL points to a Google Drive folder rather than an individual file.
+ */
+export function isGoogleDriveFolderUrl(url?: string): boolean {
+  if (!url) return false;
+  return /drive\.google\.com\/(?:drive\/(?:u\/\d+\/)?)?folders\//i.test(url.trim());
+}
+
+/**
+ * Extracts the optional Google Drive resourcekey parameter from older shared links.
+ */
+export function extractGoogleDriveResourceKey(url?: string): string | null {
+  if (!url) return null;
+  const match = url.trim().match(/[?&]resourcekey=([a-zA-Z0-9_-]+)/i);
+  return match?.[1] || null;
+}
+
+/**
  * Extracts the file ID from any Google Drive sharing or viewing link.
  */
 export function extractGoogleDriveId(url: string): string | null {
   if (!url) return null;
   const trimmed = url.trim();
+  if (isGoogleDriveFolderUrl(trimmed)) return null;
+
+  // Pattern 0: /file/u/0/d/FILE_ID (multi-account Drive URL)
+  const matchFileUD = trimmed.match(/\/file\/u\/\d+\/d\/([a-zA-Z0-9_-]{10,})/);
+  if (matchFileUD && matchFileUD[1]) return matchFileUD[1];
 
   // Pattern 1: /file/d/FILE_ID
-  const matchFileD = trimmed.match(/\/file\/d\/([a-zA-Z0-9_-]+)/);
+  const matchFileD = trimmed.match(/\/file\/d\/([a-zA-Z0-9_-]{10,})/);
   if (matchFileD && matchFileD[1]) return matchFileD[1];
 
   // Pattern 2: id=FILE_ID or &id=FILE_ID
-  const matchIdParam = trimmed.match(/[?&]id=([a-zA-Z0-9_-]+)/);
+  const matchIdParam = trimmed.match(/[?&]id=([a-zA-Z0-9_-]{10,})/);
   if (matchIdParam && matchIdParam[1]) return matchIdParam[1];
 
   // Pattern 3: /d/FILE_ID (googleusercontent or drive direct)
-  const matchD = trimmed.match(/\/d\/([a-zA-Z0-9_-]+)/);
+  const matchD = trimmed.match(/\/d\/([a-zA-Z0-9_-]{10,})/);
   if (matchD && matchD[1]) return matchD[1];
 
   return null;
@@ -59,17 +92,18 @@ export function isGoogleDriveUrl(url?: string): boolean {
   return (
     lower.includes('drive.google.com') ||
     lower.includes('docs.google.com') ||
+    lower.includes('drive.usercontent.google.com') ||
     lower.includes('googleusercontent.com')
   );
 }
 
 /**
- * Converts any Google Drive view/share link to Google's direct CDN image format,
+ * Converts any Google Drive view/share link to a clean direct URL (preserving resourcekey if present),
  * and maps legacy /src/assets/images/... string paths to Vite-bundled asset URLs.
  */
 export function normalizeImageUrl(url?: string): string {
   if (!url) return '';
-  const trimmed = url.trim();
+  const trimmed = extractFirstHttpUrl(url);
   if (!trimmed) return '';
 
   if (LEGACY_ASSET_PATH_MAP[trimmed]) {
@@ -79,6 +113,10 @@ export function normalizeImageUrl(url?: string): string {
   if (isGoogleDriveUrl(trimmed)) {
     const fileId = extractGoogleDriveId(trimmed);
     if (fileId) {
+      const resourceKey = extractGoogleDriveResourceKey(trimmed);
+      if (resourceKey) {
+        return `https://drive.google.com/uc?export=view&id=${fileId}&resourcekey=${encodeURIComponent(resourceKey)}`;
+      }
       return `https://lh3.googleusercontent.com/d/${fileId}`;
     }
   }
@@ -89,8 +127,48 @@ export function normalizeImageUrl(url?: string): string {
 /**
  * Alternative Google Drive thumbnail endpoint in case the primary CDN encounters CORS/cookie issues
  */
-export function getGoogleDriveThumbnailUrl(fileId: string, size = 1000): string {
-  return `https://drive.google.com/thumbnail?id=${fileId}&sz=w${size}`;
+export function getGoogleDriveThumbnailUrl(fileId: string, size = 1200, resourceKey?: string | null): string {
+  const rk = resourceKey ? `&resourcekey=${encodeURIComponent(resourceKey)}` : '';
+  return `https://drive.google.com/thumbnail?id=${fileId}&sz=w${size}${rk}`;
+}
+
+/**
+ * Returns the browser-ready URL for rendering an image in <img> tags.
+ * Routes Google Drive links through our same-origin /api/image-proxy so they load reliably
+ * inside iframes and modern browsers without CORS, Referer 403, or third-party cookie blocks.
+ */
+export function getDisplayImageUrl(url?: string): string {
+  const normalized = normalizeImageUrl(url);
+  if (!normalized) return '';
+  if (
+    normalized.startsWith('data:') ||
+    normalized.startsWith('blob:') ||
+    normalized.startsWith('/')
+  ) {
+    return normalized;
+  }
+  if (isGoogleDriveUrl(normalized) || isGoogleDriveUrl(url)) {
+    return `/api/image-proxy?url=${encodeURIComponent(normalized)}`;
+  }
+  return normalized;
+}
+
+/**
+ * Ordered direct fallback candidates for Google Drive images if the same-origin proxy fails
+ * (e.g. if the user is signed into Google for a non-public file, or on static hosting without Express).
+ */
+export function getGoogleDriveFallbackCandidates(rawUrl?: string, size = 1200): string[] {
+  if (!rawUrl) return [];
+  const driveId = extractGoogleDriveId(rawUrl);
+  if (!driveId) return [];
+  const resourceKey = extractGoogleDriveResourceKey(rawUrl);
+  const rk = resourceKey ? `&resourcekey=${encodeURIComponent(resourceKey)}` : '';
+  return [
+    getGoogleDriveThumbnailUrl(driveId, size, resourceKey),
+    `https://lh3.googleusercontent.com/d/${driveId}=w${size}`,
+    `https://drive.usercontent.google.com/download?id=${driveId}&export=view${rk}`,
+    `https://drive.google.com/uc?export=view&id=${driveId}${rk}`,
+  ];
 }
 
 /**
@@ -133,29 +211,42 @@ export function getFallbackProductImage(name?: string, category?: string): strin
 
 /**
  * Resilient multi-step onError handler for product <img> tags:
- * 1) If Google Drive lh3 fails, try drive.google.com/thumbnail?id=...
- * 2) Otherwise (or if thumbnail also fails), switch cleanly to the Vite-bundled category image.
+ * 1) If Google Drive fails, try same-origin proxy + Drive fallback endpoints.
+ * 2) Otherwise (or if all fail), switch cleanly to the Vite-bundled category image.
  */
 export function handleProductImageError(
   e: React.SyntheticEvent<HTMLImageElement>,
   product?: { name?: string; category?: string; imageUrl?: string }
 ): void {
   const target = e.currentTarget;
-  const step = target.dataset.fallbackStep || '0';
+  if (target.dataset.fallbackStep === 'done') return;
 
-  if (step === '0') {
-    const driveId = extractGoogleDriveId(target.src || product?.imageUrl || '');
-    if (driveId && !target.src.includes('drive.google.com/thumbnail')) {
-      target.dataset.fallbackStep = '1';
-      target.src = getGoogleDriveThumbnailUrl(driveId, 1000);
-      return;
+  let cursor = parseInt(target.dataset.fallbackStep || '0', 10) || 0;
+  const sourceUrl = product?.imageUrl || target.src || '';
+
+  if (isGoogleDriveUrl(sourceUrl) || isGoogleDriveUrl(target.src)) {
+    const normalized = normalizeImageUrl(sourceUrl);
+    const uniqueCandidates = Array.from(
+      new Set([
+        `/api/image-proxy?url=${encodeURIComponent(normalized)}`,
+        ...getGoogleDriveFallbackCandidates(sourceUrl, 1000),
+      ])
+    ).filter(Boolean);
+
+    const currentAttr = target.getAttribute('src') || '';
+    while (cursor < uniqueCandidates.length) {
+      const nextUrl = uniqueCandidates[cursor];
+      cursor += 1;
+      if (nextUrl !== currentAttr && nextUrl !== target.src) {
+        target.dataset.fallbackStep = String(cursor);
+        target.src = nextUrl;
+        return;
+      }
     }
   }
 
-  if (step !== 'done') {
-    target.dataset.fallbackStep = 'done';
-    target.src = getFallbackProductImage(product?.name, product?.category);
-  }
+  target.dataset.fallbackStep = 'done';
+  target.src = getFallbackProductImage(product?.name, product?.category);
 }
 
 export const MAX_PRODUCT_IMAGES = 6;

@@ -35,8 +35,10 @@ import { uploadImageToImgBB } from '../../services/storageService';
 import {
   normalizeImageUrl,
   isGoogleDriveUrl,
-  extractGoogleDriveId,
-  getGoogleDriveThumbnailUrl,
+  isGoogleDriveFolderUrl,
+  extractFirstHttpUrl,
+  getDisplayImageUrl,
+  getGoogleDriveFallbackCandidates,
 } from '../../utils/imageUrl';
 import {
   Wrench,
@@ -1717,19 +1719,90 @@ const handleServicePhotoImgError = (
   onFinalError?: () => void
 ) => {
   const target = e.currentTarget;
-  const step = target.dataset.fallbackStep || '0';
-  if (step === '0') {
-    const driveId = extractGoogleDriveId(target.src || rawUrl || '');
-    if (driveId && !target.src.includes('drive.google.com/thumbnail')) {
-      target.dataset.fallbackStep = '1';
-      target.src = getGoogleDriveThumbnailUrl(driveId, 1200);
+  if (target.dataset.fallbackStep === 'done') return;
+
+  let cursor = parseInt(target.dataset.fallbackStep || '0', 10) || 0;
+  const sourceUrl = rawUrl || target.src || '';
+  const normalized = normalizeImageUrl(sourceUrl);
+
+  const candidates: string[] = [];
+  if (isGoogleDriveUrl(sourceUrl) || isGoogleDriveUrl(normalized)) {
+    const proxyUrl = `/api/image-proxy?url=${encodeURIComponent(normalized)}`;
+    candidates.push(proxyUrl, ...getGoogleDriveFallbackCandidates(sourceUrl, 1200));
+  } else if (normalized && /^https?:\/\//i.test(normalized)) {
+    candidates.push(`/api/image-proxy?url=${encodeURIComponent(normalized)}`);
+  }
+
+  const uniqueCandidates = Array.from(new Set(candidates)).filter(Boolean);
+  const currentAttr = target.getAttribute('src') || '';
+
+  while (cursor < uniqueCandidates.length) {
+    const nextUrl = uniqueCandidates[cursor];
+    cursor += 1;
+    if (nextUrl !== currentAttr && nextUrl !== target.src) {
+      target.dataset.fallbackStep = String(cursor);
+      target.src = nextUrl;
       return;
     }
   }
-  if (step !== 'done') {
-    target.dataset.fallbackStep = 'done';
-    onFinalError?.();
-  }
+
+  target.dataset.fallbackStep = 'done';
+  onFinalError?.();
+};
+
+interface OrderPhotoThumbnailProps {
+  url: string;
+  alt: string;
+  title: string;
+  borderClass: string;
+  onClick: () => void;
+}
+
+const OrderPhotoThumbnail: React.FC<OrderPhotoThumbnailProps> = ({
+  url,
+  alt,
+  title,
+  borderClass,
+  onClick,
+}) => {
+  const displaySrc = useMemo(() => getDisplayImageUrl(url), [url]);
+  const [failed, setFailed] = useState(false);
+
+  useEffect(() => {
+    setFailed(false);
+  }, [displaySrc]);
+
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      className={`relative w-24 h-20 rounded-lg overflow-hidden border ${borderClass} bg-slate-900 shrink-0 group cursor-pointer`}
+      title={failed ? 'No se pudo cargar la foto (verifica permisos en Google Drive)' : title}
+    >
+      {failed ? (
+        <div className="w-full h-full bg-amber-50 flex flex-col items-center justify-center p-1.5 text-center gap-0.5">
+          <AlertCircle className="w-4 h-4 text-amber-600 shrink-0" />
+          <span className="text-[9px] font-bold text-amber-900 leading-tight">
+            {isGoogleDriveUrl(url) ? 'Drive privado' : 'Error imagen'}
+          </span>
+        </div>
+      ) : (
+        <>
+          <img
+            key={displaySrc}
+            src={displaySrc}
+            alt={alt}
+            referrerPolicy="no-referrer"
+            onError={(e) => handleServicePhotoImgError(e, url, () => setFailed(true))}
+            className="w-full h-full object-cover group-hover:scale-105 transition-transform"
+          />
+          <span className="absolute inset-0 bg-slate-900/0 group-hover:bg-slate-900/40 transition-colors flex items-center justify-center">
+            <Eye className="w-5 h-5 text-white opacity-0 group-hover:opacity-100 transition-opacity" />
+          </span>
+        </>
+      )}
+    </button>
+  );
 };
 
 interface SeatPhotoUploaderProps {
@@ -1760,10 +1833,11 @@ const SeatPhotoUploader: React.FC<SeatPhotoUploaderProps> = ({
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   const normalizedValue = useMemo(() => normalizeImageUrl(value), [value]);
+  const displaySrc = useMemo(() => getDisplayImageUrl(value), [value]);
 
   useEffect(() => {
     setImgLoadFailed(false);
-  }, [normalizedValue]);
+  }, [displaySrc]);
 
   const handleFileSelected = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -1789,14 +1863,22 @@ const SeatPhotoUploader: React.FC<SeatPhotoUploaderProps> = ({
     }
   };
 
-  const handleApplyLink = () => {
-    const raw = linkInput.trim();
+  const applyLinkValue = (candidateRaw: string, silentIfEmpty = false) => {
+    const raw = extractFirstHttpUrl(candidateRaw);
     if (!raw) {
-      setUploadError('Pega un enlace válido de Google Drive o URL de imagen.');
+      if (!silentIfEmpty) {
+        setUploadError('Pega un enlace válido de Google Drive o URL de imagen.');
+      }
       return;
     }
     if (!/^https?:\/\//i.test(raw)) {
       setUploadError('El enlace debe comenzar con https:// o http://');
+      return;
+    }
+    if (isGoogleDriveFolderUrl(raw)) {
+      setUploadError(
+        'Este enlace es de una carpeta de Google Drive, no de una foto. Abre la imagen dentro de Drive y copia el enlace del archivo.'
+      );
       return;
     }
     const normalized = normalizeImageUrl(raw);
@@ -1805,6 +1887,26 @@ const SeatPhotoUploader: React.FC<SeatPhotoUploaderProps> = ({
     onChange(normalized);
     setLinkInput('');
     setShowReplaceLinkInput(false);
+  };
+
+  const handleApplyLink = () => {
+    applyLinkValue(linkInput, false);
+  };
+
+  const handlePasteLink = (e: React.ClipboardEvent<HTMLInputElement>) => {
+    const pasted = e.clipboardData?.getData('text') || '';
+    const extracted = extractFirstHttpUrl(pasted);
+    if (extracted && /^https?:\/\//i.test(extracted)) {
+      e.preventDefault();
+      if (isGoogleDriveFolderUrl(extracted)) {
+        setLinkInput(extracted);
+        setUploadError(
+          'Este enlace es de una carpeta de Google Drive, no de una foto. Abre la imagen dentro de Drive y copia el enlace del archivo.'
+        );
+        return;
+      }
+      applyLinkValue(extracted, true);
+    }
   };
 
   const borderStyles =
@@ -1869,9 +1971,10 @@ const SeatPhotoUploader: React.FC<SeatPhotoUploaderProps> = ({
         <div className="space-y-2">
           <div className="relative group rounded-lg overflow-hidden border border-slate-200 bg-slate-900 h-40">
             <img
-              key={normalizedValue}
-              src={normalizedValue}
+              key={displaySrc}
+              src={displaySrc}
               alt={label}
+              referrerPolicy="no-referrer"
               onClick={() => onPreview?.(normalizedValue, label)}
               onError={(e) =>
                 handleServicePhotoImgError(e, value, () => setImgLoadFailed(true))
@@ -1896,7 +1999,7 @@ const SeatPhotoUploader: React.FC<SeatPhotoUploaderProps> = ({
           </div>
           {imgLoadFailed && (
             <p className="text-[11px] text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-2.5 py-1.5 font-medium">
-              No se pudo previsualizar la imagen. Si es un enlace de Google Drive, verifica que el archivo esté compartido como <strong>«Cualquier persona con el enlace»</strong>.
+              No se pudo cargar la imagen. Si es un enlace de Google Drive, verifica que el archivo esté compartido como <strong>«Cualquier persona con el enlace»</strong> (y no en «Restringido»).
             </p>
           )}
           <div className="flex flex-wrap items-center gap-1.5">
@@ -1952,6 +2055,7 @@ const SeatPhotoUploader: React.FC<SeatPhotoUploaderProps> = ({
                 type="url"
                 value={linkInput}
                 onChange={(e) => setLinkInput(e.target.value)}
+                onPaste={handlePasteLink}
                 onKeyDown={(e) => {
                   if (e.key === 'Enter') {
                     e.preventDefault();
@@ -2006,6 +2110,12 @@ const SeatPhotoUploader: React.FC<SeatPhotoUploaderProps> = ({
                   onChange={(e) => {
                     setLinkInput(e.target.value);
                     if (uploadError) setUploadError(null);
+                  }}
+                  onPaste={handlePasteLink}
+                  onBlur={() => {
+                    if (linkInput.trim()) {
+                      applyLinkValue(linkInput, true);
+                    }
                   }}
                   onKeyDown={(e) => {
                     if (e.key === 'Enter') {
@@ -2528,7 +2638,7 @@ export const ServiceOrdersView: React.FC<ServiceOrdersViewProps> = ({ mode = 'AL
 
   const handleQuickSavePhotoLink = (order: ServiceOrder) => {
     if (!quickPhotoLinkEditor || quickPhotoLinkEditor.orderId !== order.id) return;
-    const raw = quickPhotoLinkEditor.url.trim();
+    const raw = extractFirstHttpUrl(quickPhotoLinkEditor.url);
     if (!raw) {
       setQuickPhotoLinkEditor((prev) =>
         prev ? { ...prev, error: 'Pega un enlace de Google Drive o URL de imagen.' } : null
@@ -2538,6 +2648,18 @@ export const ServiceOrdersView: React.FC<ServiceOrdersViewProps> = ({ mode = 'AL
     if (!/^https?:\/\//i.test(raw)) {
       setQuickPhotoLinkEditor((prev) =>
         prev ? { ...prev, error: 'El enlace debe comenzar con https:// o http://' } : null
+      );
+      return;
+    }
+    if (isGoogleDriveFolderUrl(raw)) {
+      setQuickPhotoLinkEditor((prev) =>
+        prev
+          ? {
+              ...prev,
+              error:
+                'Ese enlace es de una carpeta de Drive, no de una foto. Abre la imagen y copia el enlace del archivo.',
+            }
+          : null
       );
       return;
     }
@@ -4323,8 +4445,11 @@ export const ServiceOrdersView: React.FC<ServiceOrdersViewProps> = ({ mode = 'AL
                       <div className="rounded-xl border border-purple-200 bg-purple-50/40 p-2.5 space-y-2">
                         <div className="flex items-center gap-3">
                           {order.seatIntakePhoto ? (
-                            <button
-                              type="button"
+                            <OrderPhotoThumbnail
+                              url={order.seatIntakePhoto}
+                              alt="Foto del antes"
+                              title="Clic para ampliar foto del antes"
+                              borderClass="border-purple-200"
                               onClick={() =>
                                 setLightboxPhoto({
                                   src: normalizeImageUrl(order.seatIntakePhoto!),
@@ -4332,19 +4457,7 @@ export const ServiceOrdersView: React.FC<ServiceOrdersViewProps> = ({ mode = 'AL
                                   subtitle: `Orden #${order.orderNumber} · Cliente: ${order.customerName}`,
                                 })
                               }
-                              className="relative w-24 h-20 rounded-lg overflow-hidden border border-purple-200 bg-slate-900 shrink-0 group cursor-pointer"
-                              title="Clic para ampliar foto del antes"
-                            >
-                              <img
-                                src={normalizeImageUrl(order.seatIntakePhoto)}
-                                alt="Foto del antes"
-                                onError={(e) => handleServicePhotoImgError(e, order.seatIntakePhoto)}
-                                className="w-full h-full object-cover group-hover:scale-105 transition-transform"
-                              />
-                              <span className="absolute inset-0 bg-slate-900/0 group-hover:bg-slate-900/40 transition-colors flex items-center justify-center">
-                                <Eye className="w-5 h-5 text-white opacity-0 group-hover:opacity-100 transition-opacity" />
-                              </span>
-                            </button>
+                            />
                           ) : (
                             <div className="w-24 h-20 rounded-lg border border-dashed border-slate-300 bg-white flex items-center justify-center shrink-0">
                               <ImageIcon className="w-5 h-5 text-slate-300" />
@@ -4427,8 +4540,11 @@ export const ServiceOrdersView: React.FC<ServiceOrdersViewProps> = ({ mode = 'AL
                               <span className="text-[10px] font-semibold">Subiendo...</span>
                             </div>
                           ) : order.seatDeliveryPhoto ? (
-                            <button
-                              type="button"
+                            <OrderPhotoThumbnail
+                              url={order.seatDeliveryPhoto}
+                              alt="Foto del después"
+                              title="Clic para ampliar foto del después"
+                              borderClass="border-emerald-300"
                               onClick={() =>
                                 setLightboxPhoto({
                                   src: normalizeImageUrl(order.seatDeliveryPhoto!),
@@ -4436,19 +4552,7 @@ export const ServiceOrdersView: React.FC<ServiceOrdersViewProps> = ({ mode = 'AL
                                   subtitle: `Orden #${order.orderNumber} · Cliente: ${order.customerName}`,
                                 })
                               }
-                              className="relative w-24 h-20 rounded-lg overflow-hidden border border-emerald-300 bg-slate-900 shrink-0 group cursor-pointer"
-                              title="Clic para ampliar foto del después"
-                            >
-                              <img
-                                src={normalizeImageUrl(order.seatDeliveryPhoto)}
-                                alt="Foto del después"
-                                onError={(e) => handleServicePhotoImgError(e, order.seatDeliveryPhoto)}
-                                className="w-full h-full object-cover group-hover:scale-105 transition-transform"
-                              />
-                              <span className="absolute inset-0 bg-slate-900/0 group-hover:bg-slate-900/40 transition-colors flex items-center justify-center">
-                                <Eye className="w-5 h-5 text-white opacity-0 group-hover:opacity-100 transition-opacity" />
-                              </span>
-                            </button>
+                            />
                           ) : (
                             <div className="w-24 h-20 rounded-lg border border-dashed border-emerald-300 bg-white flex items-center justify-center shrink-0">
                               <Camera className="w-5 h-5 text-emerald-400" />
@@ -7150,8 +7254,10 @@ export const ServiceOrdersView: React.FC<ServiceOrdersViewProps> = ({ mode = 'AL
             </div>
             <div className="p-3 bg-slate-950 flex items-center justify-center overflow-auto">
               <img
-                src={normalizeImageUrl(lightboxPhoto.src)}
+                key={getDisplayImageUrl(lightboxPhoto.src)}
+                src={getDisplayImageUrl(lightboxPhoto.src)}
                 alt={lightboxPhoto.title}
+                referrerPolicy="no-referrer"
                 onError={(e) => handleServicePhotoImgError(e, lightboxPhoto.src)}
                 className="max-h-[75vh] w-auto object-contain rounded-lg"
               />

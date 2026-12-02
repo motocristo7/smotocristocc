@@ -6,7 +6,7 @@ import {
   normalizeImageUrl,
   isGoogleDriveUrl,
   extractGoogleDriveId,
-  getGoogleDriveThumbnailUrl,
+  getGoogleDriveFallbackCandidates,
 } from './imageUrl';
 import { getInMemoryProductsCatalog } from './indexedDbCache';
 
@@ -151,27 +151,23 @@ async function loadPdfImage(rawUrl?: string, maxDimension = 420): Promise<Loaded
   }
 
   // Google Drive links do not send CORS headers for canvas export; fetch via same-origin server proxy first
+  // (the server proxy automatically resolves thumbnail, lh3, drive.usercontent, and uc endpoints + resourcekey)
   const driveId = extractGoogleDriveId(trimmed) || extractGoogleDriveId(normalized);
   if (driveId || isGoogleDriveUrl(trimmed) || isGoogleDriveUrl(normalized)) {
-    const targetSize = Math.max(1200, maxDimension);
-    const driveCandidates: string[] = [];
-    if (driveId) {
-      driveCandidates.push(
-        `https://lh3.googleusercontent.com/d/${driveId}=w${targetSize}`,
-        getGoogleDriveThumbnailUrl(driveId, targetSize),
-        `https://drive.google.com/uc?export=view&id=${driveId}`
-      );
-    } else {
-      driveCandidates.push(normalized);
-    }
+    const proxiedPrimary = await fetchImageViaProxyToCanvas(trimmed, maxDimension, 15000);
+    if (proxiedPrimary) return proxiedPrimary;
 
-    for (const candidate of driveCandidates) {
-      const proxied = await fetchImageViaProxyToCanvas(candidate, maxDimension, 12000);
-      if (proxied) return proxied;
+    if (normalized !== trimmed) {
+      const proxiedNorm = await fetchImageViaProxyToCanvas(normalized, maxDimension, 12000);
+      if (proxiedNorm) return proxiedNorm;
     }
 
     // Last-resort direct attempt (in case deployed without Express proxy)
-    for (const candidate of driveCandidates) {
+    const targetSize = Math.max(1200, maxDimension);
+    const directCandidates = driveId
+      ? getGoogleDriveFallbackCandidates(trimmed, targetSize)
+      : [normalized];
+    for (const candidate of directCandidates) {
       const direct = await tryLoadImageToCanvas(candidate, maxDimension, 8000);
       if (direct) return direct;
     }

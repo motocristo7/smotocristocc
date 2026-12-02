@@ -1,3 +1,4 @@
+import 'dotenv/config';
 import express from 'express';
 import cors from 'cors';
 import { createServer as createViteServer } from 'vite';
@@ -1921,16 +1922,30 @@ app.post('/api/data/reset', (_req, res) => {
   }
 });
 
+function isGoogleDriveFolderUrlForServer(rawUrl: string): boolean {
+  if (!rawUrl) return false;
+  return /drive\.google\.com\/(?:drive\/(?:u\/\d+\/)?)?folders\//i.test(rawUrl.trim());
+}
+
 function extractDriveIdForServer(rawUrl: string): string | null {
   if (!rawUrl) return null;
   const trimmed = rawUrl.trim();
-  const matchFileD = trimmed.match(/\/file\/d\/([a-zA-Z0-9_-]+)/);
+  if (isGoogleDriveFolderUrlForServer(trimmed)) return null;
+  const matchFileUD = trimmed.match(/\/file\/u\/\d+\/d\/([a-zA-Z0-9_-]{10,})/);
+  if (matchFileUD?.[1]) return matchFileUD[1];
+  const matchFileD = trimmed.match(/\/file\/d\/([a-zA-Z0-9_-]{10,})/);
   if (matchFileD?.[1]) return matchFileD[1];
-  const matchId = trimmed.match(/[?&]id=([a-zA-Z0-9_-]+)/);
+  const matchId = trimmed.match(/[?&]id=([a-zA-Z0-9_-]{10,})/);
   if (matchId?.[1]) return matchId[1];
-  const matchD = trimmed.match(/\/d\/([a-zA-Z0-9_-]+)/);
+  const matchD = trimmed.match(/\/d\/([a-zA-Z0-9_-]{10,})/);
   if (matchD?.[1]) return matchD[1];
   return null;
+}
+
+function extractDriveResourceKeyForServer(rawUrl: string): string | null {
+  if (!rawUrl) return null;
+  const match = rawUrl.trim().match(/[?&]resourcekey=([a-zA-Z0-9_-]+)/i);
+  return match?.[1] || null;
 }
 
 function isDriveHostForServer(rawUrl: string): boolean {
@@ -1938,6 +1953,7 @@ function isDriveHostForServer(rawUrl: string): boolean {
   return (
     lower.includes('drive.google.com') ||
     lower.includes('docs.google.com') ||
+    lower.includes('drive.usercontent.google.com') ||
     lower.includes('googleusercontent.com')
   );
 }
@@ -2210,12 +2226,16 @@ app.post(
 );
 
 function isBlockedProxyHostname(rawHost: string): boolean {
-  const host = (rawHost || '').trim().toLowerCase().replace(/^\[|\]$/g, '');
+  let host = (rawHost || '').trim().toLowerCase().replace(/^\[|\]$/g, '');
   if (!host) return true;
+  if (host.startsWith('::ffff:')) {
+    host = host.slice(7);
+  }
   if (
     host === 'localhost' ||
     host === '0.0.0.0' ||
     host === '::1' ||
+    host === '::' ||
     host.endsWith('.local') ||
     host.endsWith('.internal') ||
     host === 'metadata.google.internal' ||
@@ -2237,11 +2257,45 @@ function isBlockedProxyHostname(rawHost: string): boolean {
   return false;
 }
 
+function isAllowedImageProxyHost(rawHost: string): boolean {
+  const host = (rawHost || '').trim().toLowerCase().replace(/^\[|\]$/g, '');
+  if (!host || isBlockedProxyHostname(host)) return false;
+
+  const exactHosts = new Set([
+    'drive.google.com',
+    'docs.google.com',
+    'drive.usercontent.google.com',
+    'i.ibb.co',
+    'image.ibb.co',
+    'ibb.co',
+    'res.cloudinary.com',
+    'firebasestorage.googleapis.com',
+    'storage.googleapis.com',
+    'i.imgur.com',
+    'imgur.com',
+    'images.unsplash.com',
+    'images.pexels.com',
+    'cdn.pixabay.com',
+  ]);
+  if (exactHosts.has(host)) return true;
+
+  const allowedSuffixes = [
+    '.googleusercontent.com',
+    '.ggpht.com',
+    '.ibb.co',
+    '.cloudinary.com',
+    '.firebasestorage.app',
+    '.imgur.com',
+  ];
+  return allowedSuffixes.some((suffix) => host.endsWith(suffix));
+}
+
 function detectImageMimeFromBuffer(buf: Buffer): string | null {
   if (!buf || buf.length < 12) return null;
   if (buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) return 'image/jpeg';
   if (buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47) return 'image/png';
   if (buf[0] === 0x47 && buf[1] === 0x49 && buf[2] === 0x46 && buf[3] === 0x38) return 'image/gif';
+  if (buf[0] === 0x42 && buf[1] === 0x4d) return 'image/bmp';
   if (
     buf[0] === 0x52 &&
     buf[1] === 0x49 &&
@@ -2254,8 +2308,23 @@ function detectImageMimeFromBuffer(buf: Buffer): string | null {
   ) {
     return 'image/webp';
   }
+  // ISO BMFF / AVIF check (ftypavif / ftypavis)
+  if (buf[4] === 0x66 && buf[5] === 0x74 && buf[6] === 0x79 && buf[7] === 0x70) {
+    const brand = buf.subarray(8, 12).toString('ascii');
+    if (brand === 'avif' || brand === 'avis') return 'image/avif';
+  }
   return null;
 }
+
+const SAFE_RASTER_IMAGE_MIMES = new Set([
+  'image/jpeg',
+  'image/jpg',
+  'image/png',
+  'image/gif',
+  'image/webp',
+  'image/bmp',
+  'image/avif',
+]);
 
 function fetchRemoteImageBuffer(
   targetUrl: string,
@@ -2273,8 +2342,8 @@ function fetchRemoteImageBuffer(
     if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
       return reject(new Error('Protocolo no permitido'));
     }
-    if (isBlockedProxyHostname(parsed.hostname)) {
-      return reject(new Error('Destino bloqueado'));
+    if (!isAllowedImageProxyHost(parsed.hostname)) {
+      return reject(new Error('Dominio de imagen no permitido en el proxy'));
     }
 
     const client = parsed.protocol === 'https:' ? https : http;
@@ -2285,6 +2354,7 @@ function fetchRemoteImageBuffer(
           'User-Agent':
             'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36',
           Accept: 'image/avif,image/webp,image/apng,image/*,*/*;q=0.8',
+          'Accept-Language': 'es-VE,es;q=0.9,en;q=0.8',
         },
         timeout: timeoutMs,
       },
@@ -2330,7 +2400,8 @@ function fetchRemoteImageBuffer(
             .trim()
             .toLowerCase();
           const detectedMime = detectImageMimeFromBuffer(buffer);
-          const finalMime = rawCt.startsWith('image/') ? rawCt : detectedMime;
+          const finalMime =
+            detectedMime || (SAFE_RASTER_IMAGE_MIMES.has(rawCt) ? rawCt : null);
           if (!finalMime) {
             return reject(new Error('El enlace no devolvió una imagen válida'));
           }
@@ -2347,18 +2418,58 @@ function fetchRemoteImageBuffer(
   });
 }
 
-// Same-origin image proxy so PDF generation (jsPDF/canvas) can embed Google Drive & external photos without CORS blocks
+function buildGoogleDriveCandidateUrls(rawUrl: string): string[] {
+  const driveId = extractDriveIdForServer(rawUrl);
+  if (!driveId) return [rawUrl];
+  const resourceKey = extractDriveResourceKeyForServer(rawUrl);
+  const rkParam = resourceKey ? `&resourcekey=${encodeURIComponent(resourceKey)}` : '';
+
+  return [
+    `https://drive.google.com/thumbnail?id=${encodeURIComponent(driveId)}&sz=w1600${rkParam}`,
+    `https://lh3.googleusercontent.com/d/${encodeURIComponent(driveId)}=w1600`,
+    `https://drive.usercontent.google.com/download?id=${encodeURIComponent(driveId)}&export=view&confirm=t${rkParam}`,
+    `https://drive.google.com/uc?export=view&id=${encodeURIComponent(driveId)}${rkParam}`,
+  ];
+}
+
+async function fetchGoogleDriveImageBuffer(
+  rawUrl: string
+): Promise<{ buffer: Buffer; contentType: string }> {
+  if (isGoogleDriveFolderUrlForServer(rawUrl)) {
+    throw new Error(
+      'El enlace corresponde a una carpeta de Google Drive, no a una imagen individual.'
+    );
+  }
+  const candidates = buildGoogleDriveCandidateUrls(rawUrl);
+  let lastError: unknown;
+  for (const candidate of candidates) {
+    try {
+      return await fetchRemoteImageBuffer(candidate, 6, 10000);
+    } catch (err) {
+      lastError = err;
+    }
+  }
+  throw lastError instanceof Error
+    ? lastError
+    : new Error(
+        'No se pudo obtener la imagen de Google Drive. Verifica que el archivo sea público («Cualquier persona con el enlace»).'
+      );
+}
+
+// Same-origin image proxy so browser views & PDF generation (jsPDF/canvas) can embed Google Drive & trusted external photos without CORS or cookie blocks
 app.get('/api/image-proxy', async (req, res) => {
   const rawUrl = String(req.query.url || '').trim();
   if (!rawUrl) {
     return res.status(400).json({ error: 'Falta el parámetro url.' });
   }
   try {
-    const { buffer, contentType } = await fetchRemoteImageBuffer(rawUrl);
-    res.setHeader('Content-Type', contentType);
-    res.setHeader('Access-Control-Allow-Origin', '*');
+    const result = isDriveHostForServer(rawUrl)
+      ? await fetchGoogleDriveImageBuffer(rawUrl)
+      : await fetchRemoteImageBuffer(rawUrl);
+    res.setHeader('Content-Type', result.contentType);
+    res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Cache-Control', 'public, max-age=3600');
-    return res.status(200).send(buffer);
+    return res.status(200).send(result.buffer);
   } catch (err: any) {
     return res.status(422).json({
       error: err?.message || 'No se pudo obtener la imagen desde el enlace proporcionado.',

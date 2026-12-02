@@ -526,6 +526,7 @@ export interface ServiceOrder {
   id: string;
   orderNumber: string; // e.g., ORD-2026-0045
   entryType?: ServiceOrderEntryType; // 'MOTOCICLETA' (por defecto) o 'ASIENTO' (solo ingreso de asiento)
+  isQuickOrder?: boolean; // true cuando es una orden rápida/express atendida fuera del taller sin ingreso formal
   customerId: string;
   customerName: string;
   customerPhone: string;

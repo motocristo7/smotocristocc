@@ -1301,13 +1301,22 @@ export async function generateServiceOrderInvoicePDF(
   doc.setFont('helvetica', 'normal');
   doc.text(`${formattedDate} · Tasa BCV: Bs. ${rate.toFixed(2)}`, margin + 21, y + 23);
 
-  // Right: Motocicleta o Asiento
+  // Right: Motocicleta, Orden Rápida o Asiento
   const isSeatOrder = order.entryType === 'ASIENTO';
+  const isQuickOrder = Boolean(order.isQuickOrder) && !isSeatOrder;
   const rightInfoX = midX + 3.5;
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(7.5);
   doc.setTextColor(isSeatOrder ? 109 : 180, isSeatOrder ? 40 : 83, isSeatOrder ? 217 : 9);
-  doc.text(isSeatOrder ? 'FICHA DE INGRESO DE ASIENTO' : 'FICHA DE LA MOTOCICLETA', rightInfoX, y + 4.5);
+  doc.text(
+    isSeatOrder
+      ? 'FICHA DE INGRESO DE ASIENTO'
+      : isQuickOrder
+      ? 'ORDEN RÁPIDA · FUERA DEL TALLER'
+      : 'FICHA DE LA MOTOCICLETA',
+    rightInfoX,
+    y + 4.5
+  );
 
   doc.setFontSize(7.8);
   doc.setTextColor(15, 23, 42);
@@ -1329,6 +1338,32 @@ export async function generateServiceOrderInvoicePDF(
       order.seatDeliveryPhoto ? 'Entrega ✓' : 'Entrega pendiente'
     }`;
     doc.text(photoSummary, rightInfoX + 16, y + 18.5);
+  } else if (isQuickOrder) {
+    doc.setFont('helvetica', 'bold');
+    doc.text('Modalidad:', rightInfoX, y + 9.5);
+    doc.setFont('helvetica', 'normal');
+    doc.text('Atención Rápida (Fuera del Taller)', rightInfoX + 18, y + 9.5);
+
+    doc.setFont('helvetica', 'bold');
+    doc.text('Moto / Ref:', rightInfoX, y + 14);
+    doc.setFont('helvetica', 'normal');
+    const quickMotoLabel = [order.motorcycle.brand, order.motorcycle.model]
+      .filter((s) => s && s !== 'N/A' && s !== 'Atención Rápida')
+      .join(' ')
+      .trim() || 'Moto (Atención Rápida)';
+    doc.text(doc.splitTextToSize(quickMotoLabel, 64)[0] || '', rightInfoX + 18, y + 14);
+
+    const rawPlate = (order.motorcycle.plate || '').trim().toUpperCase();
+    doc.setFont('helvetica', 'bold');
+    doc.text('Placa:', rightInfoX, y + 18.5);
+    doc.setFont('helvetica', 'normal');
+    doc.text(
+      rawPlate && rawPlate !== 'RÁPIDA' && rawPlate !== 'RAPIDA' && rawPlate !== 'N/A'
+        ? rawPlate
+        : 'Sin placa registrada',
+      rightInfoX + 18,
+      y + 18.5
+    );
   } else {
     doc.setFont('helvetica', 'bold');
     doc.text('Moto:', rightInfoX, y + 9.5);

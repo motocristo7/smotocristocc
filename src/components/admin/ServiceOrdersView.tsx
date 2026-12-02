@@ -80,6 +80,7 @@ import {
   Wallet,
   CreditCard,
   Link2,
+  Zap,
 } from 'lucide-react';
 
 const SERVICE_PAYMENT_METHODS: PaymentMethod[] = [
@@ -2189,8 +2190,13 @@ export const ServiceOrdersView: React.FC<ServiceOrdersViewProps> = ({ mode = 'AL
   const [statusFilter, setStatusFilter] = useState<string>('all');
   const [typeFilter, setTypeFilter] = useState<string>('all');
   const [entryTypeFilter, setEntryTypeFilter] = useState<'all' | ServiceOrderEntryType>('all');
+  const [quickOrderFilter, setQuickOrderFilter] = useState<'all' | 'workshop' | 'quick'>('all');
   const [paymentFilter, setPaymentFilter] = useState<'all' | ServiceOrderPaymentStatus>('all');
   const [isNewOrderModalOpen, setIsNewOrderModalOpen] = useState(false);
+  const [isQuickOrderModalOpen, setIsQuickOrderModalOpen] = useState(false);
+  const [quickOrderError, setQuickOrderError] = useState<string | null>(null);
+  const [showQuickPartsPicker, setShowQuickPartsPicker] = useState(false);
+  const [quickCustomerMode, setQuickCustomerMode] = useState<'walkin' | 'existing'>('walkin');
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [lightboxPhoto, setLightboxPhoto] = useState<{
     src: string;
@@ -2227,6 +2233,7 @@ export const ServiceOrdersView: React.FC<ServiceOrdersViewProps> = ({ mode = 'AL
   const [techModalTarget, setTechModalTarget] = useState<
     | { kind: 'create-order' }
     | { kind: 'edit-order' }
+    | { kind: 'quick-order' }
     | { kind: 'create-service-adder' }
     | { kind: 'edit-service-adder' }
     | { kind: 'create-service-row'; index: number }
@@ -2241,6 +2248,44 @@ export const ServiceOrdersView: React.FC<ServiceOrdersViewProps> = ({ mode = 'AL
     commissionRate: 50,
     notes: '',
   });
+
+  const initialQuickOrderForm = {
+    customerId: '',
+    customerName: '',
+    customerPhone: '',
+    customerDocument: '',
+    customerCity: '',
+    customerAddress: '',
+    motoRef: '',
+    plate: '',
+    serviceType: 'Mecánica General' as WorkshopServiceType,
+    workDescription: '',
+    laborCost: '',
+    selectedParts: [] as SaleItem[],
+    assignedTechnician: '',
+    assignedTechnicianId: '',
+    assignedTechnicianPhone: '',
+    status: 'ENTREGADA' as ServiceOrderStatus,
+    paymentMode: 'PAGADO' as 'PAGADO' | 'PENDIENTE',
+    paymentMethod: 'Dólares Efectivo (USD)' as PaymentMethod,
+    pagoMovilAccount: 'BANESCO_PERSONAL' as PagoMovilAccountOption,
+    paymentReference: '',
+    syncToTreasury: true,
+    notes: '',
+  };
+
+  const [quickOrderForm, setQuickOrderForm] = useState(initialQuickOrderForm);
+
+  const QUICK_EXPRESS_PRESETS: Array<{ name: string; cost: number; serviceType: WorkshopServiceType }> = [
+    { name: 'Cambio de Aceite', cost: 5, serviceType: 'Mantenimiento Preventivo' },
+    { name: 'Tensar y Lubricar Cadena', cost: 3, serviceType: 'Mantenimiento Preventivo' },
+    { name: 'Cambio de Bujía', cost: 3, serviceType: 'Mecánica General' },
+    { name: 'Cambio de Guaya (Clutch / Acelerador)', cost: 6, serviceType: 'Mecánica General' },
+    { name: 'Ajuste / Graduación de Frenos', cost: 5, serviceType: 'Frenos y Suspensión' },
+    { name: 'Cambio de Bombillo / Revisión Eléctrica Rápida', cost: 4, serviceType: 'Sistema Eléctrico' },
+    { name: 'Cambio de Pastillas / Bandas de Freno', cost: 8, serviceType: 'Frenos y Suspensión' },
+    { name: 'Montaje Rápido de Repuesto', cost: 5, serviceType: 'Mecánica General' },
+  ];
 
   // New Order Form state (Venezuela)
   const initialOrderForm = {
@@ -2444,6 +2489,11 @@ export const ServiceOrdersView: React.FC<ServiceOrdersViewProps> = ({ mode = 'AL
       if (!isLockedUpholstery && typeFilter !== 'all' && order.serviceType !== typeFilter) return false;
       const orderEntryType: ServiceOrderEntryType = isSeatUpholsteryOrder(order) ? 'ASIENTO' : 'MOTOCICLETA';
       if (!lockedEntryType && entryTypeFilter !== 'all' && orderEntryType !== entryTypeFilter) return false;
+      if (!isLockedUpholstery && quickOrderFilter !== 'all') {
+        const isQuick = Boolean(order.isQuickOrder);
+        if (quickOrderFilter === 'quick' && !isQuick) return false;
+        if (quickOrderFilter === 'workshop' && isQuick) return false;
+      }
       if (paymentFilter !== 'all') {
         const paySummary = getServiceOrderPaymentSummary(order, rate);
         if (paySummary.paymentStatus !== paymentFilter) return false;
@@ -2458,8 +2508,11 @@ export const ServiceOrdersView: React.FC<ServiceOrdersViewProps> = ({ mode = 'AL
           order.motorcycle.plate.toLowerCase().includes(q) ||
           order.motorcycle.brand.toLowerCase().includes(q) ||
           order.motorcycle.model.toLowerCase().includes(q) ||
+          order.reportedIssue.toLowerCase().includes(q) ||
           (order.assignedTechnician || '').toLowerCase().includes(q) ||
-          (orderEntryType === 'ASIENTO' && 'asiento'.includes(q))
+          (orderEntryType === 'ASIENTO' && 'asiento'.includes(q)) ||
+          (order.isQuickOrder &&
+            ('rapida'.includes(q) || 'rápida'.includes(q) || 'express'.includes(q) || 'fuera'.includes(q)))
         );
       }
 
@@ -2470,6 +2523,7 @@ export const ServiceOrdersView: React.FC<ServiceOrdersViewProps> = ({ mode = 'AL
     statusFilter,
     typeFilter,
     entryTypeFilter,
+    quickOrderFilter,
     paymentFilter,
     searchTerm,
     rate,
@@ -2715,6 +2769,7 @@ export const ServiceOrdersView: React.FC<ServiceOrdersViewProps> = ({ mode = 'AL
     target:
       | { kind: 'create-order' }
       | { kind: 'edit-order' }
+      | { kind: 'quick-order' }
       | { kind: 'create-service-adder' }
       | { kind: 'edit-service-adder' }
       | { kind: 'create-service-row'; index: number }
@@ -2730,6 +2785,8 @@ export const ServiceOrdersView: React.FC<ServiceOrdersViewProps> = ({ mode = 'AL
         ? orderForm.assignedTechnician.trim()
         : target.kind === 'edit-order'
         ? editForm.assignedTechnician.trim()
+        : target.kind === 'quick-order'
+        ? quickOrderForm.assignedTechnician.trim()
         : '');
     const isEditModalTarget =
       target.kind === 'edit-order' ||
@@ -2742,15 +2799,27 @@ export const ServiceOrdersView: React.FC<ServiceOrdersViewProps> = ({ mode = 'AL
           : '',
       phone: '',
       documentId: '',
-      specialty: isEditModalTarget ? editForm.serviceType : orderForm.serviceType,
+      specialty:
+        target.kind === 'quick-order'
+          ? quickOrderForm.serviceType
+          : isEditModalTarget
+          ? editForm.serviceType
+          : orderForm.serviceType,
       commissionRate: 50,
       notes: '',
     });
     setIsTechModalOpen(true);
   };
 
-  const handleOpenEditTechModal = (tech: Technician, targetForm: 'create' | 'edit') => {
-    setTechModalTarget({ kind: targetForm === 'create' ? 'create-order' : 'edit-order' });
+  const handleOpenEditTechModal = (tech: Technician, targetForm: 'create' | 'edit' | 'quick') => {
+    setTechModalTarget({
+      kind:
+        targetForm === 'create'
+          ? 'create-order'
+          : targetForm === 'quick'
+          ? 'quick-order'
+          : 'edit-order',
+    });
     setEditingTechRecord(tech);
     setTechModalError(null);
     setTechForm({
@@ -2827,6 +2896,13 @@ export const ServiceOrdersView: React.FC<ServiceOrdersViewProps> = ({ mode = 'AL
       }));
       setEditServiceTech(savedTech.name);
       setEditServiceTechId(savedTech.id);
+    } else if (techModalTarget.kind === 'quick-order') {
+      setQuickOrderForm((prev) => ({
+        ...prev,
+        assignedTechnician: savedTech.name,
+        assignedTechnicianId: savedTech.id,
+        assignedTechnicianPhone: savedTech.phone,
+      }));
     } else if (techModalTarget.kind === 'create-service-adder') {
       setNewServiceTech(savedTech.name);
       setNewServiceTechId(savedTech.id);
@@ -2874,6 +2950,263 @@ export const ServiceOrdersView: React.FC<ServiceOrdersViewProps> = ({ mode = 'AL
     setNewServiceTechId('');
     setNewOrderError(null);
     setIsNewOrderModalOpen(true);
+  };
+
+  const handleOpenQuickOrderModal = () => {
+    setQuickOrderForm({
+      ...initialQuickOrderForm,
+      customerCity: settings.city || '',
+    });
+    setQuickCustomerMode('walkin');
+    setShowQuickPartsPicker(false);
+    setQuickOrderError(null);
+    setIsQuickOrderModalOpen(true);
+  };
+
+  const handleQuickOrderSelectPreset = (preset: {
+    name: string;
+    cost: number;
+    serviceType?: WorkshopServiceType;
+  }) => {
+    setQuickOrderError(null);
+    setQuickOrderForm((prev) => ({
+      ...prev,
+      workDescription: preset.name,
+      laborCost: String(preset.cost),
+      serviceType: preset.serviceType || prev.serviceType,
+    }));
+  };
+
+  const handleQuickAddInventoryPart = (prod: Product, qty: number) => {
+    setQuickOrderError(null);
+    setQuickOrderForm((prev) => {
+      const existingIdx = prev.selectedParts.findIndex((p) => p.productId === prod.id);
+      if (existingIdx >= 0) {
+        const nextParts = [...prev.selectedParts];
+        const nextQty = nextParts[existingIdx].quantity + qty;
+        nextParts[existingIdx] = {
+          ...nextParts[existingIdx],
+          quantity: nextQty,
+          total: nextParts[existingIdx].unitPrice * nextQty,
+        };
+        return { ...prev, selectedParts: nextParts };
+      }
+      const item: SaleItem = {
+        productId: prod.id,
+        sku: prod.sku,
+        name: prod.name,
+        category: prod.category,
+        imageUrl: prod.imageUrl,
+        quantity: qty,
+        unitPrice: prod.salePrice,
+        total: prod.salePrice * qty,
+      };
+      return { ...prev, selectedParts: [...prev.selectedParts, item] };
+    });
+  };
+
+  const handleQuickAddCustomPart = (
+    name: string,
+    unitPriceUSD: number,
+    qty: number,
+    options?: { saveToInventory?: boolean; initialStock?: number }
+  ) => {
+    setQuickOrderError(null);
+    let item: SaleItem;
+    if (options?.saveToInventory) {
+      const created = addProduct({
+        sku: `REP-${Date.now().toString().slice(-6)}`,
+        name,
+        category: 'Accesorios',
+        description: 'Repuesto creado desde Orden Rápida de Taller',
+        costPrice: 0,
+        salePrice: unitPriceUSD,
+        stock: Math.max(qty, options.initialStock || qty),
+        minStock: 1,
+        brand: 'Genérico',
+        compatibility: quickOrderForm.motoRef.trim() || 'Universal',
+        imageUrl: '',
+      });
+      item = {
+        productId: created.id,
+        sku: created.sku,
+        name: created.name,
+        category: created.category,
+        quantity: qty,
+        unitPrice: unitPriceUSD,
+        total: unitPriceUSD * qty,
+      };
+    } else {
+      item = {
+        sku: `REP-EXT-${Date.now().toString().slice(-4)}`,
+        name,
+        category: 'Accesorios',
+        quantity: qty,
+        unitPrice: unitPriceUSD,
+        total: unitPriceUSD * qty,
+      };
+    }
+    setQuickOrderForm((prev) => ({
+      ...prev,
+      selectedParts: [...prev.selectedParts, item],
+    }));
+  };
+
+  const handleQuickUpdatePartQty = (index: number, newQty: number) => {
+    if (newQty <= 0) {
+      handleQuickRemovePart(index);
+      return;
+    }
+    const target = quickOrderForm.selectedParts[index];
+    if (target?.productId) {
+      const prod = products.find((p) => p.id === target.productId);
+      if (prod && productTracksInventory(prod) && newQty > prod.stock) {
+        setQuickOrderError(`Stock máximo disponible para "${prod.name}": ${prod.stock} unidades.`);
+        return;
+      }
+    }
+    setQuickOrderError(null);
+    setQuickOrderForm((prev) => {
+      const nextParts = [...prev.selectedParts];
+      const item = nextParts[index];
+      nextParts[index] = {
+        ...item,
+        quantity: newQty,
+        total: item.unitPrice * newQty,
+      };
+      return { ...prev, selectedParts: nextParts };
+    });
+  };
+
+  const handleQuickUpdatePartPrice = (index: number, newPrice: number) => {
+    setQuickOrderForm((prev) => {
+      const nextParts = [...prev.selectedParts];
+      const item = nextParts[index];
+      nextParts[index] = {
+        ...item,
+        unitPrice: newPrice,
+        total: newPrice * item.quantity,
+      };
+      return { ...prev, selectedParts: nextParts };
+    });
+  };
+
+  const handleQuickRemovePart = (index: number) => {
+    setQuickOrderForm((prev) => ({
+      ...prev,
+      selectedParts: prev.selectedParts.filter((_, i) => i !== index),
+    }));
+  };
+
+  const handleSubmitQuickOrder = (e: React.FormEvent) => {
+    e.preventDefault();
+    const workDesc = quickOrderForm.workDescription.trim();
+    if (!workDesc) {
+      setQuickOrderError('Escribe o selecciona el trabajo rápido realizado.');
+      return;
+    }
+
+    const laborUSD = Math.max(0, Math.round((parseFloat(quickOrderForm.laborCost) || 0) * 100) / 100);
+    const partsUSD =
+      Math.round(quickOrderForm.selectedParts.reduce((sum, p) => sum + p.total, 0) * 100) / 100;
+    const totalCostUSD = Math.round((laborUSD + partsUSD) * 100) / 100;
+
+    if (totalCostUSD <= 0) {
+      setQuickOrderError('Ingresa un monto de mano de obra o agrega al menos un repuesto.');
+      return;
+    }
+
+    setQuickOrderError(null);
+
+    const assignedTechRecord = resolveTechnicianForOrder({
+      assignedTechnicianId: quickOrderForm.assignedTechnicianId,
+      assignedTechnician: quickOrderForm.assignedTechnician,
+      assignedTechnicianPhone: quickOrderForm.assignedTechnicianPhone,
+    });
+    const resolvedTechName = assignedTechRecord?.name || quickOrderForm.assignedTechnician.trim() || '';
+    const resolvedTechId = assignedTechRecord?.id || quickOrderForm.assignedTechnicianId || undefined;
+    const resolvedTechPhone =
+      assignedTechRecord?.phone || quickOrderForm.assignedTechnicianPhone || undefined;
+
+    const cleanPlate = quickOrderForm.plate.trim().toUpperCase();
+    const cleanMotoRef = quickOrderForm.motoRef.trim();
+
+    const motorcycle: Motorcycle = {
+      plate: cleanPlate || 'RÁPIDA',
+      brand: '',
+      model: cleanMotoRef || 'Atención Rápida',
+      year: 0,
+      color: '',
+      mileage: 0,
+    };
+
+    const quickServicesList: ServiceItem[] | undefined =
+      laborUSD > 0
+        ? [
+            {
+              id: `q-srv-${Date.now()}`,
+              name: workDesc,
+              cost: laborUSD,
+              technician: resolvedTechName || undefined,
+              technicianId: resolvedTechId,
+            },
+          ]
+        : undefined;
+
+    const initialPaymentPayload =
+      quickOrderForm.paymentMode === 'PAGADO'
+        ? {
+            mode: 'PAGADO' as ServiceOrderPaymentStatus,
+            amountUSD: totalCostUSD,
+            amountBs: Math.round(totalCostUSD * rate * 100) / 100,
+            currencyMode: (isBsPaymentMethod(quickOrderForm.paymentMethod)
+              ? 'BS'
+              : 'USD') as PaymentCurrencyMode,
+            paymentMethod: quickOrderForm.paymentMethod,
+            pagoMovilAccount:
+              quickOrderForm.paymentMethod === 'Pago Móvil'
+                ? quickOrderForm.pagoMovilAccount
+                : undefined,
+            reference: quickOrderForm.paymentReference.trim() || undefined,
+            notes: 'Cobro inmediato · Orden rápida fuera del taller',
+            syncToTreasury: quickOrderForm.syncToTreasury,
+          }
+        : undefined;
+
+    const createdOrder = createServiceOrder({
+      entryType: 'MOTOCICLETA',
+      isQuickOrder: true,
+      customerId: quickOrderForm.customerId || '',
+      customerName: quickOrderForm.customerName.trim() || 'Cliente Rápido',
+      customerPhone: quickOrderForm.customerPhone.trim() || 'N/A',
+      customerDocument: quickOrderForm.customerDocument.trim() || undefined,
+      customerCity: quickOrderForm.customerCity.trim() || undefined,
+      customerAddress: quickOrderForm.customerAddress.trim() || undefined,
+      motorcycle,
+      serviceType: quickOrderForm.serviceType,
+      fuelLevel: '1/2',
+      reportedIssue: workDesc,
+      diagnosis: 'Atención rápida fuera del taller (sin ficha de ingreso formal)',
+      partsUsed: quickOrderForm.selectedParts,
+      servicesList: quickServicesList,
+      laborCost: laborUSD,
+      totalCost: totalCostUSD,
+      status: quickOrderForm.status,
+      assignedTechnician: resolvedTechName || undefined,
+      assignedTechnicianId: resolvedTechId,
+      assignedTechnicianPhone: resolvedTechPhone,
+      estimatedDelivery: 'Atención inmediata',
+      notes: quickOrderForm.notes.trim() || undefined,
+      ...(initialPaymentPayload ? { initialPayment: initialPaymentPayload } : {}),
+    });
+
+    setIsQuickOrderModalOpen(false);
+    setQuickOrderForm(initialQuickOrderForm);
+    setShowQuickPartsPicker(false);
+    setEditSuccessMessage(
+      `¡Orden Rápida #${createdOrder.orderNumber} registrada (${formatUSD(totalCostUSD)})!`
+    );
+    setTimeout(() => setEditSuccessMessage(null), 5000);
   };
 
   const handleSwitchNewOrderEntryType = (nextType: ServiceOrderEntryType) => {
@@ -3837,13 +4170,23 @@ export const ServiceOrdersView: React.FC<ServiceOrdersViewProps> = ({ mode = 'AL
 
         <div className="flex flex-wrap items-center gap-2.5 self-start sm:self-auto">
           {!isLockedUpholstery && (
-            <button
-              onClick={() => handleOpenNewOrderModal('MOTOCICLETA')}
-              className="px-4 py-2.5 bg-slate-900 hover:bg-slate-800 text-white font-semibold text-xs rounded-xl shadow-xs transition-colors flex items-center gap-1.5 cursor-pointer"
-            >
-              <Plus className="w-4 h-4 text-amber-400" />
-              <span>Ingresar Motocicleta al Taller</span>
-            </button>
+            <>
+              <button
+                onClick={handleOpenQuickOrderModal}
+                className="px-4 py-2.5 bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-xs rounded-xl shadow-xs transition-colors flex items-center gap-1.5 cursor-pointer"
+                title="Registrar trabajo rápido realizado fuera del taller sin ingreso formal"
+              >
+                <Zap className="w-4 h-4 text-slate-950" />
+                <span>Orden Rápida (Fuera del Taller)</span>
+              </button>
+              <button
+                onClick={() => handleOpenNewOrderModal('MOTOCICLETA')}
+                className="px-4 py-2.5 bg-slate-900 hover:bg-slate-800 text-white font-semibold text-xs rounded-xl shadow-xs transition-colors flex items-center gap-1.5 cursor-pointer"
+              >
+                <Plus className="w-4 h-4 text-amber-400" />
+                <span>Ingresar Motocicleta al Taller</span>
+              </button>
+            </>
           )}
 
           {!isLockedMechanic && (
@@ -3904,6 +4247,18 @@ export const ServiceOrdersView: React.FC<ServiceOrdersViewProps> = ({ mode = 'AL
                 <option value="all">Motocicletas y Asientos</option>
                 <option value="MOTOCICLETA">Solo Motocicletas</option>
                 <option value="ASIENTO">Solo Asientos</option>
+              </select>
+            )}
+
+            {!isLockedUpholstery && (
+              <select
+                value={quickOrderFilter}
+                onChange={(e) => setQuickOrderFilter(e.target.value as 'all' | 'workshop' | 'quick')}
+                className="text-xs p-2 rounded-lg border border-amber-200 bg-amber-50/70 font-semibold text-amber-950"
+              >
+                <option value="all">En Taller y Rápidas</option>
+                <option value="workshop">Solo en Taller</option>
+                <option value="quick">Solo Rápidas (Fuera)</option>
               </select>
             )}
 
@@ -4054,10 +4409,15 @@ export const ServiceOrdersView: React.FC<ServiceOrdersViewProps> = ({ mode = 'AL
         ) : (
           filteredOrders.map((order) => {
             const isSeatOrder = order.entryType === 'ASIENTO';
+            const isQuickOrder = Boolean(order.isQuickOrder) && !isSeatOrder;
             const isUpholstery = isSeatOrder || order.serviceType === 'Tapicería y Asientos';
             const orderRate = order.bcvRate || rate;
             const totalBs = order.totalCostBs || order.totalCost * orderRate;
             const paySummary = getServiceOrderPaymentSummary(order, orderRate);
+            const hasRealQuickPlate =
+              isQuickOrder &&
+              Boolean(order.motorcycle.plate) &&
+              !['RÁPIDA', 'RAPIDA', 'N/A', 'SIN PLACA'].includes(order.motorcycle.plate.trim().toUpperCase());
 
             return (
               <div
@@ -4065,14 +4425,30 @@ export const ServiceOrdersView: React.FC<ServiceOrdersViewProps> = ({ mode = 'AL
                 className={`bg-white rounded-xl border p-5 shadow-2xs transition-colors ${
                   isSeatOrder
                     ? 'border-purple-200 hover:border-purple-300'
+                    : isQuickOrder
+                    ? 'border-amber-300 hover:border-amber-400 bg-amber-50/10'
                     : 'border-slate-200 hover:border-slate-300'
                 }`}
               >
                 <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 pb-4 border-b border-slate-100">
-                  {/* Left: Plate / Seat Badge & Customer */}
+                  {/* Left: Plate / Seat / Quick Badge & Customer */}
                   <div className="flex items-start gap-3">
-                    <div className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 ${isUpholstery ? 'bg-purple-100 text-purple-700' : 'bg-amber-100 text-amber-700'}`}>
-                      {isUpholstery ? <Scissors className="w-5 h-5" /> : <Wrench className="w-5 h-5" />}
+                    <div
+                      className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 ${
+                        isUpholstery
+                          ? 'bg-purple-100 text-purple-700'
+                          : isQuickOrder
+                          ? 'bg-amber-500 text-slate-950'
+                          : 'bg-amber-100 text-amber-700'
+                      }`}
+                    >
+                      {isUpholstery ? (
+                        <Scissors className="w-5 h-5" />
+                      ) : isQuickOrder ? (
+                        <Zap className="w-5 h-5" />
+                      ) : (
+                        <Wrench className="w-5 h-5" />
+                      )}
                     </div>
 
                     <div>
@@ -4081,6 +4457,18 @@ export const ServiceOrdersView: React.FC<ServiceOrdersViewProps> = ({ mode = 'AL
                           <span className="font-mono font-bold text-xs bg-purple-700 text-white px-2.5 py-0.5 rounded uppercase tracking-wide">
                             ASIENTO
                           </span>
+                        ) : isQuickOrder ? (
+                          <>
+                            <span className="inline-flex items-center gap-1 font-bold text-[11px] bg-amber-500 text-slate-950 px-2 py-0.5 rounded uppercase tracking-wide">
+                              <Zap className="w-3 h-3" />
+                              <span>RÁPIDA · FUERA DEL TALLER</span>
+                            </span>
+                            {hasRealQuickPlate && (
+                              <span className="font-mono font-bold text-xs bg-slate-900 text-white px-2 py-0.5 rounded">
+                                {order.motorcycle.plate}
+                              </span>
+                            )}
+                          </>
                         ) : (
                           <span className="font-mono font-bold text-sm bg-slate-900 text-white px-2 py-0.5 rounded">
                             {order.motorcycle.plate}
@@ -4089,6 +4477,10 @@ export const ServiceOrdersView: React.FC<ServiceOrdersViewProps> = ({ mode = 'AL
                         <span className="font-bold text-slate-900 text-sm">
                           {isSeatOrder
                             ? `Modelo: ${order.motorcycle.model}`
+                            : isQuickOrder
+                            ? [order.motorcycle.brand, order.motorcycle.model]
+                                .filter((s) => s && s !== 'Atención Rápida' && s !== 'N/A')
+                                .join(' ') || 'Moto (Atención Rápida)'
                             : `${order.motorcycle.brand} ${order.motorcycle.model}${order.motorcycle.year ? ` (${order.motorcycle.year})` : ''}`}
                         </span>
                         <span className="text-slate-400">·</span>
@@ -4330,7 +4722,11 @@ export const ServiceOrdersView: React.FC<ServiceOrdersViewProps> = ({ mode = 'AL
 
                   <div>
                     <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider block">
-                      {isSeatOrder ? 'Datos del Asiento' : 'Datos Técnicos & Moto'}
+                      {isSeatOrder
+                        ? 'Datos del Asiento'
+                        : isQuickOrder
+                        ? 'Modalidad · Atención Rápida'
+                        : 'Datos Técnicos & Moto'}
                     </span>
                     {isSeatOrder ? (
                       <>
@@ -4340,6 +4736,21 @@ export const ServiceOrdersView: React.FC<ServiceOrdersViewProps> = ({ mode = 'AL
                         {order.estimatedDelivery && (
                           <p className="text-slate-600 mt-0.5">Entrega estimada: {order.estimatedDelivery}</p>
                         )}
+                      </>
+                    ) : isQuickOrder ? (
+                      <>
+                        <p className="text-amber-800 mt-0.5 font-semibold">
+                          Atendido fuera del taller (sin ingreso formal)
+                        </p>
+                        <p className="text-slate-500 text-[11px] mt-0.5">
+                          Fecha:{' '}
+                          {new Date(order.createdAt).toLocaleString('es-VE', {
+                            day: '2-digit',
+                            month: '2-digit',
+                            hour: '2-digit',
+                            minute: '2-digit',
+                          })}
+                        </p>
                       </>
                     ) : (
                       <>
@@ -7221,6 +7632,579 @@ export const ServiceOrdersView: React.FC<ServiceOrdersViewProps> = ({ mode = 'AL
                   Cerrar
                 </button>
               </div>
+            </div>
+          </div>
+        );
+      })()}
+
+      {/* Modal: Orden Rápida (Trabajos Fuera del Taller) */}
+      {isQuickOrderModalOpen && (() => {
+        const quickLaborUSD = Math.max(0, parseFloat(quickOrderForm.laborCost) || 0);
+        const quickPartsUSD = quickOrderForm.selectedParts.reduce((s, p) => s + p.total, 0);
+        const quickTotalUSD = Math.round((quickLaborUSD + quickPartsUSD) * 100) / 100;
+        const quickTotalBs = Math.round(quickTotalUSD * rate * 100) / 100;
+
+        return (
+          <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-xs">
+            <div className="bg-white rounded-2xl shadow-2xl border border-amber-200 w-full max-w-2xl overflow-hidden flex flex-col max-h-[92vh]">
+              <div className="p-4 sm:p-5 bg-slate-900 text-white flex items-center justify-between border-b-2 border-amber-500">
+                <div className="flex items-center gap-2.5">
+                  <div className="w-9 h-9 rounded-xl bg-amber-500 text-slate-950 flex items-center justify-center shrink-0">
+                    <Zap className="w-5 h-5" />
+                  </div>
+                  <div>
+                    <h3 className="font-bold text-sm font-display">
+                      Orden Rápida · Trabajo Fuera del Taller
+                    </h3>
+                    <p className="text-[11px] text-slate-300">
+                      Registra arreglos express sin ficha de ingreso (sin placa, km ni gasolina obligatorios)
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setIsQuickOrderModalOpen(false)}
+                  className="p-1 text-slate-300 hover:text-white cursor-pointer"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+
+              <form onSubmit={handleSubmitQuickOrder} className="p-5 overflow-y-auto space-y-4 text-xs">
+                {quickOrderError && (
+                  <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 flex items-center justify-between gap-2 text-xs font-medium">
+                    <div className="flex items-center gap-2">
+                      <AlertCircle className="w-4 h-4 text-rose-600 shrink-0" />
+                      <span>{quickOrderError}</span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setQuickOrderError(null)}
+                      className="p-0.5 hover:bg-rose-100 rounded cursor-pointer"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                )}
+
+                {/* 1. Trabajo Rápido + Mano de Obra */}
+                <div className="space-y-2.5 pb-4 border-b border-slate-200">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-bold text-slate-900 uppercase tracking-wider text-[11px] flex items-center gap-1.5">
+                      <Zap className="w-3.5 h-3.5 text-amber-600" />
+                      <span>1. Trabajo Realizado y Mano de Obra</span>
+                    </span>
+                    <select
+                      value={quickOrderForm.serviceType}
+                      onChange={(e) =>
+                        setQuickOrderForm((prev) => ({
+                          ...prev,
+                          serviceType: e.target.value as WorkshopServiceType,
+                        }))
+                      }
+                      className="text-[11px] px-2 py-1 rounded-lg border border-slate-200 bg-slate-50 font-semibold text-slate-700"
+                    >
+                      {mechanicServiceTypes.map((t) => (
+                        <option key={t} value={t}>
+                          {t}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  {/* Quick one-click chips */}
+                  <div className="flex flex-wrap gap-1.5">
+                    {QUICK_EXPRESS_PRESETS.map((preset) => {
+                      const isActive = quickOrderForm.workDescription === preset.name;
+                      return (
+                        <button
+                          key={preset.name}
+                          type="button"
+                          onClick={() => handleQuickOrderSelectPreset(preset)}
+                          className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold border transition-colors cursor-pointer ${
+                            isActive
+                              ? 'bg-amber-500 text-slate-950 border-amber-600 shadow-2xs'
+                              : 'bg-amber-50/70 hover:bg-amber-100 text-amber-950 border-amber-200'
+                          }`}
+                        >
+                          {preset.name}{' '}
+                          <span className="font-mono font-bold">({formatUSD(preset.cost)})</span>
+                        </button>
+                      );
+                    })}
+                    {customServicePresets
+                      .filter((p) => p.scope !== 'ASIENTO')
+                      .slice(0, 6)
+                      .map((preset) => (
+                        <button
+                          key={preset.id}
+                          type="button"
+                          onClick={() =>
+                            handleQuickOrderSelectPreset({
+                              name: preset.name,
+                              cost: preset.cost,
+                            })
+                          }
+                          className="px-2.5 py-1 rounded-lg text-[11px] font-semibold border bg-slate-50 hover:bg-slate-100 text-slate-800 border-slate-200 cursor-pointer"
+                        >
+                          {preset.name}{' '}
+                          <span className="font-mono font-bold">({formatUSD(preset.cost)})</span>
+                        </button>
+                      ))}
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-12 gap-3 pt-1">
+                    <div className="sm:col-span-8">
+                      <label className="block font-bold text-slate-800 mb-1">
+                        Descripción del trabajo rápido *
+                      </label>
+                      <input
+                        type="text"
+                        required
+                        value={quickOrderForm.workDescription}
+                        onChange={(e) => {
+                          setQuickOrderError(null);
+                          setQuickOrderForm((prev) => ({ ...prev, workDescription: e.target.value }));
+                        }}
+                        placeholder="Ej. Cambio de aceite y tensar cadena afuera..."
+                        className="w-full p-2.5 rounded-lg border border-slate-300 bg-white focus:outline-hidden focus:border-amber-500 text-xs font-medium text-slate-900"
+                      />
+                    </div>
+                    <div className="sm:col-span-4">
+                      <label className="block font-bold text-slate-800 mb-1">
+                        Mano de Obra (USD $)
+                      </label>
+                      <div className="flex items-center bg-white border border-slate-300 rounded-lg px-2.5 py-2 focus-within:border-amber-500">
+                        <span className="text-slate-400 font-mono font-bold mr-1">$</span>
+                        <input
+                          type="number"
+                          step="any"
+                          min="0"
+                          value={quickOrderForm.laborCost}
+                          onChange={(e) => {
+                            setQuickOrderError(null);
+                            setQuickOrderForm((prev) => ({ ...prev, laborCost: e.target.value }));
+                          }}
+                          placeholder="0.00"
+                          className="w-full font-mono font-bold text-sm text-slate-900 focus:outline-hidden"
+                        />
+                      </div>
+                      {quickLaborUSD > 0 && (
+                        <span className="text-[10px] font-mono text-emerald-700 font-semibold block mt-0.5">
+                          = {formatBs(quickLaborUSD * rate)}
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                </div>
+
+                {/* 2. Repuestos opcionales */}
+                <div className="space-y-2.5 pb-4 border-b border-slate-200">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-bold text-slate-900 uppercase tracking-wider text-[11px] flex items-center gap-1.5">
+                      <Boxes className="w-3.5 h-3.5 text-amber-600" />
+                      <span>2. Repuestos / Insumos ({quickOrderForm.selectedParts.length})</span>
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setShowQuickPartsPicker((prev) => !prev)}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-800 font-bold text-[11px] cursor-pointer transition-colors"
+                    >
+                      <Plus className="w-3.5 h-3.5 text-amber-600" />
+                      <span>{showQuickPartsPicker ? 'Ocultar buscador' : 'Agregar repuesto'}</span>
+                    </button>
+                  </div>
+
+                  {showQuickPartsPicker && (
+                    <ServicePartsPicker
+                      products={products}
+                      selectedParts={quickOrderForm.selectedParts}
+                      bcvRate={rate}
+                      onAddInventoryPart={handleQuickAddInventoryPart}
+                      onAddCustomPart={handleQuickAddCustomPart}
+                    />
+                  )}
+
+                  {quickOrderForm.selectedParts.length > 0 && (
+                    <SelectedPartsTable
+                      parts={quickOrderForm.selectedParts}
+                      bcvRate={rate}
+                      onUpdateQty={handleQuickUpdatePartQty}
+                      onUpdatePrice={handleQuickUpdatePartPrice}
+                      onRemove={handleQuickRemovePart}
+                    />
+                  )}
+                </div>
+
+                {/* 3. Cliente y Moto (Opcional) */}
+                <div className="space-y-3 pb-4 border-b border-slate-200">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="font-bold text-slate-900 uppercase tracking-wider text-[11px] flex items-center gap-1.5">
+                      <User className="w-3.5 h-3.5 text-amber-600" />
+                      <span>3. Cliente y Moto (Opcional)</span>
+                    </span>
+                    <div className="inline-flex items-center gap-1 bg-slate-100 p-0.5 rounded-lg border border-slate-200 text-[11px]">
+                      <button
+                        type="button"
+                        onClick={() => setQuickCustomerMode('walkin')}
+                        className={`px-2.5 py-1 rounded-md font-semibold cursor-pointer ${
+                          quickCustomerMode === 'walkin'
+                            ? 'bg-amber-500 text-slate-950 font-bold'
+                            : 'text-slate-600 hover:text-slate-900'
+                        }`}
+                      >
+                        Rápido / Mostrador
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setQuickCustomerMode('existing')}
+                        className={`px-2.5 py-1 rounded-md font-semibold cursor-pointer ${
+                          quickCustomerMode === 'existing'
+                            ? 'bg-slate-900 text-white'
+                            : 'text-slate-600 hover:text-slate-900'
+                        }`}
+                      >
+                        Buscar Cliente Registrado
+                      </button>
+                    </div>
+                  </div>
+
+                  {quickCustomerMode === 'existing' ? (
+                    <ServiceCustomerSelector
+                      customers={customers}
+                      mode="existing"
+                      onModeChange={(nextMode) => {
+                        if (nextMode === 'new') setQuickCustomerMode('walkin');
+                      }}
+                      defaultCity={settings.city}
+                      phoneRequired={false}
+                      value={{
+                        customerId: quickOrderForm.customerId,
+                        customerName: quickOrderForm.customerName,
+                        customerPhone: quickOrderForm.customerPhone,
+                        customerDocument: quickOrderForm.customerDocument,
+                        customerCity: quickOrderForm.customerCity,
+                        customerAddress: quickOrderForm.customerAddress,
+                      }}
+                      onChange={(next) =>
+                        setQuickOrderForm((prev) => ({
+                          ...prev,
+                          customerId: next.customerId,
+                          customerName: next.customerName,
+                          customerPhone: next.customerPhone,
+                          customerDocument: next.customerDocument,
+                          customerCity: next.customerCity,
+                          customerAddress: next.customerAddress,
+                        }))
+                      }
+                    />
+                  ) : (
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <div>
+                        <label className="block font-semibold text-slate-700 mb-1">
+                          Nombre del Cliente (opcional)
+                        </label>
+                        <input
+                          type="text"
+                          value={quickOrderForm.customerName}
+                          onChange={(e) =>
+                            setQuickOrderForm((prev) => ({
+                              ...prev,
+                              customerId: '',
+                              customerName: e.target.value,
+                            }))
+                          }
+                          placeholder="Vacío = Cliente Rápido"
+                          className="w-full p-2 rounded-lg border border-slate-200 bg-slate-50 focus:bg-white focus:outline-hidden focus:border-amber-500 text-xs"
+                        />
+                      </div>
+                      <div>
+                        <label className="block font-semibold text-slate-700 mb-1">
+                          WhatsApp / Teléfono (opcional)
+                        </label>
+                        <input
+                          type="tel"
+                          value={quickOrderForm.customerPhone}
+                          onChange={(e) =>
+                            setQuickOrderForm((prev) => ({ ...prev, customerPhone: e.target.value }))
+                          }
+                          placeholder="Ej. 04141234567"
+                          className="w-full p-2 rounded-lg border border-slate-200 bg-slate-50 focus:bg-white focus:outline-hidden focus:border-amber-500 font-mono text-xs"
+                        />
+                      </div>
+                    </div>
+                  )}
+
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                    <div className="sm:col-span-2">
+                      <label className="block font-semibold text-slate-700 mb-1">
+                        Moto / Modelo (opcional)
+                      </label>
+                      <input
+                        type="text"
+                        value={quickOrderForm.motoRef}
+                        onChange={(e) =>
+                          setQuickOrderForm((prev) => ({ ...prev, motoRef: e.target.value }))
+                        }
+                        placeholder="Ej. Bera SBR 150, Empire Horse, TX 200..."
+                        className="w-full p-2 rounded-lg border border-slate-200 bg-slate-50 focus:bg-white focus:outline-hidden focus:border-amber-500 text-xs"
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-semibold text-slate-700 mb-1">
+                        Placa (opcional)
+                      </label>
+                      <input
+                        type="text"
+                        value={quickOrderForm.plate}
+                        onChange={(e) =>
+                          setQuickOrderForm((prev) => ({ ...prev, plate: e.target.value.toUpperCase() }))
+                        }
+                        placeholder="Ej. AE8C90G"
+                        className="w-full p-2 rounded-lg border border-slate-200 bg-slate-50 focus:bg-white focus:outline-hidden focus:border-amber-500 font-mono uppercase text-xs"
+                      />
+                    </div>
+                  </div>
+                </div>
+
+                {/* 4. Técnico asignado */}
+                <div className="pb-4 border-b border-slate-200">
+                  <ServiceTechnicianSelector
+                    technicians={technicians}
+                    selectedId={quickOrderForm.assignedTechnicianId}
+                    selectedName={quickOrderForm.assignedTechnician}
+                    selectedPhone={quickOrderForm.assignedTechnicianPhone}
+                    onChange={(next) =>
+                      setQuickOrderForm((prev) => ({
+                        ...prev,
+                        assignedTechnicianId: next.id,
+                        assignedTechnician: next.name,
+                        assignedTechnicianPhone: next.phone,
+                      }))
+                    }
+                    onOpenCreateTech={(prefillName) =>
+                      handleOpenCreateTechModal({ kind: 'quick-order' }, prefillName)
+                    }
+                    onOpenEditTech={(tech) => handleOpenEditTechModal(tech, 'quick')}
+                  />
+                </div>
+
+                {/* 5. Estado y Cobro Inmediato */}
+                <div className="space-y-3">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <label className="block font-bold text-slate-800 mb-1.5">Estado de la Orden</label>
+                      <div className="grid grid-cols-2 gap-1.5">
+                        {(
+                          [
+                            { value: 'ENTREGADA', label: 'Entregada (Lista)' },
+                            { value: 'CULMINADA', label: 'Culminada' },
+                            { value: 'EN_PROCESO', label: 'En Proceso' },
+                            { value: 'CREADA', label: 'En Espera' },
+                          ] as Array<{ value: ServiceOrderStatus; label: string }>
+                        ).map((opt) => (
+                          <button
+                            key={opt.value}
+                            type="button"
+                            onClick={() =>
+                              setQuickOrderForm((prev) => ({ ...prev, status: opt.value }))
+                            }
+                            className={`px-2 py-1.5 rounded-lg border text-[11px] font-bold cursor-pointer transition-colors ${
+                              quickOrderForm.status === opt.value
+                                ? 'bg-slate-900 text-amber-400 border-slate-900'
+                                : 'bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100'
+                            }`}
+                          >
+                            {opt.label}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    <div>
+                      <label className="block font-bold text-slate-800 mb-1.5">Estado del Cobro</label>
+                      <div className="grid grid-cols-2 gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setQuickOrderForm((prev) => ({ ...prev, paymentMode: 'PAGADO' }))
+                          }
+                          className={`px-2.5 py-2 rounded-lg border text-[11px] font-bold cursor-pointer transition-colors ${
+                            quickOrderForm.paymentMode === 'PAGADO'
+                              ? 'bg-emerald-600 text-white border-emerald-700'
+                              : 'bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100'
+                          }`}
+                        >
+                          Pagado Ahora
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setQuickOrderForm((prev) => ({ ...prev, paymentMode: 'PENDIENTE' }))
+                          }
+                          className={`px-2.5 py-2 rounded-lg border text-[11px] font-bold cursor-pointer transition-colors ${
+                            quickOrderForm.paymentMode === 'PENDIENTE'
+                              ? 'bg-rose-600 text-white border-rose-700'
+                              : 'bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100'
+                          }`}
+                        >
+                          Pendiente de Pago
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+
+                  {quickOrderForm.paymentMode === 'PAGADO' && (
+                    <div className="p-3 rounded-xl bg-emerald-50/70 border border-emerald-200 space-y-2.5">
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                        <div>
+                          <label className="block font-semibold text-emerald-950 mb-1">
+                            Método de Pago
+                          </label>
+                          <select
+                            value={quickOrderForm.paymentMethod}
+                            onChange={(e) =>
+                              setQuickOrderForm((prev) => ({
+                                ...prev,
+                                paymentMethod: e.target.value as PaymentMethod,
+                              }))
+                            }
+                            className="w-full p-2 rounded-lg border border-emerald-300 bg-white text-xs font-semibold text-slate-900"
+                          >
+                            {SERVICE_PAYMENT_METHODS.map((m) => (
+                              <option key={m} value={m}>
+                                {m}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+
+                        {quickOrderForm.paymentMethod === 'Pago Móvil' ? (
+                          <div>
+                            <label className="block font-semibold text-emerald-950 mb-1">
+                              Cuenta Pago Móvil
+                            </label>
+                            <select
+                              value={quickOrderForm.pagoMovilAccount}
+                              onChange={(e) =>
+                                setQuickOrderForm((prev) => ({
+                                  ...prev,
+                                  pagoMovilAccount: e.target.value as PagoMovilAccountOption,
+                                }))
+                              }
+                              className="w-full p-2 rounded-lg border border-emerald-300 bg-white text-xs font-semibold text-slate-900"
+                            >
+                              <option value="BANESCO_PERSONAL">Banesco Personal</option>
+                              <option value="PROVINCIAL">Provincial</option>
+                            </select>
+                          </div>
+                        ) : (
+                          <div>
+                            <label className="block font-semibold text-emerald-950 mb-1">
+                              Referencia (opcional)
+                            </label>
+                            <input
+                              type="text"
+                              value={quickOrderForm.paymentReference}
+                              onChange={(e) =>
+                                setQuickOrderForm((prev) => ({
+                                  ...prev,
+                                  paymentReference: e.target.value,
+                                }))
+                              }
+                              placeholder="Nro. ref / nota"
+                              className="w-full p-2 rounded-lg border border-emerald-300 bg-white text-xs font-mono"
+                            />
+                          </div>
+                        )}
+                      </div>
+
+                      {quickOrderForm.paymentMethod === 'Pago Móvil' && (
+                        <div>
+                          <label className="block font-semibold text-emerald-950 mb-1">
+                            Referencia Pago Móvil (opcional)
+                          </label>
+                          <input
+                            type="text"
+                            value={quickOrderForm.paymentReference}
+                            onChange={(e) =>
+                              setQuickOrderForm((prev) => ({
+                                ...prev,
+                                paymentReference: e.target.value,
+                              }))
+                            }
+                            placeholder="Últimos 4-6 dígitos"
+                            className="w-full p-2 rounded-lg border border-emerald-300 bg-white text-xs font-mono"
+                          />
+                        </div>
+                      )}
+
+                      <label className="inline-flex items-center gap-2 text-[11px] font-semibold text-emerald-900 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={quickOrderForm.syncToTreasury}
+                          onChange={(e) =>
+                            setQuickOrderForm((prev) => ({
+                              ...prev,
+                              syncToTreasury: e.target.checked,
+                            }))
+                          }
+                          className="w-3.5 h-3.5 rounded accent-emerald-600 cursor-pointer"
+                        />
+                        <span>Registrar ingreso automáticamente en Tesorería</span>
+                      </label>
+                    </div>
+                  )}
+
+                  <div>
+                    <label className="block font-semibold text-slate-700 mb-1">
+                      Nota adicional (opcional)
+                    </label>
+                    <input
+                      type="text"
+                      value={quickOrderForm.notes}
+                      onChange={(e) =>
+                        setQuickOrderForm((prev) => ({ ...prev, notes: e.target.value }))
+                      }
+                      placeholder="Observación rápida del trabajo..."
+                      className="w-full p-2 rounded-lg border border-slate-200 bg-slate-50 focus:bg-white focus:outline-hidden focus:border-amber-500 text-xs"
+                    />
+                  </div>
+                </div>
+
+                {/* Summary & Submit Bar */}
+                <div className="pt-3 border-t border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-slate-50 -mx-5 -mb-5 px-5 py-4">
+                  <div>
+                    <span className="text-[10px] font-bold uppercase text-slate-500 block">
+                      Total Orden Rápida
+                    </span>
+                    <div className="flex items-baseline gap-2">
+                      <span className="font-mono font-extrabold text-lg text-slate-950">
+                        {formatUSD(quickTotalUSD)}
+                      </span>
+                      <span className="font-mono font-bold text-xs text-emerald-700">
+                        ({formatBs(quickTotalBs)})
+                      </span>
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setIsQuickOrderModalOpen(false)}
+                      className="px-4 py-2.5 rounded-xl border border-slate-300 bg-white hover:bg-slate-100 text-slate-700 font-semibold text-xs cursor-pointer"
+                    >
+                      Cancelar
+                    </button>
+                    <button
+                      type="submit"
+                      className="px-5 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-xs shadow-xs inline-flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <Zap className="w-4 h-4" />
+                      <span>Guardar Orden Rápida</span>
+                    </button>
+                  </div>
+                </div>
+              </form>
             </div>
           </div>
         );

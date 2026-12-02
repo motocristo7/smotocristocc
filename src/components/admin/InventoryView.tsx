@@ -55,6 +55,7 @@ import {
 } from 'lucide-react';
 import {
   normalizeImageUrl,
+  getDisplayImageUrl,
   isGoogleDriveUrl,
   isEmbeddedImageUrl,
   isFirebaseStorageImageUrl,
@@ -67,9 +68,10 @@ import {
   hasAnyEmbeddedImage,
 } from '../../utils/imageUrl';
 import {
-  uploadImageToImgBB,
+  uploadImageToGoogleDrive,
   isBase64ImageUrl,
 } from '../../services/storageService';
+import { GoogleDriveConnectCard } from './GoogleDriveConnectCard';
 import { doesProductMatchModelCategory } from '../../utils/modelCategories';
 import { downloadInventoryTemplate, exportInventoryToExcel, ParsedProductRow } from '../../utils/excelInventory';
 import { ImportExcelModal } from './ImportExcelModal';
@@ -557,7 +559,7 @@ export const InventoryView: React.FC = () => {
       const uploadedUrls: string[] = [];
       const prefix = formData.sku.trim() || formData.name.trim() || editingProduct?.id || 'producto';
       for (const file of filesToProcess) {
-        const storageUrl = await uploadImageToImgBB(file, 'products', prefix, 1080, 0.82);
+        const storageUrl = await uploadImageToGoogleDrive(file, 'products', prefix, 1080, 0.82);
         uploadedUrls.push(storageUrl);
       }
       setImagePreviewError(false);
@@ -577,7 +579,7 @@ export const InventoryView: React.FC = () => {
         };
       });
     } catch (err: any) {
-      setUploadError(err?.message || 'No se pudieron subir las fotos a ImgBB.');
+      setUploadError(err?.message || 'No se pudieron subir las fotos a Google Drive.');
     } finally {
       setIsCompressingUpload(false);
     }
@@ -656,7 +658,7 @@ export const InventoryView: React.FC = () => {
       const uploaded: string[] = [];
       const prefix = product.sku || product.id || product.name;
       for (const file of validFiles.slice(0, remainingSlots)) {
-        const storageUrl = await uploadImageToImgBB(file, 'products', prefix, 1080, 0.82);
+        const storageUrl = await uploadImageToGoogleDrive(file, 'products', prefix, 1080, 0.82);
         uploaded.push(storageUrl);
       }
       const nextImages = [...keepExisting, ...uploaded].slice(0, MAX_PRODUCT_IMAGES);
@@ -1432,7 +1434,7 @@ export const InventoryView: React.FC = () => {
                             {product.imageUrl ? (
                               <img
                                 src={
-                                  normalizeImageUrl(product.imageUrl) ||
+                                  getDisplayImageUrl(product.imageUrl) ||
                                   getFallbackProductImage(product.name, product.category)
                                 }
                                 alt={product.name}
@@ -2974,7 +2976,7 @@ export const InventoryView: React.FC = () => {
                           {cloudCount > 0 && (
                             <span className="inline-flex items-center gap-1 text-[10px] bg-emerald-100 text-emerald-800 px-2 py-0.5 rounded-full font-semibold">
                               <CheckCircle2 className="w-3 h-3 text-emerald-600" />
-                              ImgBB / Nube ({cloudCount})
+                              Google Drive / Nube ({cloudCount})
                             </span>
                           )}
                           {hasLegacyBase64 && (
@@ -2984,6 +2986,8 @@ export const InventoryView: React.FC = () => {
                           )}
                         </div>
                       </div>
+
+                      <GoogleDriveConnectCard compact />
 
                       {/* Multi-Photo Grid */}
                       {modalPhotos.length > 0 ? (
@@ -2999,12 +3003,15 @@ export const InventoryView: React.FC = () => {
                             >
                               <div className="relative aspect-4/3 bg-slate-100 overflow-hidden">
                                 <img
-                                  src={photoUrl}
+                                  src={getDisplayImageUrl(photoUrl)}
                                   alt={`Foto ${idx + 1} del repuesto`}
                                   className="w-full h-full object-cover"
                                   referrerPolicy="no-referrer"
                                   onLoad={() => setImagePreviewError(false)}
-                                  onError={() => setImagePreviewError(true)}
+                                  onError={(e) => {
+                                    handleProductImageError(e, { imageUrl: photoUrl });
+                                    setImagePreviewError(true);
+                                  }}
                                 />
                                 {idx === 0 && (
                                   <span className="absolute top-1.5 left-1.5 inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-amber-500 text-slate-950 text-[9px] font-extrabold shadow-xs">
@@ -3071,7 +3078,7 @@ export const InventoryView: React.FC = () => {
                                 <Plus className="w-5 h-5 mb-1" />
                               )}
                               <span className="text-[11px] font-bold">
-                                {isCompressingUpload ? 'Subiendo a la nube...' : 'Agregar más fotos'}
+                                {isCompressingUpload ? 'Subiendo a Google Drive...' : 'Agregar más fotos'}
                               </span>
                               <span className="text-[10px] opacity-75">
                                 Quedan {MAX_PRODUCT_IMAGES - modalPhotos.length}
@@ -3096,7 +3103,7 @@ export const InventoryView: React.FC = () => {
                             </div>
                           </div>
                           <div className="flex-1 text-xs text-slate-500">
-                            Sube hasta <strong>{MAX_PRODUCT_IMAGES} fotos</strong> del repuesto directamente a <strong>ImgBB</strong> (distintos ángulos, empaque, medidas o detalle).
+                            Sube hasta <strong>{MAX_PRODUCT_IMAGES} fotos</strong> del repuesto directamente a tu <strong>Google Drive</strong> (distintos ángulos, empaque, medidas o detalle).
                           </div>
                         </div>
                       )}
@@ -3116,7 +3123,7 @@ export const InventoryView: React.FC = () => {
                           )}
                           <span>
                             {isCompressingUpload
-                              ? 'Subiendo a ImgBB...'
+                              ? 'Subiendo a Google Drive...'
                               : modalPhotos.length > 0
                               ? 'Subir más fotos'
                               : 'Subir fotos (varias a la vez)'}
@@ -3412,7 +3419,7 @@ export const InventoryView: React.FC = () => {
                 {productToDelete.imageUrl ? (
                   <img
                     src={
-                      normalizeImageUrl(productToDelete.imageUrl) ||
+                      getDisplayImageUrl(productToDelete.imageUrl) ||
                       getFallbackProductImage(productToDelete.name, productToDelete.category)
                     }
                     alt={productToDelete.name}

@@ -29,7 +29,11 @@ import {
   UploadCloud,
 } from 'lucide-react';
 import { productHasWholesaleTiers } from '../../utils/wholesalePricing';
-import { checkImgBBServerStatus } from '../../services/storageService';
+import { GoogleDriveConnectCard } from './GoogleDriveConnectCard';
+import {
+  getGoogleDriveAuthState,
+  subscribeGoogleDriveAuth,
+} from '../../services/googleDriveService';
 
 export const SettingsView: React.FC = () => {
   const {
@@ -58,16 +62,14 @@ export const SettingsView: React.FC = () => {
   const [copiedFirebaseConfig, setCopiedFirebaseConfig] = useState(false);
   const [firebaseSyncing, setFirebaseSyncing] = useState(false);
   const [firebaseSyncMsg, setFirebaseSyncMsg] = useState<string | null>(null);
-  const [imgbbConfigured, setImgbbConfigured] = useState<boolean | null>(null);
+  const [driveConnected, setDriveConnected] = useState<boolean>(
+    () => getGoogleDriveAuthState().connected
+  );
 
   useEffect(() => {
-    let active = true;
-    checkImgBBServerStatus().then((configured) => {
-      if (active) setImgbbConfigured(configured);
+    return subscribeGoogleDriveAuth((state) => {
+      setDriveConnected(state.connected);
     });
-    return () => {
-      active = false;
-    };
   }, []);
   const [adminStatus, setAdminStatus] = useState<{
     hasCustomPassword: boolean;
@@ -552,41 +554,30 @@ export const SettingsView: React.FC = () => {
           </div>
         </div>
 
-        {/* Almacenamiento de Imágenes en la Nube (ImgBB vía Proxy Seguro en Servidor) */}
+        {/* Almacenamiento de Imágenes en la Nube (Google Drive) */}
         <div className="bg-white rounded-xl border border-slate-200 p-6 shadow-2xs space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <h3 className="text-sm font-bold text-slate-900 uppercase tracking-wider flex items-center gap-2">
               <UploadCloud className="w-4 h-4 text-sky-600" />
-              <span>Imágenes del Catálogo (ImgBB)</span>
+              <span>Imágenes en la Nube (Google Drive)</span>
             </h3>
             <span
               className={`text-[10px] font-bold px-2.5 py-0.5 rounded-full uppercase tracking-wider ${
-                imgbbConfigured === true
+                driveConnected
                   ? 'bg-emerald-100 text-emerald-800 border border-emerald-200'
-                  : imgbbConfigured === false
-                    ? 'bg-amber-100 text-amber-900 border border-amber-200'
-                    : 'bg-slate-100 text-slate-600 border border-slate-200'
+                  : 'bg-amber-100 text-amber-900 border border-amber-200'
               }`}
             >
-              {imgbbConfigured === true
-                ? '✓ ImgBB Activo en Servidor'
-                : imgbbConfigured === false
-                  ? 'Falta IMGBB_API_KEY en Secretos'
-                  : 'Verificando ImgBB...'}
+              {driveConnected ? '✓ Google Drive Conectado' : 'Conectar Google Drive'}
             </span>
           </div>
 
           <p className="text-xs text-slate-600 leading-relaxed">
-            Todas las fotos del catálogo de productos, órdenes de taller y compras se comprimen y suben mediante la API de <strong>ImgBB</strong> a través del servidor seguro de la aplicación, guardando el enlace directo permanente (<code>data.url</code>) en cada producto para que se vea en todos los dispositivos.
+            Las fotos de productos, órdenes de taller y compras se comprimen y suben directamente a tu carpeta{' '}
+            <strong>Servimotos Fotos</strong> en <strong>Google Drive</strong> (funciona sin bloqueos en Venezuela) y se sincronizan en todos tus dispositivos.
           </p>
 
-          <div className="p-3 rounded-lg bg-slate-50 border border-slate-200 text-[11px] text-slate-700 leading-relaxed">
-            Por seguridad, la clave de ImgBB nunca se guarda en el navegador: el servidor lee la variable{' '}
-            <code className="font-mono font-bold text-slate-900 bg-white px-1.5 py-0.5 rounded border border-slate-200">
-              IMGBB_API_KEY
-            </code>{' '}
-            configurada en los Secretos del proyecto (<strong>Settings → Secrets</strong>).
-          </div>
+          <GoogleDriveConnectCard />
         </div>
 
         {/* Business details (Venezuela) */}

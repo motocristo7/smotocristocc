@@ -22,8 +22,9 @@ import {
   round4,
 } from '../../utils/pricing';
 import { downloadPurchaseOrderPDF } from '../../utils/pdfInvoice';
-import { normalizeImageUrl } from '../../utils/imageUrl';
-import { uploadImageToImgBB } from '../../services/storageService';
+import { normalizeImageUrl, getDisplayImageUrl } from '../../utils/imageUrl';
+import { uploadImageToGoogleDrive } from '../../services/storageService';
+import { GoogleDriveConnectCard } from './GoogleDriveConnectCard';
 import {
   downloadPurchaseOrderTemplate,
   ParsedPOExcelItem,
@@ -836,7 +837,7 @@ export const PurchaseOrdersView: React.FC = () => {
     e.target.value = '';
     if (!file || !file.type.startsWith('image/')) return;
     try {
-      const storageUrl = await uploadImageToImgBB(
+      const storageUrl = await uploadImageToGoogleDrive(
         file,
         'purchase-orders',
         customPartSku.trim() || customPartName.trim() || 'compra',
@@ -851,7 +852,7 @@ export const PurchaseOrdersView: React.FC = () => {
         setCustomPartImageUrl(storageUrl);
       }
     } catch (err: any) {
-      setCustomPartError(err?.message || 'No se pudo subir la imagen a ImgBB.');
+      setCustomPartError(err?.message || 'No se pudo subir la imagen a Google Drive.');
     }
   };
 
@@ -3030,13 +3031,14 @@ export const PurchaseOrdersView: React.FC = () => {
                       </div>
                       <div>
                         <label className="block text-[10px] font-bold text-slate-600 mb-1">
-                          Foto (Opcional)
+                          Foto (Opcional · Google Drive)
                         </label>
                         <div className="flex items-center gap-2">
                           {customPartImageUrl && (
                             <img
-                              src={customPartImageUrl}
+                              src={getDisplayImageUrl(customPartImageUrl)}
                               alt="Vista previa"
+                              referrerPolicy="no-referrer"
                               className="w-8 h-8 rounded object-cover border border-slate-200 shrink-0"
                             />
                           )}
@@ -3053,6 +3055,8 @@ export const PurchaseOrdersView: React.FC = () => {
                         </div>
                       </div>
                     </div>
+
+                    <GoogleDriveConnectCard compact />
 
                     <div className="flex justify-end gap-2 pt-2 border-t border-slate-100">
                       <button

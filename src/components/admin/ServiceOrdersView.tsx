@@ -31,7 +31,8 @@ import {
   hasValidWhatsAppPhone,
 } from '../../utils/whatsapp';
 import { downloadServiceOrderPDF } from '../../utils/pdfInvoice';
-import { uploadImageToImgBB } from '../../services/storageService';
+import { uploadImageToGoogleDrive } from '../../services/storageService';
+import { GoogleDriveConnectCard } from './GoogleDriveConnectCard';
 import {
   normalizeImageUrl,
   isGoogleDriveUrl,
@@ -1852,13 +1853,15 @@ const SeatPhotoUploader: React.FC<SeatPhotoUploaderProps> = ({
     setImgLoadFailed(false);
     setIsProcessing(true);
     try {
-      const storageUrl = await uploadImageToImgBB(file, 'service-orders', 'taller', 1080, 0.82);
+      const storageUrl = await uploadImageToGoogleDrive(file, 'service-orders', 'taller', 1080, 0.82);
       onChange(storageUrl);
       setShowReplaceLinkInput(false);
       setLinkInput('');
     } catch (err: any) {
-      console.warn('Error subiendo foto de orden de taller a ImgBB:', err);
-      setUploadError(err?.message || 'No se pudo subir la foto a ImgBB. Intenta nuevamente.');
+      console.warn('Error subiendo foto de orden de taller a Google Drive:', err);
+      setUploadError(
+        err?.message || 'No se pudo subir la foto a Google Drive. Conecta tu cuenta e intenta nuevamente.'
+      );
     } finally {
       setIsProcessing(false);
     }
@@ -2101,6 +2104,7 @@ const SeatPhotoUploader: React.FC<SeatPhotoUploaderProps> = ({
               <span>Subir desde PC</span>
             </button>
           </div>
+          <GoogleDriveConnectCard compact className="w-full text-left" />
           <div className="w-full pt-2 border-t border-slate-200/80 space-y-1">
             <div className="flex items-center gap-1.5">
               <div className="relative flex-1 min-w-0">
@@ -2673,7 +2677,7 @@ export const ServiceOrdersView: React.FC<ServiceOrdersViewProps> = ({ mode = 'AL
     if (!file || !file.type.startsWith('image/')) return;
     setUploadingDeliveryOrderId(order.id);
     try {
-      const storageUrl = await uploadImageToImgBB(
+      const storageUrl = await uploadImageToGoogleDrive(
         file,
         'service-orders',
         `orden_${order.orderNumber || order.id}_entrega`,
@@ -2681,10 +2685,14 @@ export const ServiceOrdersView: React.FC<ServiceOrdersViewProps> = ({ mode = 'AL
         0.82
       );
       updateServiceOrder(order.id, { seatDeliveryPhoto: storageUrl });
-      setEditSuccessMessage(`¡Foto de entrega guardada en ImgBB para la orden #${order.orderNumber}!`);
+      setEditSuccessMessage(`¡Foto de entrega guardada en Google Drive para la orden #${order.orderNumber}!`);
       setTimeout(() => setEditSuccessMessage(null), 4000);
-    } catch (err) {
+    } catch (err: any) {
       console.warn('Error subiendo foto de entrega del asiento:', err);
+      setEditSuccessMessage(
+        err?.message || 'Conecta tu Google Drive para subir la foto de entrega.'
+      );
+      setTimeout(() => setEditSuccessMessage(null), 5000);
     } finally {
       setUploadingDeliveryOrderId(null);
     }

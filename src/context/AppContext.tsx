@@ -91,7 +91,7 @@ import {
   CartWholesaleSummary,
 } from '../utils/wholesalePricing';
 import { getPublicAppOrigin, PUBLIC_APP_ORIGIN } from '../utils/whatsapp';
-import firebaseConfig from '../../firebase-applet-config.json';
+import { activeFirestoreConfig as firebaseConfig } from '../firebase';
 import {
   subscribeToProducts,
   subscribeToSettings,

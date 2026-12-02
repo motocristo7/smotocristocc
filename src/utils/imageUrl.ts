@@ -281,13 +281,14 @@ export function isCloudinaryImageUrl(url?: string): boolean {
 }
 
 /**
- * Returns true if the URL is hosted on ImgBB, Cloudinary, Firebase Storage, or the app's /uploads image server.
+ * Returns true if the URL is hosted on Google Drive, ImgBB, Cloudinary, Firebase Storage, or the app's /uploads image server.
  */
 export function isFirebaseStorageImageUrl(url?: string): boolean {
   if (!url) return false;
   const trimmed = url.trim();
   const lower = trimmed.toLowerCase();
   return (
+    isGoogleDriveUrl(trimmed) ||
     isImgbbImageUrl(trimmed) ||
     isCloudinaryImageUrl(trimmed) ||
     lower.includes('firebasestorage.googleapis.com') ||

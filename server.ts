@@ -998,8 +998,15 @@ app.get('/api/products', (req, res) => {
 app.get('/api/firebase-config', (_req, res) => {
   try {
     const configPath = path.resolve(__dirname, 'firebase-applet-config.json');
+    const fallbackFirestorePath = path.resolve(__dirname, 'src', 'firebase-firestore-config.json');
     if (fs.existsSync(configPath)) {
       const config = JSON.parse(fs.readFileSync(configPath, 'utf-8'));
+      if (config.firestoreDatabaseId) {
+        return res.json({ success: true, config });
+      }
+    }
+    if (fs.existsSync(fallbackFirestorePath)) {
+      const config = JSON.parse(fs.readFileSync(fallbackFirestorePath, 'utf-8'));
       return res.json({ success: true, config });
     }
     return res.status(404).json({ success: false, error: 'Firebase no configurado aún' });
@@ -2543,8 +2550,21 @@ app.post('/api/upload-imgbb', async (req, res) => {
         .replace(/^_+|_+$/g, '')
         .slice(0, 60) || `img_${Date.now()}`;
 
+    const ext =
+      detectedMime === 'image/png'
+        ? 'png'
+        : detectedMime === 'image/webp'
+        ? 'webp'
+        : detectedMime === 'image/gif'
+        ? 'gif'
+        : 'jpg';
+
     const formData = new FormData();
-    formData.append('image', base64Clean);
+    formData.append(
+      'image',
+      new Blob([imageBuffer], { type: detectedMime }),
+      `${safeName}.${ext}`
+    );
     formData.append('name', safeName);
 
     const controller = new AbortController();
@@ -2555,6 +2575,11 @@ app.post('/api/upload-imgbb', async (req, res) => {
         `https://api.imgbb.com/1/upload?key=${encodeURIComponent(apiKey)}`,
         {
           method: 'POST',
+          headers: {
+            'User-Agent':
+              'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
+            Accept: 'application/json, text/plain, */*',
+          },
           body: formData,
           signal: controller.signal,
         }
@@ -2566,9 +2591,12 @@ app.post('/api/upload-imgbb', async (req, res) => {
           json?.error?.message ||
           json?.status_txt ||
           `ImgBB respondió HTTP ${upstream.status}`;
+        const isIpBan = /forbidden to use this website/i.test(String(msg));
         return res.status(upstream.status >= 400 && upstream.status < 600 ? upstream.status : 502).json({
           success: false,
-          error: `No se pudo subir la imagen a ImgBB: ${msg}`,
+          error: isIpBan
+            ? 'ImgBB bloqueó temporalmente la IP del servidor en la nube donde corre la app ("You have been forbidden"). Puedes pegar un enlace de Google Drive o cambiar el proveedor de subida a Cloudinary.'
+            : `No se pudo subir la imagen a ImgBB: ${msg}`,
         });
       }
 

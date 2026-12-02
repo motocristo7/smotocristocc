@@ -1,3 +1,5 @@
+import { uploadBlobToGoogleDrive, getGoogleDriveAuthState } from './googleDriveService';
+
 export type StorageImageFolder =
   | 'products'
   | 'service-orders'
@@ -36,6 +38,16 @@ export function isBase64ImageUrl(url?: unknown): boolean {
   return typeof url === 'string' && url.trim().toLowerCase().startsWith('data:image/');
 }
 
+export function isGoogleDriveImageUrl(url?: unknown): boolean {
+  if (typeof url !== 'string') return false;
+  const lower = url.trim().toLowerCase();
+  return (
+    lower.includes('drive.google.com') ||
+    lower.includes('lh3.googleusercontent.com') ||
+    lower.includes('drive.usercontent.google.com')
+  );
+}
+
 export function isImgbbUrl(url?: unknown): boolean {
   if (typeof url !== 'string') return false;
   const lower = url.trim().toLowerCase();
@@ -56,6 +68,7 @@ export function isFirebaseStorageUrl(url?: unknown): boolean {
   if (typeof url !== 'string') return false;
   const lower = url.trim().toLowerCase();
   return (
+    isGoogleDriveImageUrl(lower) ||
     isImgbbUrl(lower) ||
     isCloudinaryUrl(lower) ||
     lower.includes('firebasestorage.googleapis.com') ||
@@ -160,114 +173,30 @@ export async function compressImageFileToBlob(
   });
 }
 
-function blobToBase64Payload(blob: Blob): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onerror = () => reject(new Error('No se pudo preparar la imagen para subirla a ImgBB.'));
-    reader.onloadend = () => {
-      const result = typeof reader.result === 'string' ? reader.result : '';
-      const commaIdx = result.indexOf(',');
-      const base64 = commaIdx >= 0 ? result.slice(commaIdx + 1) : result;
-      if (!base64) {
-        reject(new Error('No se pudo codificar la imagen para ImgBB.'));
-        return;
-      }
-      resolve(base64);
-    };
-    reader.readAsDataURL(blob);
-  });
+function dataUrlToBlob(dataUrl: string): Blob {
+  const match = dataUrl.match(/^data:(image\/[a-zA-Z0-9.+-]+);base64,(.+)$/);
+  if (!match) {
+    throw new Error('Formato de imagen base64 inválido.');
+  }
+  const mime = match[1];
+  const binary = atob(match[2]);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return new Blob([bytes], { type: mime });
 }
 
-function buildFriendlyImgBBError(rawMessage: string): Error {
-  const lower = (rawMessage || '').toLowerCase();
-
-  if (lower.includes('imgbb_api_key') || lower.includes('secretos')) {
-    return new Error(rawMessage);
-  }
-  if (lower.includes('abort') || lower.includes('timeout') || lower.includes('tardó')) {
-    return new Error(
-      'La subida a ImgBB tardó demasiado. Verifica tu conexión a internet e intenta nuevamente.'
-    );
-  }
-  if (lower.includes('failed to fetch') || lower.includes('network')) {
-    return new Error(
-      'Error de red al conectar con el servidor de subida de ImgBB. Verifica tu conexión e intenta nuevamente.'
-    );
-  }
-
-  return new Error(
-    rawMessage
-      ? rawMessage.startsWith('No se pudo subir')
-        ? rawMessage
-        : `No se pudo subir la imagen a ImgBB: ${rawMessage}`
-      : 'No se pudo subir la imagen a ImgBB.'
-  );
-}
-
-/**
- * Queries the server-side status endpoint to confirm whether IMGBB_API_KEY is configured.
- */
 export async function checkImgBBServerStatus(): Promise<boolean> {
-  try {
-    const res = await fetch('/api/upload-imgbb/status', { cache: 'no-store' });
-    if (!res.ok) return false;
-    const data = await res.json().catch(() => null);
-    return Boolean(data?.configured);
-  } catch {
-    return false;
-  }
-}
-
-async function uploadBase64ToImgBB(
-  base64Clean: string,
-  folder: StorageImageFolder,
-  safePrefix: string
-): Promise<string> {
-  const randomSuffix = Math.random().toString(36).slice(2, 7);
-  const name = `${folder}_${safePrefix}_${Date.now()}_${randomSuffix}`;
-
-  const controller = new AbortController();
-  const timeoutId = window.setTimeout(() => controller.abort(), 32000);
-
-  try {
-    const response = await fetch('/api/upload-imgbb', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({
-        imageBase64: base64Clean,
-        name,
-        folder,
-      }),
-      signal: controller.signal,
-    });
-
-    const data = await response.json().catch(() => null);
-    if (!response.ok || !data?.success) {
-      const apiMsg = data?.error || `HTTP ${response.status}`;
-      throw buildFriendlyImgBBError(apiMsg);
-    }
-
-    const directUrl = typeof data?.url === 'string' ? data.url.trim() : '';
-    if (!directUrl || !directUrl.startsWith('https://') || isBase64ImageUrl(directUrl)) {
-      throw new Error('ImgBB no devolvió un enlace directo HTTPS válido para la imagen.');
-    }
-
-    return directUrl;
-  } catch (err) {
-    throw buildFriendlyImgBBError(err instanceof Error ? err.message : String(err || ''));
-  } finally {
-    window.clearTimeout(timeoutId);
-  }
+  return getGoogleDriveAuthState().connected;
 }
 
 /**
- * Compresses an image File to a JPEG Blob, sends it to the server-side ImgBB proxy
- * (/api/upload-imgbb -> https://api.imgbb.com/1/upload), and returns the direct data.url.
- * Never returns base64.
+ * Compresses an image File to a JPEG Blob and uploads it directly to the user's Google Drive
+ * inside "Servimotos Fotos/<folder>", returning its permanent public direct URL.
+ * Works reliably in Venezuela and across all devices without datacenter IP blocks.
  */
-export async function uploadImageToImgBB(
+export async function uploadImageToGoogleDrive(
   file: File,
   folder: StorageImageFolder,
   filenamePrefix?: string,
@@ -275,16 +204,17 @@ export async function uploadImageToImgBB(
   quality = 0.82
 ): Promise<string> {
   const blob = await compressImageFileToBlob(file, maxDimension, quality);
-  const base64Clean = await blobToBase64Payload(blob);
   const safePrefix = sanitizeStoragePrefix(filenamePrefix);
-  return uploadBase64ToImgBB(base64Clean, folder, safePrefix);
+  const randomSuffix = Math.random().toString(36).slice(2, 7);
+  const filenameBase = `${safePrefix}_${Date.now()}_${randomSuffix}`;
+  return uploadBlobToGoogleDrive(blob, folder, filenameBase);
 }
 
 /**
- * Converts a legacy base64 Data URL and uploads it to ImgBB via /api/upload-imgbb,
- * returning its permanent HTTPS direct URL (data.url).
+ * Converts a legacy base64 Data URL to a Blob and uploads it to Google Drive,
+ * returning its permanent HTTPS direct URL.
  */
-export async function uploadDataUrlToImgBB(
+export async function uploadDataUrlToGoogleDrive(
   dataUrl: string,
   folder: StorageImageFolder,
   filenamePrefix?: string
@@ -293,20 +223,20 @@ export async function uploadDataUrlToImgBB(
     return dataUrl;
   }
 
-  const match = dataUrl.match(/^data:(image\/[a-zA-Z0-9.+-]+);base64,(.+)$/);
-  if (!match) {
-    throw new Error('Formato de imagen base64 inválido.');
-  }
-
+  const blob = dataUrlToBlob(dataUrl);
   const safePrefix = sanitizeStoragePrefix(filenamePrefix);
-  return uploadBase64ToImgBB(match[2], folder, safePrefix);
+  const randomSuffix = Math.random().toString(36).slice(2, 7);
+  const filenameBase = `${safePrefix}_${Date.now()}_${randomSuffix}`;
+  return uploadBlobToGoogleDrive(blob, folder, filenameBase);
 }
 
-// Backwards-compatible aliases so every image uploader in the app seamlessly uses ImgBB
-export const uploadImageToCloudinary = uploadImageToImgBB;
-export const uploadDataUrlToCloudinary = uploadDataUrlToImgBB;
-export const uploadImageToFirebaseStorage = uploadImageToImgBB;
-export const uploadDataUrlToFirebaseStorage = uploadDataUrlToImgBB;
+// Backwards-compatible aliases so every image uploader in the app seamlessly uploads to Google Drive
+export const uploadImageToImgBB = uploadImageToGoogleDrive;
+export const uploadDataUrlToImgBB = uploadDataUrlToGoogleDrive;
+export const uploadImageToCloudinary = uploadImageToGoogleDrive;
+export const uploadDataUrlToCloudinary = uploadDataUrlToGoogleDrive;
+export const uploadImageToFirebaseStorage = uploadImageToGoogleDrive;
+export const uploadDataUrlToFirebaseStorage = uploadDataUrlToGoogleDrive;
 
 /**
  * Recursively strips any base64 data:image/* strings from an object/array so base64

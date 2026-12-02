@@ -42,6 +42,7 @@ import {
   PRESET_PRODUCT_IMAGES,
   handleProductImageError,
   getProductImages,
+  getDisplayImageUrl,
 } from '../../utils/imageUrl';
 import {
   doesProductMatchModelCategory,
@@ -969,13 +970,13 @@ export const Storefront: React.FC<StorefrontProps> = ({ onOpenCart }) => {
                   >
                     <img
                       key={`${product.id}-${activeIdx}`}
-                      src={activeSrc}
+                      src={getDisplayImageUrl(activeSrc)}
                       alt={product.name}
                       loading="lazy"
                       decoding="async"
                       className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
                       referrerPolicy="no-referrer"
-                      onError={(e) => handleProductImageError(e, product)}
+                      onError={(e) => handleProductImageError(e, { ...product, imageUrl: activeSrc })}
                     />
                     {hasMultipleImages && (
                       <>
@@ -1537,11 +1538,13 @@ export const Storefront: React.FC<StorefrontProps> = ({ onOpenCart }) => {
                       <div className="relative aspect-4/3 rounded-xl overflow-hidden bg-slate-100 border border-slate-200">
                         <img
                           key={`${selectedProduct.id}-${safeModalIdx}`}
-                          src={activeModalSrc}
+                          src={getDisplayImageUrl(activeModalSrc)}
                           alt={`${selectedProduct.name} - Foto ${safeModalIdx + 1}`}
                           className="w-full h-full object-cover"
                           referrerPolicy="no-referrer"
-                          onError={(e) => handleProductImageError(e, selectedProduct)}
+                          onError={(e) =>
+                            handleProductImageError(e, { ...selectedProduct, imageUrl: activeModalSrc })
+                          }
                         />
                         {hasMultiple && (
                           <>
@@ -1592,11 +1595,13 @@ export const Storefront: React.FC<StorefrontProps> = ({ onOpenCart }) => {
                               title={`Ver foto ${idx + 1}`}
                             >
                               <img
-                                src={imgSrc}
+                                src={getDisplayImageUrl(imgSrc)}
                                 alt={`Miniatura ${idx + 1}`}
                                 className="w-full h-full object-cover"
                                 referrerPolicy="no-referrer"
-                                onError={(e) => handleProductImageError(e, selectedProduct)}
+                                onError={(e) =>
+                                  handleProductImageError(e, { ...selectedProduct, imageUrl: imgSrc })
+                                }
                               />
                             </button>
                           ))}

@@ -2,6 +2,7 @@ import { initializeApp, getApps, getApp } from 'firebase/app';
 import { getAuth } from 'firebase/auth';
 import { getFirestore, doc, getDocFromServer } from 'firebase/firestore';
 import firebaseConfig from '../firebase-applet-config.json';
+import fallbackFirestoreConfig from './firebase-firestore-config.json';
 
 export enum OperationType {
   CREATE = 'create',
@@ -25,13 +26,35 @@ export interface FirestoreErrorInfo {
   };
 }
 
-const app = getApps().length > 0 ? getApp() : initializeApp(firebaseConfig);
+// Primary Firebase app from firebase-applet-config.json (used for Google Sign-In / Google Drive OAuth)
+const primaryApp = getApps().some((a) => a.name === '[DEFAULT]')
+  ? getApp()
+  : initializeApp(firebaseConfig);
 
-// CRITICAL: The app will break without specifying firestoreDatabaseId
-export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
-export const auth = getAuth(app);
+const hasPrimaryFirestoreDb = Boolean(
+  (firebaseConfig as { firestoreDatabaseId?: string }).firestoreDatabaseId
+);
 
-export function logFirestoreError(error: unknown, operationType: OperationType, path: string | null): FirestoreErrorInfo {
+// Preserve connection to the provisioned Firestore database even when OAuth uses a separate GCP project
+export const activeFirestoreConfig = hasPrimaryFirestoreDb
+  ? (firebaseConfig as typeof fallbackFirestoreConfig)
+  : fallbackFirestoreConfig;
+
+const firestoreApp = hasPrimaryFirestoreDb
+  ? primaryApp
+  : getApps().some((a) => a.name === 'servimotos-firestore')
+    ? getApp('servimotos-firestore')
+    : initializeApp(fallbackFirestoreConfig, 'servimotos-firestore');
+
+// CRITICAL: Always specify firestoreDatabaseId so Firestore connects to the provisioned database
+export const db = getFirestore(firestoreApp, activeFirestoreConfig.firestoreDatabaseId);
+export const auth = getAuth(primaryApp);
+
+export function logFirestoreError(
+  error: unknown,
+  operationType: OperationType,
+  path: string | null
+): FirestoreErrorInfo {
   const errInfo: FirestoreErrorInfo = {
     error: error instanceof Error ? error.message : String(error),
     authInfo: {
@@ -48,7 +71,11 @@ export function logFirestoreError(error: unknown, operationType: OperationType, 
   return errInfo;
 }
 
-export function handleFirestoreError(error: unknown, operationType: OperationType, path: string | null) {
+export function handleFirestoreError(
+  error: unknown,
+  operationType: OperationType,
+  path: string | null
+) {
   const errInfo = logFirestoreError(error, operationType, path);
   throw new Error(JSON.stringify(errInfo));
 }

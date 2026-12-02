@@ -31,7 +31,7 @@ import {
   hasValidWhatsAppPhone,
 } from '../../utils/whatsapp';
 import { downloadServiceOrderPDF } from '../../utils/pdfInvoice';
-import { uploadImageToCloudinary } from '../../services/storageService';
+import { uploadImageToImgBB } from '../../services/storageService';
 import {
   normalizeImageUrl,
   isGoogleDriveUrl,
@@ -1777,13 +1777,13 @@ const SeatPhotoUploader: React.FC<SeatPhotoUploaderProps> = ({
     setImgLoadFailed(false);
     setIsProcessing(true);
     try {
-      const storageUrl = await uploadImageToCloudinary(file, 'service-orders', 'taller', 1080, 0.82);
+      const storageUrl = await uploadImageToImgBB(file, 'service-orders', 'taller', 1080, 0.82);
       onChange(storageUrl);
       setShowReplaceLinkInput(false);
       setLinkInput('');
     } catch (err: any) {
-      console.warn('Error subiendo foto de orden de taller a Cloudinary:', err);
-      setUploadError(err?.message || 'No se pudo subir la foto a Cloudinary. Intenta nuevamente.');
+      console.warn('Error subiendo foto de orden de taller a ImgBB:', err);
+      setUploadError(err?.message || 'No se pudo subir la foto a ImgBB. Intenta nuevamente.');
     } finally {
       setIsProcessing(false);
     }
@@ -2509,7 +2509,7 @@ export const ServiceOrdersView: React.FC<ServiceOrdersViewProps> = ({ mode = 'AL
     if (!file || !file.type.startsWith('image/')) return;
     setUploadingDeliveryOrderId(order.id);
     try {
-      const storageUrl = await uploadImageToCloudinary(
+      const storageUrl = await uploadImageToImgBB(
         file,
         'service-orders',
         `orden_${order.orderNumber || order.id}_entrega`,
@@ -2517,7 +2517,7 @@ export const ServiceOrdersView: React.FC<ServiceOrdersViewProps> = ({ mode = 'AL
         0.82
       );
       updateServiceOrder(order.id, { seatDeliveryPhoto: storageUrl });
-      setEditSuccessMessage(`¡Foto de entrega guardada en Cloudinary para la orden #${order.orderNumber}!`);
+      setEditSuccessMessage(`¡Foto de entrega guardada en ImgBB para la orden #${order.orderNumber}!`);
       setTimeout(() => setEditSuccessMessage(null), 4000);
     } catch (err) {
       console.warn('Error subiendo foto de entrega del asiento:', err);

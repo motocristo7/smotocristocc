@@ -67,9 +67,8 @@ import {
   hasAnyEmbeddedImage,
 } from '../../utils/imageUrl';
 import {
-  uploadImageToCloudinary,
+  uploadImageToImgBB,
   isBase64ImageUrl,
-  isCloudinaryConfigured,
 } from '../../services/storageService';
 import { doesProductMatchModelCategory } from '../../utils/modelCategories';
 import { downloadInventoryTemplate, exportInventoryToExcel, ParsedProductRow } from '../../utils/excelInventory';
@@ -558,7 +557,7 @@ export const InventoryView: React.FC = () => {
       const uploadedUrls: string[] = [];
       const prefix = formData.sku.trim() || formData.name.trim() || editingProduct?.id || 'producto';
       for (const file of filesToProcess) {
-        const storageUrl = await uploadImageToCloudinary(file, 'products', prefix, 1080, 0.82);
+        const storageUrl = await uploadImageToImgBB(file, 'products', prefix, 1080, 0.82);
         uploadedUrls.push(storageUrl);
       }
       setImagePreviewError(false);
@@ -578,7 +577,7 @@ export const InventoryView: React.FC = () => {
         };
       });
     } catch (err: any) {
-      setUploadError(err?.message || 'No se pudieron subir las fotos a Cloudinary.');
+      setUploadError(err?.message || 'No se pudieron subir las fotos a ImgBB.');
     } finally {
       setIsCompressingUpload(false);
     }
@@ -657,7 +656,7 @@ export const InventoryView: React.FC = () => {
       const uploaded: string[] = [];
       const prefix = product.sku || product.id || product.name;
       for (const file of validFiles.slice(0, remainingSlots)) {
-        const storageUrl = await uploadImageToCloudinary(file, 'products', prefix, 1080, 0.82);
+        const storageUrl = await uploadImageToImgBB(file, 'products', prefix, 1080, 0.82);
         uploaded.push(storageUrl);
       }
       const nextImages = [...keepExisting, ...uploaded].slice(0, MAX_PRODUCT_IMAGES);
@@ -2975,7 +2974,7 @@ export const InventoryView: React.FC = () => {
                           {cloudCount > 0 && (
                             <span className="inline-flex items-center gap-1 text-[10px] bg-emerald-100 text-emerald-800 px-2 py-0.5 rounded-full font-semibold">
                               <CheckCircle2 className="w-3 h-3 text-emerald-600" />
-                              Cloudinary / Nube ({cloudCount})
+                              ImgBB / Nube ({cloudCount})
                             </span>
                           )}
                           {hasLegacyBase64 && (
@@ -3097,26 +3096,8 @@ export const InventoryView: React.FC = () => {
                             </div>
                           </div>
                           <div className="flex-1 text-xs text-slate-500">
-                            Sube hasta <strong>{MAX_PRODUCT_IMAGES} fotos</strong> del repuesto directamente a <strong>Cloudinary</strong> (distintos ángulos, empaque, medidas o detalle).
+                            Sube hasta <strong>{MAX_PRODUCT_IMAGES} fotos</strong> del repuesto directamente a <strong>ImgBB</strong> (distintos ángulos, empaque, medidas o detalle).
                           </div>
-                        </div>
-                      )}
-
-                      {!isCloudinaryConfigured() && (
-                        <div className="p-2.5 rounded-lg bg-amber-50 border border-amber-200 flex flex-wrap items-center justify-between gap-2 text-[11px] text-amber-900">
-                          <span>
-                            Falta configurar tu <strong>Cloud Name</strong> y <strong>Upload Preset (Unsigned)</strong> de Cloudinary para subir fotos.
-                          </span>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setIsAddModalOpen(false);
-                              setCurrentView('admin_ajustes');
-                            }}
-                            className="px-2.5 py-1 bg-amber-500 hover:bg-amber-600 text-slate-950 font-bold rounded-md text-[11px] cursor-pointer shrink-0"
-                          >
-                            Configurar en Ajustes
-                          </button>
                         </div>
                       )}
 
@@ -3135,7 +3116,7 @@ export const InventoryView: React.FC = () => {
                           )}
                           <span>
                             {isCompressingUpload
-                              ? 'Subiendo a Cloudinary...'
+                              ? 'Subiendo a ImgBB...'
                               : modalPhotos.length > 0
                               ? 'Subir más fotos'
                               : 'Subir fotos (varias a la vez)'}

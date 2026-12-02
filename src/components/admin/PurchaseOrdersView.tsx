@@ -23,7 +23,7 @@ import {
 } from '../../utils/pricing';
 import { downloadPurchaseOrderPDF } from '../../utils/pdfInvoice';
 import { normalizeImageUrl } from '../../utils/imageUrl';
-import { uploadImageToCloudinary } from '../../services/storageService';
+import { uploadImageToImgBB } from '../../services/storageService';
 import {
   downloadPurchaseOrderTemplate,
   ParsedPOExcelItem,
@@ -836,7 +836,7 @@ export const PurchaseOrdersView: React.FC = () => {
     e.target.value = '';
     if (!file || !file.type.startsWith('image/')) return;
     try {
-      const storageUrl = await uploadImageToCloudinary(
+      const storageUrl = await uploadImageToImgBB(
         file,
         'purchase-orders',
         customPartSku.trim() || customPartName.trim() || 'compra',
@@ -851,7 +851,7 @@ export const PurchaseOrdersView: React.FC = () => {
         setCustomPartImageUrl(storageUrl);
       }
     } catch (err: any) {
-      setCustomPartError(err?.message || 'No se pudo subir la imagen a Cloudinary.');
+      setCustomPartError(err?.message || 'No se pudo subir la imagen a ImgBB.');
     }
   };
 

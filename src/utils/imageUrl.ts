@@ -168,6 +168,19 @@ export function isEmbeddedImageUrl(url?: string): boolean {
 }
 
 /**
+ * Returns true if the URL is hosted on ImgBB CDN (i.ibb.co / ibb.co).
+ */
+export function isImgbbImageUrl(url?: string): boolean {
+  if (!url) return false;
+  const lower = url.trim().toLowerCase();
+  return (
+    lower.includes('i.ibb.co/') ||
+    lower.includes('image.ibb.co/') ||
+    lower.includes('ibb.co/')
+  );
+}
+
+/**
  * Returns true if the URL is hosted on Cloudinary CDN.
  */
 export function isCloudinaryImageUrl(url?: string): boolean {
@@ -177,13 +190,14 @@ export function isCloudinaryImageUrl(url?: string): boolean {
 }
 
 /**
- * Returns true if the URL is hosted on Cloudinary, Firebase Storage, or the app's /uploads image server.
+ * Returns true if the URL is hosted on ImgBB, Cloudinary, Firebase Storage, or the app's /uploads image server.
  */
 export function isFirebaseStorageImageUrl(url?: string): boolean {
   if (!url) return false;
   const trimmed = url.trim();
   const lower = trimmed.toLowerCase();
   return (
+    isImgbbImageUrl(trimmed) ||
     isCloudinaryImageUrl(trimmed) ||
     lower.includes('firebasestorage.googleapis.com') ||
     lower.includes('firebasestorage.app') ||

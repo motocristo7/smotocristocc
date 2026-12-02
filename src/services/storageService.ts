@@ -25,28 +25,25 @@ export function setCloudinaryRuntimeConfig(config: {
 }
 
 export function getCloudinaryConfig(): CloudinaryConfig {
-  const envCloudName =
-    typeof import.meta !== 'undefined' && import.meta.env?.VITE_CLOUDINARY_CLOUD_NAME
-      ? String(import.meta.env.VITE_CLOUDINARY_CLOUD_NAME).trim()
-      : '';
-  const envUploadPreset =
-    typeof import.meta !== 'undefined' && import.meta.env?.VITE_CLOUDINARY_UPLOAD_PRESET
-      ? String(import.meta.env.VITE_CLOUDINARY_UPLOAD_PRESET).trim()
-      : '';
-
-  return {
-    cloudName: runtimeCloudinaryConfig.cloudName || envCloudName,
-    uploadPreset: runtimeCloudinaryConfig.uploadPreset || envUploadPreset,
-  };
+  return runtimeCloudinaryConfig;
 }
 
 export function isCloudinaryConfigured(): boolean {
-  const { cloudName, uploadPreset } = getCloudinaryConfig();
-  return Boolean(cloudName && uploadPreset);
+  return true;
 }
 
 export function isBase64ImageUrl(url?: unknown): boolean {
   return typeof url === 'string' && url.trim().toLowerCase().startsWith('data:image/');
+}
+
+export function isImgbbUrl(url?: unknown): boolean {
+  if (typeof url !== 'string') return false;
+  const lower = url.trim().toLowerCase();
+  return (
+    lower.includes('i.ibb.co/') ||
+    lower.includes('image.ibb.co/') ||
+    lower.includes('ibb.co/')
+  );
 }
 
 export function isCloudinaryUrl(url?: unknown): boolean {
@@ -59,6 +56,7 @@ export function isFirebaseStorageUrl(url?: unknown): boolean {
   if (typeof url !== 'string') return false;
   const lower = url.trim().toLowerCase();
   return (
+    isImgbbUrl(lower) ||
     isCloudinaryUrl(lower) ||
     lower.includes('firebasestorage.googleapis.com') ||
     lower.includes('firebasestorage.app') ||
@@ -84,7 +82,7 @@ function sanitizeStoragePrefix(raw?: string): string {
 
 /**
  * Resizes and compresses an image File directly into a JPEG Blob using an Object URL + Canvas.
- * Never produces or stores a base64 Data URL.
+ * Never persists base64 Data URLs in the database.
  */
 export async function compressImageFileToBlob(
   file: File,
@@ -162,105 +160,114 @@ export async function compressImageFileToBlob(
   });
 }
 
-function buildFriendlyCloudinaryError(rawMessage: string, status?: number): Error {
+function blobToBase64Payload(blob: Blob): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error('No se pudo preparar la imagen para subirla a ImgBB.'));
+    reader.onloadend = () => {
+      const result = typeof reader.result === 'string' ? reader.result : '';
+      const commaIdx = result.indexOf(',');
+      const base64 = commaIdx >= 0 ? result.slice(commaIdx + 1) : result;
+      if (!base64) {
+        reject(new Error('No se pudo codificar la imagen para ImgBB.'));
+        return;
+      }
+      resolve(base64);
+    };
+    reader.readAsDataURL(blob);
+  });
+}
+
+function buildFriendlyImgBBError(rawMessage: string): Error {
   const lower = (rawMessage || '').toLowerCase();
 
-  if (lower.includes('whitelisted for unsigned') || lower.includes('must be whitelisted')) {
-    return new Error(
-      'Tu Upload Preset en Cloudinary está en modo "Signed". Cámbialo a "Unsigned" (Sin firma) en Cloudinary → Settings → Upload → Upload presets.'
-    );
+  if (lower.includes('imgbb_api_key') || lower.includes('secretos')) {
+    return new Error(rawMessage);
   }
-  if (lower.includes('upload preset not found') || lower.includes('preset not found')) {
+  if (lower.includes('abort') || lower.includes('timeout') || lower.includes('tardó')) {
     return new Error(
-      'No se encontró ese Upload Preset en Cloudinary. Verifica que el nombre esté escrito exactamente igual en Ajustes.'
-    );
-  }
-  if (lower.includes('invalid cloud_name') || lower.includes('cloud_name') || status === 404) {
-    return new Error(
-      'El Cloud Name de Cloudinary no es válido. Verifícalo en tu panel de Cloudinary y guárdalo en Ajustes.'
-    );
-  }
-  if (lower.includes('abort') || lower.includes('timeout')) {
-    return new Error(
-      'La subida a Cloudinary tardó demasiado. Verifica tu conexión a internet e intenta nuevamente.'
+      'La subida a ImgBB tardó demasiado. Verifica tu conexión a internet e intenta nuevamente.'
     );
   }
   if (lower.includes('failed to fetch') || lower.includes('network')) {
     return new Error(
-      'Error de red al conectar con Cloudinary. Verifica tu conexión a internet e intenta nuevamente.'
+      'Error de red al conectar con el servidor de subida de ImgBB. Verifica tu conexión e intenta nuevamente.'
     );
   }
 
   return new Error(
     rawMessage
-      ? `No se pudo subir la imagen a Cloudinary: ${rawMessage}`
-      : 'No se pudo subir la imagen a Cloudinary.'
+      ? rawMessage.startsWith('No se pudo subir')
+        ? rawMessage
+        : `No se pudo subir la imagen a ImgBB: ${rawMessage}`
+      : 'No se pudo subir la imagen a ImgBB.'
   );
 }
 
-async function uploadBlobToCloudinary(
-  blob: Blob,
-  folder: StorageImageFolder,
-  safePrefix: string,
-  ext: string
-): Promise<string> {
-  const { cloudName, uploadPreset } = getCloudinaryConfig();
-
-  if (!cloudName || !uploadPreset) {
-    throw new Error(
-      'Falta configurar Cloudinary. Ve a Ajustes → Almacenamiento de Imágenes (Cloudinary) e ingresa tu Cloud Name y tu Upload Preset público (Unsigned).'
-    );
+/**
+ * Queries the server-side status endpoint to confirm whether IMGBB_API_KEY is configured.
+ */
+export async function checkImgBBServerStatus(): Promise<boolean> {
+  try {
+    const res = await fetch('/api/upload-imgbb/status', { cache: 'no-store' });
+    if (!res.ok) return false;
+    const data = await res.json().catch(() => null);
+    return Boolean(data?.configured);
+  } catch {
+    return false;
   }
+}
 
-  const endpoint = `https://api.cloudinary.com/v1_1/${encodeURIComponent(cloudName)}/image/upload`;
-  const randomSuffix = Math.random().toString(36).slice(2, 8);
-  const fileName = `${safePrefix}_${Date.now()}_${randomSuffix}.${ext}`;
-
-  const formData = new FormData();
-  formData.append('file', blob, fileName);
-  formData.append('upload_preset', uploadPreset);
-  formData.append('folder', `servimotos/${folder}`);
+async function uploadBase64ToImgBB(
+  base64Clean: string,
+  folder: StorageImageFolder,
+  safePrefix: string
+): Promise<string> {
+  const randomSuffix = Math.random().toString(36).slice(2, 7);
+  const name = `${folder}_${safePrefix}_${Date.now()}_${randomSuffix}`;
 
   const controller = new AbortController();
-  const timeoutId = window.setTimeout(() => controller.abort(), 30000);
+  const timeoutId = window.setTimeout(() => controller.abort(), 32000);
 
   try {
-    const response = await fetch(endpoint, {
+    const response = await fetch('/api/upload-imgbb', {
       method: 'POST',
-      body: formData,
+      headers: {
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        imageBase64: base64Clean,
+        name,
+        folder,
+      }),
       signal: controller.signal,
     });
 
     const data = await response.json().catch(() => null);
-    if (!response.ok) {
-      const apiMsg = data?.error?.message || `HTTP ${response.status}`;
-      throw buildFriendlyCloudinaryError(apiMsg, response.status);
+    if (!response.ok || !data?.success) {
+      const apiMsg = data?.error || `HTTP ${response.status}`;
+      throw buildFriendlyImgBBError(apiMsg);
     }
 
-    const secureUrl = typeof data?.secure_url === 'string' ? data.secure_url.trim() : '';
-    if (!secureUrl || isBase64ImageUrl(secureUrl)) {
-      throw new Error('Cloudinary no devolvió una URL HTTPS válida para la imagen.');
+    const directUrl = typeof data?.url === 'string' ? data.url.trim() : '';
+    if (!directUrl || !directUrl.startsWith('https://') || isBase64ImageUrl(directUrl)) {
+      throw new Error('ImgBB no devolvió un enlace directo HTTPS válido para la imagen.');
     }
 
-    return secureUrl;
+    return directUrl;
   } catch (err) {
-    if (err instanceof Error && err.message.startsWith('Tu Upload Preset')) throw err;
-    if (err instanceof Error && err.message.startsWith('No se encontró')) throw err;
-    if (err instanceof Error && err.message.startsWith('El Cloud Name')) throw err;
-    if (err instanceof Error && err.message.startsWith('Falta configurar Cloudinary')) throw err;
-    if (err instanceof Error && err.message.startsWith('No se pudo subir la imagen a Cloudinary')) throw err;
-    throw buildFriendlyCloudinaryError(err instanceof Error ? err.message : String(err || ''));
+    throw buildFriendlyImgBBError(err instanceof Error ? err.message : String(err || ''));
   } finally {
     window.clearTimeout(timeoutId);
   }
 }
 
 /**
- * Compresses an image File to a JPEG Blob, uploads it directly to Cloudinary
- * using the configured public unsigned upload preset, and returns its permanent HTTPS CDN URL.
+ * Compresses an image File to a JPEG Blob, sends it to the server-side ImgBB proxy
+ * (/api/upload-imgbb -> https://api.imgbb.com/1/upload), and returns the direct data.url.
  * Never returns base64.
  */
-export async function uploadImageToCloudinary(
+export async function uploadImageToImgBB(
   file: File,
   folder: StorageImageFolder,
   filenamePrefix?: string,
@@ -268,15 +275,16 @@ export async function uploadImageToCloudinary(
   quality = 0.82
 ): Promise<string> {
   const blob = await compressImageFileToBlob(file, maxDimension, quality);
+  const base64Clean = await blobToBase64Payload(blob);
   const safePrefix = sanitizeStoragePrefix(filenamePrefix);
-  return uploadBlobToCloudinary(blob, folder, safePrefix, 'jpg');
+  return uploadBase64ToImgBB(base64Clean, folder, safePrefix);
 }
 
 /**
- * Converts a legacy base64 Data URL into a Blob and uploads it to Cloudinary,
- * returning its permanent HTTPS CDN URL.
+ * Converts a legacy base64 Data URL and uploads it to ImgBB via /api/upload-imgbb,
+ * returning its permanent HTTPS direct URL (data.url).
  */
-export async function uploadDataUrlToCloudinary(
+export async function uploadDataUrlToImgBB(
   dataUrl: string,
   folder: StorageImageFolder,
   filenamePrefix?: string
@@ -289,23 +297,16 @@ export async function uploadDataUrlToCloudinary(
   if (!match) {
     throw new Error('Formato de imagen base64 inválido.');
   }
-  const mimeType = match[1];
-  const base64Data = match[2];
-  const binaryStr = atob(base64Data);
-  const bytes = new Uint8Array(binaryStr.length);
-  for (let i = 0; i < binaryStr.length; i++) {
-    bytes[i] = binaryStr.charCodeAt(i);
-  }
-  const ext = mimeType.includes('png') ? 'png' : mimeType.includes('webp') ? 'webp' : 'jpg';
-  const blob = new Blob([bytes], { type: mimeType });
 
   const safePrefix = sanitizeStoragePrefix(filenamePrefix);
-  return uploadBlobToCloudinary(blob, folder, safePrefix, ext);
+  return uploadBase64ToImgBB(match[2], folder, safePrefix);
 }
 
-// Backwards-compatible aliases so existing callers seamlessly use Cloudinary
-export const uploadImageToFirebaseStorage = uploadImageToCloudinary;
-export const uploadDataUrlToFirebaseStorage = uploadDataUrlToCloudinary;
+// Backwards-compatible aliases so every image uploader in the app seamlessly uses ImgBB
+export const uploadImageToCloudinary = uploadImageToImgBB;
+export const uploadDataUrlToCloudinary = uploadDataUrlToImgBB;
+export const uploadImageToFirebaseStorage = uploadImageToImgBB;
+export const uploadDataUrlToFirebaseStorage = uploadDataUrlToImgBB;
 
 /**
  * Recursively strips any base64 data:image/* strings from an object/array so base64

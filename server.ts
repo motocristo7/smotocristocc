@@ -2366,6 +2366,143 @@ app.get('/api/image-proxy', async (req, res) => {
   }
 });
 
+// Check whether IMGBB_API_KEY is configured on the server (never exposes the key itself)
+app.get('/api/upload-imgbb/status', (_req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  const configured = Boolean((process.env.IMGBB_API_KEY || '').trim());
+  return res.json({ configured });
+});
+
+// Server-side ImgBB upload proxy: keeps IMGBB_API_KEY strictly on the server and returns data.url
+app.post('/api/upload-imgbb', async (req, res) => {
+  try {
+    const apiKey = (process.env.IMGBB_API_KEY || '').trim();
+    if (!apiKey) {
+      return res.status(503).json({
+        success: false,
+        error:
+          'Falta configurar IMGBB_API_KEY en los Secretos del entorno (Settings → Secrets) para subir imágenes a ImgBB.',
+      });
+    }
+
+    const body = typeof req.body === 'string' ? JSON.parse(req.body) : req.body || {};
+    const rawImage = typeof body.imageBase64 === 'string' ? body.imageBase64.trim() : '';
+    if (!rawImage) {
+      return res.status(400).json({
+        success: false,
+        error: 'No se recibió ninguna imagen para subir.',
+      });
+    }
+
+    // Strip optional data URI prefix and validate base64 payload
+    const base64Clean = rawImage
+      .replace(/^data:image\/[a-zA-Z0-9.+-]+;base64,/i, '')
+      .replace(/\s+/g, '');
+
+    if (!base64Clean || !/^[A-Za-z0-9+/=]+$/.test(base64Clean)) {
+      return res.status(400).json({
+        success: false,
+        error: 'Formato de imagen base64 inválido.',
+      });
+    }
+
+    const imageBuffer = Buffer.from(base64Clean, 'base64');
+    const maxBytes = 10 * 1024 * 1024; // 10 MB safety limit
+    if (imageBuffer.length === 0 || imageBuffer.length > maxBytes) {
+      return res.status(413).json({
+        success: false,
+        error: 'La imagen excede el tamaño máximo permitido (10 MB).',
+      });
+    }
+
+    const detectedMime = detectImageMimeFromBuffer(imageBuffer);
+    if (!detectedMime) {
+      return res.status(400).json({
+        success: false,
+        error: 'El archivo enviado no corresponde a una imagen válida (JPG, PNG, WebP o GIF).',
+      });
+    }
+
+    const rawName = typeof body.name === 'string' ? body.name : 'img';
+    const safeName =
+      rawName
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .replace(/[^a-zA-Z0-9_-]+/g, '_')
+        .replace(/^_+|_+$/g, '')
+        .slice(0, 60) || `img_${Date.now()}`;
+
+    const formData = new FormData();
+    formData.append('image', base64Clean);
+    formData.append('name', safeName);
+
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 30000);
+
+    try {
+      const upstream = await fetch(
+        `https://api.imgbb.com/1/upload?key=${encodeURIComponent(apiKey)}`,
+        {
+          method: 'POST',
+          body: formData,
+          signal: controller.signal,
+        }
+      );
+
+      const json: any = await upstream.json().catch(() => null);
+      if (!upstream.ok || !json?.success) {
+        const msg =
+          json?.error?.message ||
+          json?.status_txt ||
+          `ImgBB respondió HTTP ${upstream.status}`;
+        return res.status(upstream.status >= 400 && upstream.status < 600 ? upstream.status : 502).json({
+          success: false,
+          error: `No se pudo subir la imagen a ImgBB: ${msg}`,
+        });
+      }
+
+      const directUrl = typeof json?.data?.url === 'string' ? json.data.url.trim() : '';
+      const displayUrl =
+        typeof json?.data?.display_url === 'string' ? json.data.display_url.trim() : directUrl;
+
+      let parsedUrl: URL | null = null;
+      try {
+        parsedUrl = new URL(directUrl);
+      } catch {
+        parsedUrl = null;
+      }
+
+      const host = (parsedUrl?.hostname || '').toLowerCase();
+      const isAllowedImgbbHost =
+        parsedUrl?.protocol === 'https:' &&
+        (host === 'i.ibb.co' || host === 'ibb.co' || host === 'image.ibb.co' || host.endsWith('.ibb.co'));
+
+      if (!isAllowedImgbbHost) {
+        return res.status(502).json({
+          success: false,
+          error: 'ImgBB no devolvió un enlace HTTPS válido.',
+        });
+      }
+
+      return res.status(200).json({
+        success: true,
+        url: directUrl,
+        displayUrl,
+      });
+    } finally {
+      clearTimeout(timeoutId);
+    }
+  } catch (err: any) {
+    const isAbort = err?.name === 'AbortError' || String(err?.message || '').toLowerCase().includes('abort');
+    return res.status(isAbort ? 504 : 500).json({
+      success: false,
+      error: isAbort
+        ? 'La subida a ImgBB tardó demasiado. Intenta nuevamente.'
+        : 'Error interno al subir la imagen a ImgBB.',
+    });
+  }
+});
+
 async function startServer() {
   // Ensure database exists on disk immediately
   try {

@@ -1,4 +1,8 @@
-import { uploadBlobToGoogleDrive, getGoogleDriveAuthState } from './googleDriveService';
+import {
+  uploadBlobToGoogleDrive,
+  getGoogleDriveAuthState,
+  ensureGoogleDriveAccessToken,
+} from './googleDriveService';
 
 export type StorageImageFolder =
   | 'products'
@@ -203,6 +207,7 @@ export async function uploadImageToGoogleDrive(
   maxDimension = 1080,
   quality = 0.82
 ): Promise<string> {
+  await ensureGoogleDriveAccessToken();
   const blob = await compressImageFileToBlob(file, maxDimension, quality);
   const safePrefix = sanitizeStoragePrefix(filenamePrefix);
   const randomSuffix = Math.random().toString(36).slice(2, 7);
@@ -223,6 +228,7 @@ export async function uploadDataUrlToGoogleDrive(
     return dataUrl;
   }
 
+  await ensureGoogleDriveAccessToken();
   const blob = dataUrlToBlob(dataUrl);
   const safePrefix = sanitizeStoragePrefix(filenamePrefix);
   const randomSuffix = Math.random().toString(36).slice(2, 7);

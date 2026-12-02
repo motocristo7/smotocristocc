@@ -1,7 +1,17 @@
 import React, { useEffect, useState } from 'react';
-import { CheckCircle2, Cloud, LogOut, Loader2, AlertCircle } from 'lucide-react';
+import {
+  CheckCircle2,
+  Cloud,
+  LogOut,
+  Loader2,
+  AlertCircle,
+  Copy,
+  Check,
+  ExternalLink,
+} from 'lucide-react';
 import {
   GoogleDriveAuthState,
+  GoogleDriveAuthError,
   getGoogleDriveAuthState,
   subscribeGoogleDriveAuth,
   signInWithGoogleDrive,
@@ -13,6 +23,11 @@ interface GoogleDriveConnectCardProps {
   className?: string;
 }
 
+interface UnauthorizedDomainInfo {
+  domain: string;
+  projectId: string;
+}
+
 export const GoogleDriveConnectCard: React.FC<GoogleDriveConnectCardProps> = ({
   compact = false,
   className = '',
@@ -22,30 +37,124 @@ export const GoogleDriveConnectCard: React.FC<GoogleDriveConnectCardProps> = ({
   );
   const [isConnecting, setIsConnecting] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [unauthorizedDomain, setUnauthorizedDomain] = useState<UnauthorizedDomainInfo | null>(null);
+  const [copiedDomain, setCopiedDomain] = useState(false);
 
   useEffect(() => {
-    return subscribeGoogleDriveAuth(setDriveState);
+    return subscribeGoogleDriveAuth((next) => {
+      setDriveState(next);
+      if (next.connected) {
+        setErrorMsg(null);
+        setUnauthorizedDomain(null);
+      }
+    });
   }, []);
 
   const handleConnect = async () => {
     setErrorMsg(null);
+    setUnauthorizedDomain(null);
     setIsConnecting(true);
     try {
       await signInWithGoogleDrive();
     } catch (err: any) {
+      if (
+        err instanceof GoogleDriveAuthError &&
+        err.code === 'auth/unauthorized-domain' &&
+        err.domain
+      ) {
+        setUnauthorizedDomain({
+          domain: err.domain,
+          projectId: err.projectId || 'gen-lang-client-0304240287',
+        });
+      }
       setErrorMsg(err?.message || 'No se pudo conectar con Google Drive.');
     } finally {
       setIsConnecting(false);
     }
   };
 
+  const handleCopyDomain = async () => {
+    if (!unauthorizedDomain?.domain) return;
+    try {
+      await navigator.clipboard.writeText(unauthorizedDomain.domain);
+      setCopiedDomain(true);
+      setTimeout(() => setCopiedDomain(false), 2500);
+    } catch {
+      // ignore clipboard errors
+    }
+  };
+
   const handleDisconnect = async () => {
     setErrorMsg(null);
+    setUnauthorizedDomain(null);
     try {
       await signOutGoogleDrive();
     } catch (err: any) {
       setErrorMsg(err?.message || 'No se pudo desconectar Google Drive.');
     }
+  };
+
+  const renderErrorBlock = () => {
+    if (!errorMsg) return null;
+
+    if (unauthorizedDomain) {
+      const consoleUrl = `https://console.firebase.google.com/project/${encodeURIComponent(
+        unauthorizedDomain.projectId
+      )}/authentication/settings`;
+
+      return (
+        <div className="p-2.5 rounded-lg bg-rose-50 border border-rose-200 text-[11px] text-rose-900 space-y-2 text-left">
+          <div className="flex items-start gap-1.5 font-semibold">
+            <AlertCircle className="w-3.5 h-3.5 text-rose-600 shrink-0 mt-0.5" />
+            <span>
+              Este dominio aún no está autorizado para iniciar sesión con Google Drive:
+            </span>
+          </div>
+          <div className="flex flex-wrap items-center gap-1.5">
+            <code className="px-2 py-0.5 rounded bg-white border border-rose-200 font-mono text-[10px] font-bold text-slate-900 break-all">
+              {unauthorizedDomain.domain}
+            </code>
+            <button
+              type="button"
+              onClick={handleCopyDomain}
+              className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-white hover:bg-rose-100 border border-rose-200 text-rose-800 font-bold text-[10px] cursor-pointer"
+            >
+              {copiedDomain ? (
+                <>
+                  <Check className="w-3 h-3 text-emerald-600" />
+                  <span>Copiado</span>
+                </>
+              ) : (
+                <>
+                  <Copy className="w-3 h-3" />
+                  <span>Copiar dominio</span>
+                </>
+              )}
+            </button>
+          </div>
+          <p className="text-[10px] text-rose-800 leading-relaxed">
+            Agrégalo en <strong>Firebase Console → Authentication → Settings → Authorized domains</strong>{' '}
+            (proyecto <code className="font-mono font-bold">{unauthorizedDomain.projectId}</code>) y recarga la página.
+          </p>
+          <a
+            href={consoleUrl}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-rose-700 hover:bg-rose-800 text-white font-bold text-[10px] transition-colors"
+          >
+            <ExternalLink className="w-3 h-3" />
+            <span>Abrir Dominios Autorizados en Firebase</span>
+          </a>
+        </div>
+      );
+    }
+
+    return (
+      <p className="text-[11px] text-rose-700 font-semibold flex items-start gap-1.5 text-left">
+        <AlertCircle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+        <span>{errorMsg}</span>
+      </p>
+    );
   };
 
   const googleButton = (
@@ -58,11 +167,7 @@ export const GoogleDriveConnectCard: React.FC<GoogleDriveConnectCardProps> = ({
       {isConnecting ? (
         <Loader2 className="w-4 h-4 animate-spin text-blue-600 shrink-0" />
       ) : (
-        <svg
-          className="w-4 h-4 shrink-0"
-          viewBox="0 0 48 48"
-          aria-hidden="true"
-        >
+        <svg className="w-4 h-4 shrink-0" viewBox="0 0 48 48" aria-hidden="true">
           <path
             fill="#EA4335"
             d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z"
@@ -130,12 +235,7 @@ export const GoogleDriveConnectCard: React.FC<GoogleDriveConnectCardProps> = ({
           </div>
           {googleButton}
         </div>
-        {errorMsg && (
-          <p className="text-[11px] text-rose-700 font-semibold flex items-center gap-1">
-            <AlertCircle className="w-3.5 h-3.5 shrink-0" />
-            <span>{errorMsg}</span>
-          </p>
-        )}
+        {renderErrorBlock()}
       </div>
     );
   }
@@ -184,12 +284,7 @@ export const GoogleDriveConnectCard: React.FC<GoogleDriveConnectCardProps> = ({
         </div>
       )}
 
-      {errorMsg && (
-        <p className="text-xs text-rose-700 font-semibold flex items-center gap-1.5">
-          <AlertCircle className="w-4 h-4 shrink-0" />
-          <span>{errorMsg}</span>
-        </p>
-      )}
+      {renderErrorBlock()}
     </div>
   );
 };

@@ -5,6 +5,7 @@ import {
   User,
 } from 'firebase/auth';
 import { auth } from '../firebase';
+import firebaseConfig from '../../firebase-applet-config.json';
 import type { StorageImageFolder } from './storageService';
 
 export const SCOPES = ['https://www.googleapis.com/auth/drive.file'] as const;
@@ -16,6 +17,24 @@ export interface GoogleDriveAuthState {
   userName: string | null;
   userPhoto: string | null;
   needsReconnect: boolean;
+}
+
+export class GoogleDriveAuthError extends Error {
+  code: string;
+  domain?: string;
+  projectId?: string;
+
+  constructor(
+    message: string,
+    code: string,
+    extra?: { domain?: string; projectId?: string }
+  ) {
+    super(message);
+    this.name = 'GoogleDriveAuthError';
+    this.code = code;
+    this.domain = extra?.domain;
+    this.projectId = extra?.projectId;
+  }
 }
 
 type AuthStateListener = (state: GoogleDriveAuthState) => void;
@@ -114,7 +133,10 @@ export async function signInWithGoogleDrive(): Promise<{
 }> {
   initGoogleDriveAuth();
   if (isSigningIn) {
-    throw new Error('Ya hay una ventana de conexión con Google Drive abierta.');
+    throw new GoogleDriveAuthError(
+      'Ya hay una ventana de conexión con Google Drive abierta.',
+      'auth/in-progress'
+    );
   }
 
   try {
@@ -123,8 +145,9 @@ export async function signInWithGoogleDrive(): Promise<{
     const result = await signInWithPopup(auth, provider);
     const credential = GoogleAuthProvider.credentialFromResult(result);
     if (!credential?.accessToken) {
-      throw new Error(
-        'No se recibió el permiso de acceso a Google Drive. Intenta conectar nuevamente.'
+      throw new GoogleDriveAuthError(
+        'No se recibió el permiso de acceso a Google Drive. Intenta conectar nuevamente.',
+        'auth/missing-token'
       );
     }
 
@@ -138,17 +161,36 @@ export async function signInWithGoogleDrive(): Promise<{
 
     return { user: result.user, accessToken: credential.accessToken };
   } catch (error: any) {
-    const code = String(error?.code || '');
-    if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
-      throw new Error('Cancelaste la conexión con Google Drive.');
+    if (error instanceof GoogleDriveAuthError) {
+      throw error;
     }
-    if (code === 'auth/popup-blocked') {
-      throw new Error(
-        'El navegador bloqueó la ventana de Google. Haz clic en el botón "Conectar con Google Drive" para autorizar.'
+    const code = String(error?.code || '');
+    const currentDomain =
+      typeof window !== 'undefined' ? window.location.hostname : '';
+    const projectId = firebaseConfig.projectId || 'gen-lang-client-0304240287';
+
+    if (code === 'auth/unauthorized-domain') {
+      throw new GoogleDriveAuthError(
+        `El dominio "${currentDomain}" aún no está autorizado en Firebase Authentication (proyecto ${projectId}). Agrégalo en Firebase Console → Authentication → Settings → Authorized domains, o abre la app desde la vista previa de AI Studio / smotocristocc.ai.studio.`,
+        'auth/unauthorized-domain',
+        { domain: currentDomain, projectId }
       );
     }
-    throw new Error(
-      error?.message || 'No se pudo conectar con Google Drive. Intenta nuevamente.'
+    if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
+      throw new GoogleDriveAuthError(
+        'Cancelaste la conexión con Google Drive.',
+        code
+      );
+    }
+    if (code === 'auth/popup-blocked') {
+      throw new GoogleDriveAuthError(
+        'Tu navegador bloqueó la ventana emergente de Google. Permite ventanas emergentes para este sitio y vuelve a hacer clic en «Iniciar sesión con Google Drive».',
+        code
+      );
+    }
+    throw new GoogleDriveAuthError(
+      error?.message || 'No se pudo conectar con Google Drive. Intenta nuevamente.',
+      code || 'auth/unknown'
     );
   } finally {
     isSigningIn = false;
@@ -171,8 +213,11 @@ export async function ensureGoogleDriveAccessToken(): Promise<string> {
   if (isTokenValid() && cachedAccessToken) {
     return cachedAccessToken;
   }
-  const { accessToken } = await signInWithGoogleDrive();
-  return accessToken;
+  // Never call signInWithPopup here after async image compression (browsers block popups outside direct clicks).
+  throw new GoogleDriveAuthError(
+    'Primero haz clic en el botón «Iniciar sesión con Google Drive» para conectar tu cuenta y luego selecciona las fotos.',
+    'auth/not-connected'
+  );
 }
 
 async function driveFetchJson(

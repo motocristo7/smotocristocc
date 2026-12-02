@@ -2213,7 +2213,10 @@ export const ServiceOrdersView: React.FC<ServiceOrdersViewProps> = ({ mode = 'AL
     url: string;
     error?: string;
   } | null>(null);
-  const [uploadingDeliveryOrderId, setUploadingDeliveryOrderId] = useState<string | null>(null);
+  const [uploadingPhotoSlot, setUploadingPhotoSlot] = useState<{
+    orderId: string;
+    field: 'seatIntakePhoto' | 'seatDeliveryPhoto';
+  } | null>(null);
 
   // Payment / Abono Modal State
   const [paymentModalOrderId, setPaymentModalOrderId] = useState<string | null>(null);
@@ -2673,28 +2676,38 @@ export const ServiceOrdersView: React.FC<ServiceOrdersViewProps> = ({ mode = 'AL
     }
   };
 
-  const handleQuickUploadSeatDeliveryPhoto = async (order: ServiceOrder, file?: File) => {
+  const handleQuickUploadSeatPhoto = async (
+    order: ServiceOrder,
+    field: 'seatIntakePhoto' | 'seatDeliveryPhoto',
+    file?: File
+  ) => {
     if (!file || !file.type.startsWith('image/')) return;
-    setUploadingDeliveryOrderId(order.id);
+    setUploadingPhotoSlot({ orderId: order.id, field });
+    const suffix = field === 'seatIntakePhoto' ? 'antes' : 'despues';
+    const label = field === 'seatIntakePhoto' ? 'del antes' : 'del después';
     try {
       const storageUrl = await uploadImageToGoogleDrive(
         file,
         'service-orders',
-        `orden_${order.orderNumber || order.id}_entrega`,
+        `orden_${order.orderNumber || order.id}_${suffix}`,
         1080,
         0.82
       );
-      updateServiceOrder(order.id, { seatDeliveryPhoto: storageUrl });
-      setEditSuccessMessage(`¡Foto de entrega guardada en Google Drive para la orden #${order.orderNumber}!`);
+      updateServiceOrder(order.id, { [field]: storageUrl });
+      setEditSuccessMessage(
+        `¡Foto ${label} guardada en Google Drive para la orden #${order.orderNumber}!`
+      );
       setTimeout(() => setEditSuccessMessage(null), 4000);
     } catch (err: any) {
-      console.warn('Error subiendo foto de entrega del asiento:', err);
+      console.warn(`Error subiendo foto ${label} del asiento:`, err);
       setEditSuccessMessage(
-        err?.message || 'Conecta tu Google Drive para subir la foto de entrega.'
+        err?.message || `Conecta tu Google Drive para subir la foto ${label}.`
       );
       setTimeout(() => setEditSuccessMessage(null), 5000);
     } finally {
-      setUploadingDeliveryOrderId(null);
+      setUploadingPhotoSlot((prev) =>
+        prev && prev.orderId === order.id && prev.field === field ? null : prev
+      );
     }
   };
 
@@ -4863,7 +4876,13 @@ export const ServiceOrdersView: React.FC<ServiceOrdersViewProps> = ({ mode = 'AL
                       {/* Foto del Antes / Recibo */}
                       <div className="rounded-xl border border-purple-200 bg-purple-50/40 p-2.5 space-y-2">
                         <div className="flex items-center gap-3">
-                          {order.seatIntakePhoto ? (
+                          {uploadingPhotoSlot?.orderId === order.id &&
+                          uploadingPhotoSlot.field === 'seatIntakePhoto' ? (
+                            <div className="w-24 h-20 rounded-lg border border-purple-200 bg-white flex flex-col items-center justify-center gap-1 shrink-0 text-purple-700">
+                              <Loader2 className="w-5 h-5 animate-spin" />
+                              <span className="text-[10px] font-semibold">Subiendo...</span>
+                            </div>
+                          ) : order.seatIntakePhoto ? (
                             <OrderPhotoThumbnail
                               url={order.seatIntakePhoto}
                               alt="Foto del antes"
@@ -4878,8 +4897,8 @@ export const ServiceOrdersView: React.FC<ServiceOrdersViewProps> = ({ mode = 'AL
                               }
                             />
                           ) : (
-                            <div className="w-24 h-20 rounded-lg border border-dashed border-slate-300 bg-white flex items-center justify-center shrink-0">
-                              <ImageIcon className="w-5 h-5 text-slate-300" />
+                            <div className="w-24 h-20 rounded-lg border border-dashed border-purple-300 bg-white flex items-center justify-center shrink-0">
+                              <Camera className="w-5 h-5 text-purple-400" />
                             </div>
                           )}
                           <div className="min-w-0 flex-1 text-xs space-y-1.5">
@@ -4887,29 +4906,47 @@ export const ServiceOrdersView: React.FC<ServiceOrdersViewProps> = ({ mode = 'AL
                               <span className="font-bold text-slate-900 block">Antes (Cómo se Recibió)</span>
                               <span className="text-[11px] text-slate-500 block mt-0.5">
                                 {order.seatIntakePhoto
-                                  ? 'Foto de entrada registrada. Toca la imagen para ver en grande.'
-                                  : 'Sin foto de ingreso.'}
+                                  ? 'Foto de entrada guardada. Toca la imagen para ver en grande.'
+                                  : 'Pendiente por subir foto o pegar enlace Drive.'}
                               </span>
                             </div>
-                            <button
-                              type="button"
-                              onClick={() =>
-                                setQuickPhotoLinkEditor(
-                                  quickPhotoLinkEditor?.orderId === order.id &&
-                                    quickPhotoLinkEditor?.field === 'seatIntakePhoto'
-                                    ? null
-                                    : {
-                                        orderId: order.id,
-                                        field: 'seatIntakePhoto',
-                                        url: order.seatIntakePhoto || '',
-                                      }
-                                )
-                              }
-                              className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-white hover:bg-blue-50 border border-purple-200 text-blue-700 font-bold text-[11px] cursor-pointer transition-colors"
-                            >
-                              <Link2 className="w-3 h-3" />
-                              <span>{order.seatIntakePhoto ? 'Cambiar link Drive' : 'Pegar link Drive'}</span>
-                            </button>
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <label className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-purple-600 hover:bg-purple-700 text-white font-bold text-[11px] cursor-pointer transition-colors shadow-2xs">
+                                <Upload className="w-3 h-3" />
+                                <span>
+                                  {order.seatIntakePhoto ? 'Subir nueva' : 'Subir foto'}
+                                </span>
+                                <input
+                                  type="file"
+                                  accept="image/*"
+                                  className="hidden"
+                                  onChange={(e) => {
+                                    const file = e.target.files?.[0];
+                                    e.target.value = '';
+                                    handleQuickUploadSeatPhoto(order, 'seatIntakePhoto', file);
+                                  }}
+                                />
+                              </label>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setQuickPhotoLinkEditor(
+                                    quickPhotoLinkEditor?.orderId === order.id &&
+                                      quickPhotoLinkEditor?.field === 'seatIntakePhoto'
+                                      ? null
+                                      : {
+                                          orderId: order.id,
+                                          field: 'seatIntakePhoto',
+                                          url: order.seatIntakePhoto || '',
+                                        }
+                                  )
+                                }
+                                className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-white hover:bg-blue-50 border border-purple-200 text-blue-700 font-bold text-[11px] cursor-pointer transition-colors"
+                              >
+                                <Link2 className="w-3 h-3" />
+                                <span>Link Drive</span>
+                              </button>
+                            </div>
                           </div>
                         </div>
                         {quickPhotoLinkEditor?.orderId === order.id &&
@@ -4953,7 +4990,8 @@ export const ServiceOrdersView: React.FC<ServiceOrdersViewProps> = ({ mode = 'AL
                       {/* Foto del Después / Entrega */}
                       <div className="rounded-xl border border-emerald-200 bg-emerald-50/40 p-2.5 space-y-2">
                         <div className="flex items-center gap-3">
-                          {uploadingDeliveryOrderId === order.id ? (
+                          {uploadingPhotoSlot?.orderId === order.id &&
+                          uploadingPhotoSlot.field === 'seatDeliveryPhoto' ? (
                             <div className="w-24 h-20 rounded-lg border border-emerald-200 bg-white flex flex-col items-center justify-center gap-1 shrink-0 text-emerald-700">
                               <Loader2 className="w-5 h-5 animate-spin" />
                               <span className="text-[10px] font-semibold">Subiendo...</span>
@@ -4982,7 +5020,7 @@ export const ServiceOrdersView: React.FC<ServiceOrdersViewProps> = ({ mode = 'AL
                               <span className="font-bold text-slate-900 block">Después (Cómo se Entregó)</span>
                               <span className="text-[11px] text-slate-500 block">
                                 {order.seatDeliveryPhoto
-                                  ? 'Foto de entrega guardada.'
+                                  ? 'Foto de entrega guardada. Toca la imagen para ver en grande.'
                                   : 'Pendiente por subir foto o pegar enlace Drive.'}
                               </span>
                             </div>
@@ -4999,7 +5037,7 @@ export const ServiceOrdersView: React.FC<ServiceOrdersViewProps> = ({ mode = 'AL
                                   onChange={(e) => {
                                     const file = e.target.files?.[0];
                                     e.target.value = '';
-                                    handleQuickUploadSeatDeliveryPhoto(order, file);
+                                    handleQuickUploadSeatPhoto(order, 'seatDeliveryPhoto', file);
                                   }}
                                 />
                               </label>

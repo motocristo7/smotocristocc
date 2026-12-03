@@ -501,6 +501,14 @@ export const SalesDatabaseView: React.FC = () => {
           ''
         );
       }
+      if (pmAccount === 'BANESCO_SMCC') {
+        return (
+          treasuryAccounts.find((a) => /4333/.test(`${a.name || ''} ${a.accountNumber || ''}`))?.id ||
+          treasuryAccounts.find((a) => a.id === 'acc-banesco-smcc')?.id ||
+          treasuryAccounts.find((a) => /banesco\s*smcc|smcc\s*banesco|\bsmcc\b/i.test(a.name))?.id ||
+          ''
+        );
+      }
       return (
         treasuryAccounts.find((a) => a.id === 'acc-banesco-personal')?.id ||
         treasuryAccounts.find((a) => /banesco\s*personal/i.test(a.name))?.id ||
@@ -509,8 +517,9 @@ export const SalesDatabaseView: React.FC = () => {
     }
     if (method === 'Punto de Venta (Bs)') {
       return (
+        treasuryAccounts.find((a) => /4333/.test(`${a.name || ''} ${a.accountNumber || ''}`))?.id ||
         treasuryAccounts.find((a) => a.id === 'acc-banesco-smcc')?.id ||
-        treasuryAccounts.find((a) => /banesco\s*smcc|\bsmcc\b/i.test(a.name))?.id ||
+        treasuryAccounts.find((a) => /banesco\s*smcc|smcc\s*banesco|\bsmcc\b/i.test(a.name))?.id ||
         ''
       );
     }
@@ -539,8 +548,9 @@ export const SalesDatabaseView: React.FC = () => {
       );
     }
     return (
+      treasuryAccounts.find((a) => /4333/.test(`${a.name || ''} ${a.accountNumber || ''}`))?.id ||
       treasuryAccounts.find((a) => a.id === 'acc-banesco-smcc')?.id ||
-      treasuryAccounts.find((a) => /banesco\s*smcc|\bsmcc\b/i.test(a.name))?.id ||
+      treasuryAccounts.find((a) => /banesco\s*smcc|smcc\s*banesco|\bsmcc\b/i.test(a.name))?.id ||
       treasuryAccounts.find((a) => a.group === 'BANCO_NACIONAL' && a.currency === 'BS')?.id ||
       ''
     );
@@ -551,13 +561,17 @@ export const SalesDatabaseView: React.FC = () => {
     pmAccount?: PagoMovilAccountOption
   ): string => {
     if (method === 'Pago Móvil') {
-      return pmAccount === 'PROVINCIAL' ? 'Provincial (Bs)' : 'Banesco Personal (Bs)';
+      return pmAccount === 'PROVINCIAL'
+        ? 'Provincial (Bs)'
+        : pmAccount === 'BANESCO_SMCC'
+          ? 'SMCC Banesco (4333)'
+          : 'Banesco Personal (Bs)';
     }
     if (method === 'Efectivo Bs') return 'Caja Efectivo Bs';
-    if (method === 'Punto de Venta (Bs)') return 'Banesco SMCC (Bs)';
+    if (method === 'Punto de Venta (Bs)') return 'SMCC Banesco (4333)';
     if (method === 'Dólares Efectivo (USD)') return 'Caja Efectivo USD ($)';
     if (method === 'Binance Pay (USDT)') return 'Billetera USDT (Binance)';
-    return 'Banesco SMCC (Bs)';
+    return 'SMCC Banesco (4333)';
   };
 
   const handleOpenEditSaleModal = (sale: Sale, e?: React.MouseEvent) => {
@@ -565,7 +579,11 @@ export const SalesDatabaseView: React.FC = () => {
     const initialMethod: PaymentMethod = sale.paymentMethod || 'Pago Móvil';
     const inferredPmAccount: PagoMovilAccountOption =
       sale.pagoMovilAccount ||
-      (/provincial/i.test(sale.treasuryAccountName || '') ? 'PROVINCIAL' : 'BANESCO_PERSONAL');
+      (/provincial/i.test(sale.treasuryAccountName || '')
+        ? 'PROVINCIAL'
+        : /smcc|4333/i.test(sale.treasuryAccountName || '')
+          ? 'BANESCO_SMCC'
+          : 'BANESCO_PERSONAL');
     const linkedMov =
       (sale.treasuryMovementId
         ? treasuryMovements.find((m) => m.id === sale.treasuryMovementId)
@@ -587,7 +605,11 @@ export const SalesDatabaseView: React.FC = () => {
       ? (sale.paymentSplits || []).map((sp, i) => {
           const spPm: PagoMovilAccountOption =
             sp.pagoMovilAccount ||
-            (/provincial/i.test(sp.treasuryAccountName || '') ? 'PROVINCIAL' : 'BANESCO_PERSONAL');
+            (/provincial/i.test(sp.treasuryAccountName || '')
+              ? 'PROVINCIAL'
+              : /smcc|4333/i.test(sp.treasuryAccountName || '')
+                ? 'BANESCO_SMCC'
+                : 'BANESCO_PERSONAL');
           const spAccId =
             (sp.treasuryAccountId &&
               treasuryAccounts.some((a) => a.id === sp.treasuryAccountId) &&
@@ -1819,10 +1841,12 @@ export const SalesDatabaseView: React.FC = () => {
                                   (sale.paymentMethod === 'Pago Móvil'
                                     ? sale.pagoMovilAccount === 'PROVINCIAL'
                                       ? 'Provincial (Bs)'
-                                      : 'Banesco Personal (Bs)'
+                                      : sale.pagoMovilAccount === 'BANESCO_SMCC'
+                                        ? 'SMCC Banesco (4333)'
+                                        : 'Banesco Personal (Bs)'
                                     : sale.paymentMethod === 'Efectivo Bs'
                                       ? 'Caja Efectivo Bs'
-                                      : 'Banesco SMCC (Bs)')}
+                                      : 'SMCC Banesco (4333)')}
                               </span>
                             )}
                           </div>
@@ -3071,6 +3095,13 @@ export const SalesDatabaseView: React.FC = () => {
                                         ) {
                                           nextPm = 'PROVINCIAL';
                                         } else if (
+                                          picked.id === 'acc-banesco-smcc' ||
+                                          /banesco\s*smcc|smcc\s*banesco|\bsmcc\b|4333/i.test(
+                                            `${picked.name || ''} ${picked.accountNumber || ''}`
+                                          )
+                                        ) {
+                                          nextPm = 'BANESCO_SMCC';
+                                        } else if (
                                           picked.id === 'acc-banesco-personal' ||
                                           /banesco\s*personal/i.test(picked.name)
                                         ) {
@@ -3162,7 +3193,7 @@ export const SalesDatabaseView: React.FC = () => {
                         <label className="block text-[11px] font-bold text-blue-950">
                           ¿A qué cuenta cayó el Pago Móvil?
                         </label>
-                        <div className="grid grid-cols-2 gap-2">
+                        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
                           <button
                             type="button"
                             onClick={() => handleEditPagoMovilAccountChange('BANESCO_PERSONAL')}
@@ -3185,6 +3216,17 @@ export const SalesDatabaseView: React.FC = () => {
                           >
                             Provincial
                           </button>
+                          <button
+                            type="button"
+                            onClick={() => handleEditPagoMovilAccountChange('BANESCO_SMCC')}
+                            className={`px-2.5 py-2 rounded-lg border text-xs font-bold transition-all cursor-pointer ${
+                              editPagoMovilAccount === 'BANESCO_SMCC'
+                                ? 'bg-slate-900 border-slate-900 text-white'
+                                : 'bg-white border-blue-200 text-slate-700 hover:bg-blue-100/60'
+                            }`}
+                          >
+                            SMCC Banesco (4333)
+                          </button>
                         </div>
                       </div>
                     )}
@@ -3203,6 +3245,13 @@ export const SalesDatabaseView: React.FC = () => {
                           if (editPaymentMethod === 'Pago Móvil' && picked) {
                             if (picked.id === 'acc-provincial' || /provincial/i.test(picked.name)) {
                               setEditPagoMovilAccount('PROVINCIAL');
+                            } else if (
+                              picked.id === 'acc-banesco-smcc' ||
+                              /banesco\s*smcc|smcc\s*banesco|\bsmcc\b|4333/i.test(
+                                `${picked.name || ''} ${picked.accountNumber || ''}`
+                              )
+                            ) {
+                              setEditPagoMovilAccount('BANESCO_SMCC');
                             } else if (
                               picked.id === 'acc-banesco-personal' ||
                               /banesco\s*personal/i.test(picked.name)

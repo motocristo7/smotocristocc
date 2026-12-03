@@ -146,11 +146,13 @@ export const RecordCreditPaymentModal: React.FC<RecordCreditPaymentModalProps> =
     paymentMethod === 'Pago Móvil'
       ? pagoMovilAccount === 'PROVINCIAL'
         ? 'Provincial (Bs)'
-        : 'Banesco Personal (Bs)'
+        : pagoMovilAccount === 'BANESCO_SMCC'
+          ? 'SMCC Banesco (4333)'
+          : 'Banesco Personal (Bs)'
       : paymentMethod === 'Efectivo Bs'
         ? 'Caja Efectivo Bs'
         : paymentMethod === 'Punto de Venta (Bs)' || paymentMethod === 'Transferencia Bancaria Bs'
-          ? 'Banesco SMCC (Bs)'
+          ? 'SMCC Banesco (4333)'
           : paymentMethod === 'Binance Pay (USDT)'
             ? 'Billetera USDT (Binance)'
             : 'Caja Efectivo USD ($)';
@@ -511,7 +513,7 @@ export const RecordCreditPaymentModal: React.FC<RecordCreditPaymentModalProps> =
                 <label className="block text-[11px] font-bold text-blue-950">
                   ¿A qué cuenta cae el Pago Móvil? *
                 </label>
-                <div className="grid grid-cols-2 gap-2">
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
                   <button
                     type="button"
                     onClick={() => setPagoMovilAccount('BANESCO_PERSONAL')}
@@ -533,6 +535,17 @@ export const RecordCreditPaymentModal: React.FC<RecordCreditPaymentModalProps> =
                     }`}
                   >
                     Provincial
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setPagoMovilAccount('BANESCO_SMCC')}
+                    className={`px-2.5 py-2 rounded-lg border text-xs font-bold transition-all cursor-pointer ${
+                      pagoMovilAccount === 'BANESCO_SMCC'
+                        ? 'bg-slate-900 border-slate-900 text-white'
+                        : 'bg-white border-blue-200 text-slate-700 hover:bg-blue-100/60'
+                    }`}
+                  >
+                    SMCC Banesco (4333)
                   </button>
                 </div>
               </div>

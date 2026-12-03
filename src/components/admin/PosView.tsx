@@ -3358,14 +3358,16 @@ export const PosView: React.FC = () => {
                           : leg.paymentMethod === 'Pago Móvil'
                             ? leg.pagoMovilAccount === 'PROVINCIAL'
                               ? 'Provincial (Bs.)'
-                              : 'Banesco Personal (Bs.)'
+                              : leg.pagoMovilAccount === 'BANESCO_SMCC'
+                                ? 'SMCC Banesco (4333)'
+                                : 'Banesco Personal (Bs.)'
                             : leg.paymentMethod === 'Efectivo Bs'
                               ? 'Caja Efectivo Bs'
                               : leg.paymentMethod === 'Dólares Efectivo (USD)'
                                 ? 'Caja Efectivo USD ($)'
                                 : leg.paymentMethod === 'Binance Pay (USDT)'
                                   ? 'Billetera USDT (Binance)'
-                                  : 'Banesco SMCC (Bs.)';
+                                  : 'SMCC Banesco (4333)';
 
                         const handleSelectCurrencyMode = (nextMode: MixtoCurrencyMode) => {
                           setMixtoSplits((prev) =>
@@ -3592,7 +3594,7 @@ export const PosView: React.FC = () => {
                                   </select>
 
                                   {isBsLeg && leg.paymentMethod === 'Pago Móvil' && (
-                                    <div className="grid grid-cols-2 gap-1.5">
+                                    <div className="grid grid-cols-3 gap-1">
                                       <button
                                         type="button"
                                         onClick={() =>
@@ -3604,7 +3606,7 @@ export const PosView: React.FC = () => {
                                             )
                                           )
                                         }
-                                        className={`py-1 px-2 rounded-md border text-[10px] font-bold cursor-pointer transition-colors ${
+                                        className={`py-1 px-1.5 rounded-md border text-[10px] font-bold cursor-pointer transition-colors ${
                                           leg.pagoMovilAccount === 'BANESCO_PERSONAL'
                                             ? 'bg-slate-900 border-slate-900 text-white'
                                             : 'bg-sky-50/70 border-sky-200 text-slate-700 hover:bg-sky-100'
@@ -3623,13 +3625,32 @@ export const PosView: React.FC = () => {
                                             )
                                           )
                                         }
-                                        className={`py-1 px-2 rounded-md border text-[10px] font-bold cursor-pointer transition-colors ${
+                                        className={`py-1 px-1.5 rounded-md border text-[10px] font-bold cursor-pointer transition-colors ${
                                           leg.pagoMovilAccount === 'PROVINCIAL'
                                             ? 'bg-slate-900 border-slate-900 text-white'
                                             : 'bg-sky-50/70 border-sky-200 text-slate-700 hover:bg-sky-100'
                                         }`}
                                       >
                                         Provincial
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          setMixtoSplits((prev) =>
+                                            prev.map((item) =>
+                                              item.id === leg.id
+                                                ? { ...item, pagoMovilAccount: 'BANESCO_SMCC' }
+                                                : item
+                                            )
+                                          )
+                                        }
+                                        className={`py-1 px-1.5 rounded-md border text-[10px] font-bold cursor-pointer transition-colors ${
+                                          leg.pagoMovilAccount === 'BANESCO_SMCC'
+                                            ? 'bg-slate-900 border-slate-900 text-white'
+                                            : 'bg-sky-50/70 border-sky-200 text-slate-700 hover:bg-sky-100'
+                                        }`}
+                                      >
+                                        SMCC Banesco (4333)
                                       </button>
                                     </div>
                                   )}
@@ -4413,7 +4434,7 @@ export const PosView: React.FC = () => {
                           Ingreso a Tesorería
                         </span>
                       </div>
-                      <div className="grid grid-cols-2 gap-2">
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
                         <button
                           type="button"
                           onClick={() => setPagoMovilAccount('BANESCO_PERSONAL')}
@@ -4436,13 +4457,26 @@ export const PosView: React.FC = () => {
                         >
                           Provincial
                         </button>
+                        <button
+                          type="button"
+                          onClick={() => setPagoMovilAccount('BANESCO_SMCC')}
+                          className={`px-2.5 py-2 rounded-lg border text-xs font-bold transition-all cursor-pointer ${
+                            pagoMovilAccount === 'BANESCO_SMCC'
+                              ? 'bg-slate-900 border-slate-900 text-white shadow-xs'
+                              : 'bg-white border-blue-200 text-slate-700 hover:bg-blue-100/60'
+                          }`}
+                        >
+                          SMCC Banesco (4333)
+                        </button>
                       </div>
                       <p className="text-[10px] text-blue-800 leading-snug">
                         Se registrará automáticamente como ingreso en{' '}
                         <strong>
                           {pagoMovilAccount === 'PROVINCIAL'
                             ? 'Provincial (Bs)'
-                            : 'Banesco Personal (Bs)'}
+                            : pagoMovilAccount === 'BANESCO_SMCC'
+                              ? 'SMCC Banesco (4333)'
+                              : 'Banesco Personal (Bs)'}
                         </strong>{' '}
                         y se sumará a la Liquidez Disponible.
                       </p>
@@ -4705,7 +4739,13 @@ export const PosView: React.FC = () => {
                                   <>
                                     {sp.paymentMethod}
                                     {sp.paymentMethod === 'Pago Móvil'
-                                      ? ` (${sp.pagoMovilAccount === 'PROVINCIAL' ? 'Provincial' : 'Banesco'})`
+                                      ? ` (${
+                                          sp.pagoMovilAccount === 'PROVINCIAL'
+                                            ? 'Provincial'
+                                            : sp.pagoMovilAccount === 'BANESCO_SMCC'
+                                              ? 'SMCC Banesco 4333'
+                                              : 'Banesco Personal'
+                                        })`
                                       : ''}
                                   </>
                                 )}

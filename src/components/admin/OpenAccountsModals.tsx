@@ -1306,11 +1306,11 @@ export const SettleOpenAccountModal: React.FC<SettleOpenAccountModalProps> = ({
                     <Building2 className="w-3.5 h-3.5 text-blue-600" />
                     ¿A qué cuenta cae el Pago Móvil?
                   </span>
-                  <div className="grid grid-cols-2 gap-2">
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
                     <button
                       type="button"
                       onClick={() => setPagoMovilAccount('BANESCO_PERSONAL')}
-                      className={`py-2 rounded-lg border text-xs font-bold cursor-pointer ${
+                      className={`py-2 px-2 rounded-lg border text-xs font-bold cursor-pointer ${
                         pagoMovilAccount === 'BANESCO_PERSONAL'
                           ? 'bg-slate-900 border-slate-900 text-white'
                           : 'bg-white border-blue-200 text-slate-700'
@@ -1321,13 +1321,24 @@ export const SettleOpenAccountModal: React.FC<SettleOpenAccountModalProps> = ({
                     <button
                       type="button"
                       onClick={() => setPagoMovilAccount('PROVINCIAL')}
-                      className={`py-2 rounded-lg border text-xs font-bold cursor-pointer ${
+                      className={`py-2 px-2 rounded-lg border text-xs font-bold cursor-pointer ${
                         pagoMovilAccount === 'PROVINCIAL'
                           ? 'bg-slate-900 border-slate-900 text-white'
                           : 'bg-white border-blue-200 text-slate-700'
                       }`}
                     >
                       Provincial
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setPagoMovilAccount('BANESCO_SMCC')}
+                      className={`py-2 px-2 rounded-lg border text-xs font-bold cursor-pointer ${
+                        pagoMovilAccount === 'BANESCO_SMCC'
+                          ? 'bg-slate-900 border-slate-900 text-white'
+                          : 'bg-white border-blue-200 text-slate-700'
+                      }`}
+                    >
+                      SMCC Banesco (4333)
                     </button>
                   </div>
                 </div>
@@ -1461,6 +1472,7 @@ export const SettleOpenAccountModal: React.FC<SettleOpenAccountModalProps> = ({
                       >
                         <option value="BANESCO_PERSONAL">Banesco Personal</option>
                         <option value="PROVINCIAL">Provincial</option>
+                        <option value="BANESCO_SMCC">SMCC Banesco (4333)</option>
                       </select>
                     )}
                   </div>

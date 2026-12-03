@@ -63,9 +63,16 @@ const listeners = new Set<AuthStateListener>();
 function buildProvider(): GoogleAuthProvider {
   const provider = new GoogleAuthProvider();
   SCOPES.forEach((scope) => provider.addScope(scope));
-  provider.setCustomParameters({
-    prompt: 'select_account',
-  });
+  if (currentGoogleUser?.email) {
+    // Reuse the remembered Google account to avoid forcing the account chooser on every reconnect
+    provider.setCustomParameters({
+      login_hint: currentGoogleUser.email,
+    });
+  } else {
+    provider.setCustomParameters({
+      prompt: 'select_account',
+    });
+  }
   return provider;
 }
 
@@ -153,8 +160,8 @@ export async function signInWithGoogleDrive(): Promise<{
 
     currentGoogleUser = result.user;
     cachedAccessToken = credential.accessToken;
-    // Standard OAuth access token lasts ~60 minutes; refresh conservatively at 50 minutes
-    tokenExpiresAt = Date.now() + 50 * 60 * 1000;
+    // Standard Google OAuth access token lasts ~60 minutes; refresh conservatively at 55 minutes
+    tokenExpiresAt = Date.now() + 55 * 60 * 1000;
     cachedRootFolderId = null;
     cachedSubfolderIds.clear();
     notifyListeners();
@@ -213,11 +220,19 @@ export async function ensureGoogleDriveAccessToken(): Promise<string> {
   if (isTokenValid() && cachedAccessToken) {
     return cachedAccessToken;
   }
-  // Never call signInWithPopup here after async image compression (browsers block popups outside direct clicks).
-  throw new GoogleDriveAuthError(
-    'Primero haz clic en el botón «Iniciar sesión con Google Drive» para conectar tu cuenta y luego selecciona las fotos.',
-    'auth/not-connected'
-  );
+  // Called synchronously before image compression so browsers preserve the user gesture when selecting a photo
+  try {
+    const { accessToken } = await signInWithGoogleDrive();
+    return accessToken;
+  } catch (error: any) {
+    if (error instanceof GoogleDriveAuthError && error.code === 'auth/popup-blocked') {
+      throw new GoogleDriveAuthError(
+        'Tu navegador bloqueó la reconexión automática. Haz clic en el botón «Reconectar con Google Drive» y luego selecciona la foto.',
+        'auth/popup-blocked'
+      );
+    }
+    throw error;
+  }
 }
 
 async function driveFetchJson(

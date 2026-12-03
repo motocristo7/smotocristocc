@@ -6828,6 +6828,13 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
       if (explicitAccount.id === 'acc-provincial' || /provincial/i.test(explicitAccount.name)) {
         nextPagoMovilAccount = 'PROVINCIAL';
       } else if (
+        explicitAccount.id === 'acc-banesco-smcc' ||
+        /banesco\s*smcc|smcc\s*banesco|\bsmcc\b|4333/i.test(
+          `${explicitAccount.name || ''} ${explicitAccount.accountNumber || ''}`
+        )
+      ) {
+        nextPagoMovilAccount = 'BANESCO_SMCC';
+      } else if (
         explicitAccount.id === 'acc-banesco-personal' ||
         /banesco\s*personal/i.test(explicitAccount.name)
       ) {
@@ -6940,6 +6947,13 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
               if (leg.paymentMethod === 'Pago Móvil' && legExplicitAcc) {
                 if (legExplicitAcc.id === 'acc-provincial' || /provincial/i.test(legExplicitAcc.name)) {
                   legPmAccount = 'PROVINCIAL';
+                } else if (
+                  legExplicitAcc.id === 'acc-banesco-smcc' ||
+                  /banesco\s*smcc|smcc\s*banesco|\bsmcc\b|4333/i.test(
+                    `${legExplicitAcc.name || ''} ${legExplicitAcc.accountNumber || ''}`
+                  )
+                ) {
+                  legPmAccount = 'BANESCO_SMCC';
                 } else if (
                   legExplicitAcc.id === 'acc-banesco-personal' ||
                   /banesco\s*personal/i.test(legExplicitAcc.name)
@@ -11627,8 +11641,9 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
       }
       if (preset === 'BANESCO_SMCC') {
         return (
+          accounts.find((a) => /4333/.test(`${a.name || ''} ${a.accountNumber || ''}`)) ||
           accounts.find((a) => a.id === 'acc-banesco-smcc') ||
-          accounts.find((a) => /banesco\s*smcc|\bsmcc\b/i.test(a.name))
+          accounts.find((a) => /banesco\s*smcc|smcc\s*banesco|\bsmcc\b/i.test(a.name))
         );
       }
       if (preset === 'EFECTIVO_BS') {
@@ -11678,11 +11693,12 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
       },
       BANESCO_SMCC: {
         id: 'acc-banesco-smcc',
-        name: 'Banesco SMCC (Bs)',
+        name: 'SMCC Banesco (4333)',
         group: 'BANCO_NACIONAL',
         currency: 'BS',
         institution: 'Banesco',
-        notes: 'Cuenta para ingresos automáticos por Punto de Venta (Bs)',
+        accountNumber: '4333',
+        notes: 'Cuenta para ingresos automáticos por Pago Móvil y Punto de Venta (SMCC Banesco 4333)',
       },
       EFECTIVO_BS: {
         id: 'acc-efectivo-bs',
@@ -11750,7 +11766,11 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
   ): TreasuryAccount => {
     if (paymentMethod === 'Pago Móvil') {
       return ensureSalesTreasuryAccount(
-        pagoMovilAccount === 'PROVINCIAL' ? 'PROVINCIAL' : 'BANESCO_PERSONAL'
+        pagoMovilAccount === 'PROVINCIAL'
+          ? 'PROVINCIAL'
+          : pagoMovilAccount === 'BANESCO_SMCC'
+            ? 'BANESCO_SMCC'
+            : 'BANESCO_PERSONAL'
       );
     }
     if (paymentMethod === 'Efectivo Bs') {

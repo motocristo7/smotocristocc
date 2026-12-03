@@ -6119,6 +6119,7 @@ export const ServiceOrdersView: React.FC<ServiceOrdersViewProps> = ({ mode = 'AL
                               >
                                 <option value="BANESCO_PERSONAL">Banesco Personal</option>
                                 <option value="PROVINCIAL">Provincial</option>
+                                <option value="BANESCO_SMCC">SMCC Banesco (4333)</option>
                               </select>
                             </div>
                           )}
@@ -7487,6 +7488,7 @@ export const ServiceOrdersView: React.FC<ServiceOrdersViewProps> = ({ mode = 'AL
                           >
                             <option value="BANESCO_PERSONAL">Banesco Personal</option>
                             <option value="PROVINCIAL">Provincial</option>
+                            <option value="BANESCO_SMCC">SMCC Banesco (4333)</option>
                           </select>
                         </div>
                       )}
@@ -8142,6 +8144,7 @@ export const ServiceOrdersView: React.FC<ServiceOrdersViewProps> = ({ mode = 'AL
                             >
                               <option value="BANESCO_PERSONAL">Banesco Personal</option>
                               <option value="PROVINCIAL">Provincial</option>
+                              <option value="BANESCO_SMCC">SMCC Banesco (4333)</option>
                             </select>
                           </div>
                         ) : (

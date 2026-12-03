@@ -344,7 +344,7 @@ export type PaymentMethod =
 export type SalePaymentType = 'CONTADO' | 'CREDITO' | 'APARTADO' | 'MERCADOLIBRE' | 'MIXTO';
 export type SaleCreditStatus = 'PENDIENTE' | 'PAGADO' | 'ANULADO';
 
-export type PagoMovilAccountOption = 'BANESCO_PERSONAL' | 'PROVINCIAL';
+export type PagoMovilAccountOption = 'BANESCO_PERSONAL' | 'PROVINCIAL' | 'BANESCO_SMCC';
 
 export type SaleSplitCondition = 'CONTADO' | 'CREDITO';
 

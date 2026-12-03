@@ -3775,149 +3775,6 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
           }
         });
 
-        // 3. Real-time customers listener (NON-DESTRUCTIVE merge: preserves & uploads unsynced local customers)
-        const unsubCustomers = subscribeToCustomers((firestoreCustomers, meta) => {
-          if (!Array.isArray(firestoreCustomers)) return;
-          const delSet = new Set(deletedIdsRef.current.customers);
-          firestoreCustomers.forEach((c) => {
-            if (delSet.has(c.id) || DEMO_CUSTOMER_IDS.has(c.id)) {
-              removeCustomerFromFirestore(c.id).catch(() => {});
-            }
-          });
-          const cleanCusts = firestoreCustomers.filter(
-            (c) =>
-              !DEMO_CUSTOMER_IDS.has(c.id) &&
-              !delSet.has(c.id) &&
-              !DEMO_CUSTOMER_NAMES.has((c.name || '').trim().toLowerCase())
-          );
-
-          const remoteIdSet = new Set(cleanCusts.map((c) => c.id));
-          const prevSeen = seenFirestoreIdsRef.current.customers;
-          const isServerConfirmed = !meta?.fromCache && !meta?.hasPendingWrites;
-
-          setCustomers((prev) => {
-            const unsyncedLocal = prev.filter(
-              (c) =>
-                !DEMO_CUSTOMER_IDS.has(c.id) &&
-                !delSet.has(c.id) &&
-                !DEMO_CUSTOMER_NAMES.has((c.name || '').trim().toLowerCase()) &&
-                !remoteIdSet.has(c.id) &&
-                (!isServerConfirmed || !prevSeen.has(c.id))
-            );
-            if (unsyncedLocal.length > 0 && isServerConfirmed) {
-              queueMicrotask(() => {
-                unsyncedLocal.forEach((c) => syncCustomerToFirestore(c).catch(() => {}));
-              });
-            }
-            const merged = [...cleanCusts, ...unsyncedLocal].sort((a, b) =>
-              (b.createdAt || '').localeCompare(a.createdAt || '')
-            );
-            customersRef.current = merged;
-            return merged;
-          });
-
-          if (isServerConfirmed) {
-            seenFirestoreIdsRef.current.customers = remoteIdSet;
-            firestoreSyncedFlags.current.customers = true;
-          }
-          setFirebaseSyncStatus('synced');
-        });
-
-        // 4. Lightweight invoice counter sync (1 document max) when full sales history isn't requested yet
-        if (!salesHistoryRequestedRef.current) {
-          fetchLatestInvoiceSequenceFromFirestore()
-            .then((seq) => bumpLatestInvoiceSeq(seq))
-            .catch(() => {});
-        }
-
-        // 5. Real-time service orders listener (NON-DESTRUCTIVE merge)
-        const unsubServiceOrders = subscribeToServiceOrders((firestoreOrders, meta) => {
-          if (!Array.isArray(firestoreOrders)) return;
-          const delSet = new Set(deletedIdsRef.current.serviceOrders);
-          firestoreOrders.forEach((o) => {
-            if (delSet.has(o.id) || DEMO_SERVICE_ORDER_IDS.has(o.id)) {
-              removeServiceOrderFromFirestore(o.id).catch(() => {});
-            }
-          });
-          const cleanOrders = firestoreOrders.filter(
-            (o) => !DEMO_SERVICE_ORDER_IDS.has(o.id) && !delSet.has(o.id)
-          );
-
-          const remoteIdSet = new Set(cleanOrders.map((o) => o.id));
-          const prevSeen = seenFirestoreIdsRef.current.serviceOrders;
-          const isServerConfirmed = !meta?.fromCache && !meta?.hasPendingWrites;
-
-          setServiceOrders((prev) => {
-            const unsyncedLocal = prev.filter(
-              (o) =>
-                !DEMO_SERVICE_ORDER_IDS.has(o.id) &&
-                !delSet.has(o.id) &&
-                !remoteIdSet.has(o.id) &&
-                (!isServerConfirmed || !prevSeen.has(o.id))
-            );
-            if (unsyncedLocal.length > 0 && isServerConfirmed) {
-              queueMicrotask(() => {
-                unsyncedLocal.forEach((o) => syncServiceOrderToFirestore(o).catch(() => {}));
-              });
-            }
-            const merged = [...cleanOrders, ...unsyncedLocal].sort((a, b) =>
-              (b.createdAt || '').localeCompare(a.createdAt || '')
-            );
-            serviceOrdersRef.current = merged;
-            return merged;
-          });
-
-          if (isServerConfirmed) {
-            seenFirestoreIdsRef.current.serviceOrders = remoteIdSet;
-            firestoreSyncedFlags.current.serviceOrders = true;
-          }
-          setFirebaseSyncStatus('synced');
-        });
-
-        // 6. Real-time online orders listener (NON-DESTRUCTIVE merge)
-        const unsubOnlineOrders = subscribeToOnlineOrders((firestoreOrders, meta) => {
-          if (!Array.isArray(firestoreOrders)) return;
-          const delSet = new Set(deletedIdsRef.current.onlineOrders);
-          firestoreOrders.forEach((o) => {
-            if (delSet.has(o.id) || DEMO_ONLINE_ORDER_IDS.has(o.id)) {
-              removeOnlineOrderFromFirestore(o.id).catch(() => {});
-            }
-          });
-          const cleanOrders = firestoreOrders.filter(
-            (o) => !DEMO_ONLINE_ORDER_IDS.has(o.id) && !delSet.has(o.id)
-          );
-
-          const remoteIdSet = new Set(cleanOrders.map((o) => o.id));
-          const prevSeen = seenFirestoreIdsRef.current.onlineOrders;
-          const isServerConfirmed = !meta?.fromCache && !meta?.hasPendingWrites;
-
-          setOnlineOrders((prev) => {
-            const unsyncedLocal = prev.filter(
-              (o) =>
-                !DEMO_ONLINE_ORDER_IDS.has(o.id) &&
-                !delSet.has(o.id) &&
-                !remoteIdSet.has(o.id) &&
-                (!isServerConfirmed || !prevSeen.has(o.id))
-            );
-            if (unsyncedLocal.length > 0 && isServerConfirmed) {
-              queueMicrotask(() => {
-                unsyncedLocal.forEach((o) => syncOnlineOrderToFirestore(o).catch(() => {}));
-              });
-            }
-            const merged = [...cleanOrders, ...unsyncedLocal].sort((a, b) =>
-              (b.createdAt || '').localeCompare(a.createdAt || '')
-            );
-            onlineOrdersRef.current = merged;
-            return merged;
-          });
-
-          if (isServerConfirmed) {
-            seenFirestoreIdsRef.current.onlineOrders = remoteIdSet;
-            firestoreSyncedFlags.current.onlineOrders = true;
-          }
-          setFirebaseSyncStatus('synced');
-        });
-
         // 6B. Real-time Users (Admin + Employees) listener — kept active for staff login
         const unsubUsers = subscribeToUsers((firestoreUsers, meta) => {
           if (!Array.isArray(firestoreUsers)) return;
@@ -3986,9 +3843,6 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
           unsubDeleted,
           unsubProducts,
           unsubSettings,
-          unsubCustomers,
-          unsubServiceOrders,
-          unsubOnlineOrders,
           unsubUsers,
         ];
       } catch (err) {
@@ -4265,12 +4119,176 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
     };
   };
 
+  // On-demand customers & service orders listeners (only active for staff, customer portal, or pending-accounts lookup — skipped for public storefront visitors)
+  const needsCustomerAndWorkshopSync =
+    isStaff || currentView === 'consulta_cliente' || salesHistoryRequested;
+
+  useEffect(() => {
+    if (!needsCustomerAndWorkshopSync) return;
+
+    let unsubs: Array<() => void> = [];
+    try {
+      const unsubCustomers = subscribeToCustomers((firestoreCustomers, meta) => {
+        if (!Array.isArray(firestoreCustomers)) return;
+        const delSet = new Set(deletedIdsRef.current.customers);
+        firestoreCustomers.forEach((c) => {
+          if (delSet.has(c.id) || DEMO_CUSTOMER_IDS.has(c.id)) {
+            removeCustomerFromFirestore(c.id).catch(() => {});
+          }
+        });
+        const cleanCusts = firestoreCustomers.filter(
+          (c) =>
+            !DEMO_CUSTOMER_IDS.has(c.id) &&
+            !delSet.has(c.id) &&
+            !DEMO_CUSTOMER_NAMES.has((c.name || '').trim().toLowerCase())
+        );
+
+        const remoteIdSet = new Set(cleanCusts.map((c) => c.id));
+        const prevSeen = seenFirestoreIdsRef.current.customers;
+        const isServerConfirmed = !meta?.fromCache && !meta?.hasPendingWrites;
+
+        setCustomers((prev) => {
+          const unsyncedLocal = prev.filter(
+            (c) =>
+              !DEMO_CUSTOMER_IDS.has(c.id) &&
+              !delSet.has(c.id) &&
+              !DEMO_CUSTOMER_NAMES.has((c.name || '').trim().toLowerCase()) &&
+              !remoteIdSet.has(c.id) &&
+              (!isServerConfirmed || !prevSeen.has(c.id))
+          );
+          if (unsyncedLocal.length > 0 && isServerConfirmed) {
+            queueMicrotask(() => {
+              unsyncedLocal.forEach((c) => syncCustomerToFirestore(c).catch(() => {}));
+            });
+          }
+          const merged = [...cleanCusts, ...unsyncedLocal].sort((a, b) =>
+            (b.createdAt || '').localeCompare(a.createdAt || '')
+          );
+          customersRef.current = merged;
+          return merged;
+        });
+
+        if (isServerConfirmed) {
+          seenFirestoreIdsRef.current.customers = remoteIdSet;
+          firestoreSyncedFlags.current.customers = true;
+        }
+        setFirebaseSyncStatus('synced');
+      });
+
+      const unsubServiceOrders = subscribeToServiceOrders((firestoreOrders, meta) => {
+        if (!Array.isArray(firestoreOrders)) return;
+        const delSet = new Set(deletedIdsRef.current.serviceOrders);
+        firestoreOrders.forEach((o) => {
+          if (delSet.has(o.id) || DEMO_SERVICE_ORDER_IDS.has(o.id)) {
+            removeServiceOrderFromFirestore(o.id).catch(() => {});
+          }
+        });
+        const cleanOrders = firestoreOrders.filter(
+          (o) => !DEMO_SERVICE_ORDER_IDS.has(o.id) && !delSet.has(o.id)
+        );
+
+        const remoteIdSet = new Set(cleanOrders.map((o) => o.id));
+        const prevSeen = seenFirestoreIdsRef.current.serviceOrders;
+        const isServerConfirmed = !meta?.fromCache && !meta?.hasPendingWrites;
+
+        setServiceOrders((prev) => {
+          const unsyncedLocal = prev.filter(
+            (o) =>
+              !DEMO_SERVICE_ORDER_IDS.has(o.id) &&
+              !delSet.has(o.id) &&
+              !remoteIdSet.has(o.id) &&
+              (!isServerConfirmed || !prevSeen.has(o.id))
+          );
+          if (unsyncedLocal.length > 0 && isServerConfirmed) {
+            queueMicrotask(() => {
+              unsyncedLocal.forEach((o) => syncServiceOrderToFirestore(o).catch(() => {}));
+            });
+          }
+          const merged = [...cleanOrders, ...unsyncedLocal].sort((a, b) =>
+            (b.createdAt || '').localeCompare(a.createdAt || '')
+          );
+          serviceOrdersRef.current = merged;
+          return merged;
+        });
+
+        if (isServerConfirmed) {
+          seenFirestoreIdsRef.current.serviceOrders = remoteIdSet;
+          firestoreSyncedFlags.current.serviceOrders = true;
+        }
+        setFirebaseSyncStatus('synced');
+      });
+
+      unsubs = [unsubCustomers, unsubServiceOrders];
+    } catch (err) {
+      console.warn('Error starting customers/serviceOrders Firestore listeners:', err);
+    }
+
+    return () => {
+      unsubs.forEach((u) => {
+        try {
+          u();
+        } catch {}
+      });
+    };
+  }, [needsCustomerAndWorkshopSync]);
+
   // Staff-only internal Firestore listeners (skipped for public storefront visitors to save bandwidth & Firestore read quota)
   useEffect(() => {
     if (!isStaff) return;
 
     let staffUnsubs: Array<() => void> = [];
     try {
+        // Lightweight invoice counter sync (1 document max) when full sales history isn't requested yet
+        if (!salesHistoryRequestedRef.current) {
+          fetchLatestInvoiceSequenceFromFirestore()
+            .then((seq) => bumpLatestInvoiceSeq(seq))
+            .catch(() => {});
+        }
+
+        // Real-time online orders listener (staff-only)
+        const unsubOnlineOrders = subscribeToOnlineOrders((firestoreOrders, meta) => {
+          if (!Array.isArray(firestoreOrders)) return;
+          const delSet = new Set(deletedIdsRef.current.onlineOrders);
+          firestoreOrders.forEach((o) => {
+            if (delSet.has(o.id) || DEMO_ONLINE_ORDER_IDS.has(o.id)) {
+              removeOnlineOrderFromFirestore(o.id).catch(() => {});
+            }
+          });
+          const cleanOrders = firestoreOrders.filter(
+            (o) => !DEMO_ONLINE_ORDER_IDS.has(o.id) && !delSet.has(o.id)
+          );
+
+          const remoteIdSet = new Set(cleanOrders.map((o) => o.id));
+          const prevSeen = seenFirestoreIdsRef.current.onlineOrders;
+          const isServerConfirmed = !meta?.fromCache && !meta?.hasPendingWrites;
+
+          setOnlineOrders((prev) => {
+            const unsyncedLocal = prev.filter(
+              (o) =>
+                !DEMO_ONLINE_ORDER_IDS.has(o.id) &&
+                !delSet.has(o.id) &&
+                !remoteIdSet.has(o.id) &&
+                (!isServerConfirmed || !prevSeen.has(o.id))
+            );
+            if (unsyncedLocal.length > 0 && isServerConfirmed) {
+              queueMicrotask(() => {
+                unsyncedLocal.forEach((o) => syncOnlineOrderToFirestore(o).catch(() => {}));
+              });
+            }
+            const merged = [...cleanOrders, ...unsyncedLocal].sort((a, b) =>
+              (b.createdAt || '').localeCompare(a.createdAt || '')
+            );
+            onlineOrdersRef.current = merged;
+            return merged;
+          });
+
+          if (isServerConfirmed) {
+            seenFirestoreIdsRef.current.onlineOrders = remoteIdSet;
+            firestoreSyncedFlags.current.onlineOrders = true;
+          }
+          setFirebaseSyncStatus('synced');
+        });
+
         // 7. Real-time technicians listener
         const unsubTechnicians = subscribeToTechnicians((firestoreTechs, meta) => {
           if (!Array.isArray(firestoreTechs)) return;
@@ -5157,6 +5175,7 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
         });
 
         staffUnsubs = [
+          unsubOnlineOrders,
           unsubTechnicians,
           unsubCommissions,
           unsubPayouts,

@@ -1,8 +1,16 @@
 import { initializeApp, getApps, getApp } from 'firebase/app';
 import { getAuth } from 'firebase/auth';
-import { getFirestore, doc, getDocFromServer } from 'firebase/firestore';
+import {
+  getFirestore,
+  initializeFirestore,
+  persistentLocalCache,
+  persistentMultipleTabManager,
+  doc,
+  getDocFromServer,
+} from 'firebase/firestore';
 import firebaseConfig from '../firebase-applet-config.json';
 import fallbackFirestoreConfig from './firebase-firestore-config.json';
+import driveOAuthConfig from './firebase-drive-oauth-config.json';
 
 export enum OperationType {
   CREATE = 'create',
@@ -26,7 +34,7 @@ export interface FirestoreErrorInfo {
   };
 }
 
-// Primary Firebase app from firebase-applet-config.json (used for Google Sign-In / Google Drive OAuth)
+// Primary Firebase app from firebase-applet-config.json
 const primaryApp = getApps().some((a) => a.name === '[DEFAULT]')
   ? getApp()
   : initializeApp(firebaseConfig);
@@ -35,7 +43,7 @@ const hasPrimaryFirestoreDb = Boolean(
   (firebaseConfig as { firestoreDatabaseId?: string }).firestoreDatabaseId
 );
 
-// Preserve connection to the provisioned Firestore database even when OAuth uses a separate GCP project
+// Preserve connection to the provisioned Firestore database even if OAuth uses a separate GCP project
 export const activeFirestoreConfig = hasPrimaryFirestoreDb
   ? (firebaseConfig as typeof fallbackFirestoreConfig)
   : fallbackFirestoreConfig;
@@ -46,9 +54,34 @@ const firestoreApp = hasPrimaryFirestoreDb
     ? getApp('servimotos-firestore')
     : initializeApp(fallbackFirestoreConfig, 'servimotos-firestore');
 
-// CRITICAL: Always specify firestoreDatabaseId so Firestore connects to the provisioned database
-export const db = getFirestore(firestoreApp, activeFirestoreConfig.firestoreDatabaseId);
+// Dedicated Firebase app for Google Drive OAuth (preserves drive.file OAuth consent on gen-lang-client-0304240287)
+const driveOAuthApp =
+  driveOAuthConfig.projectId === primaryApp.options.projectId
+    ? primaryApp
+    : getApps().some((a) => a.name === 'servimotos-drive-oauth')
+      ? getApp('servimotos-drive-oauth')
+      : initializeApp(driveOAuthConfig, 'servimotos-drive-oauth');
+
+// CRITICAL: Enable multi-tab IndexedDB persistent cache so reloads serve cached docs and only sync deltas,
+// drastically reducing daily Firestore read units while always specifying firestoreDatabaseId.
+export const db = (() => {
+  try {
+    return initializeFirestore(
+      firestoreApp,
+      {
+        localCache: persistentLocalCache({
+          tabManager: persistentMultipleTabManager(),
+        }),
+      },
+      activeFirestoreConfig.firestoreDatabaseId
+    );
+  } catch {
+    return getFirestore(firestoreApp, activeFirestoreConfig.firestoreDatabaseId);
+  }
+})();
+
 export const auth = getAuth(primaryApp);
+export const driveAuth = getAuth(driveOAuthApp);
 
 export function logFirestoreError(
   error: unknown,
@@ -80,7 +113,7 @@ export function handleFirestoreError(
   throw new Error(JSON.stringify(errInfo));
 }
 
-// Test initial connection to Firestore
+// Test initial connection to Firestore (invoked once from AppContext on boot)
 export async function testFirestoreConnection(): Promise<boolean> {
   try {
     await getDocFromServer(doc(db, 'settings', 'test-connection'));
@@ -92,5 +125,3 @@ export async function testFirestoreConnection(): Promise<boolean> {
     return false;
   }
 }
-
-testFirestoreConnection().catch(() => {});

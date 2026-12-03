@@ -4,8 +4,8 @@ import {
   onAuthStateChanged,
   User,
 } from 'firebase/auth';
-import { auth } from '../firebase';
-import firebaseConfig from '../../firebase-applet-config.json';
+import { driveAuth as auth } from '../firebase';
+import firebaseConfig from '../firebase-drive-oauth-config.json';
 import type { StorageImageFolder } from './storageService';
 
 export const SCOPES = ['https://www.googleapis.com/auth/drive.file'] as const;

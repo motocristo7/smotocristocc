@@ -286,6 +286,44 @@ export function productTracksInventory(
   return product?.tracksInventory !== false;
 }
 
+export interface CustomerMotorcycle {
+  id: string;
+  plate: string; // Placa venezolana (normalizada en mayúsculas, ej: AE8C90G)
+  brand: string; // e.g. Bera, Empire Keeway, Yamaha, Bajaj, Honda, Suzuki
+  model: string; // e.g. SBR 150, Horse, Arsen, Outlook, FZ, TX 200
+  year?: number;
+  color: string;
+  mileage?: number; // Último kilometraje registrado
+  serialChassis?: string; // Serial de chasis / carrocería (opcional)
+  serialEngine?: string; // Serial de motor (opcional)
+  notes?: string; // Observaciones técnicas permanentes de la moto
+  createdAt: string;
+  updatedAt: string;
+}
+
+export function normalizeMotorcyclePlate(plate?: string): string {
+  return String(plate || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toUpperCase()
+    .replace(/[^A-Z0-9]/g, '');
+}
+
+const PLACEHOLDER_MOTORCYCLE_PLATES = new Set([
+  '',
+  'ASIENTO',
+  'RAPIDA',
+  'NA',
+  'SINPLACA',
+  'SIN',
+  'NONE',
+]);
+
+export function isRealMotorcyclePlate(plate?: string): boolean {
+  const norm = normalizeMotorcyclePlate(plate);
+  return norm.length >= 3 && !PLACEHOLDER_MOTORCYCLE_PLATES.has(norm);
+}
+
 export interface Customer {
   id: string;
   name: string;
@@ -295,6 +333,7 @@ export interface Customer {
   state?: string; // Estado de Venezuela
   city?: string; // Ciudad de Venezuela
   address?: string;
+  motorcycles?: CustomerMotorcycle[]; // Motocicletas registradas de este cliente
   createdAt: string;
   notes?: string;
 }
@@ -306,6 +345,8 @@ export interface Motorcycle {
   year?: number;
   color: string;
   mileage: number; // Kilometraje
+  serialChassis?: string;
+  serialEngine?: string;
 }
 
 export interface SaleItem {
@@ -531,6 +572,7 @@ export interface ServiceOrder {
   customerName: string;
   customerPhone: string;
   customerDocument?: string;
+  motorcycleId?: string; // Referencia a CustomerMotorcycle registrada en el cliente
   motorcycle: Motorcycle;
   serviceType: WorkshopServiceType;
   fuelLevel: FuelLevel;

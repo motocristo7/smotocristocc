@@ -3,6 +3,9 @@ import {
   Product,
   productTracksInventory,
   Customer,
+  CustomerMotorcycle,
+  normalizeMotorcyclePlate,
+  isRealMotorcyclePlate,
   Sale,
   ServiceOrder,
   ServiceOrderPaymentStatus,
@@ -340,6 +343,11 @@ interface AppContextType {
   addCustomer: (customer: Omit<Customer, 'id' | 'createdAt'>) => Customer;
   updateCustomer: (id: string, updates: Partial<Customer>) => void;
   deleteCustomer: (id: string) => void;
+  upsertCustomerMotorcycle: (
+    customerId: string,
+    motoData: Omit<CustomerMotorcycle, 'id' | 'createdAt' | 'updatedAt'> & { id?: string }
+  ) => CustomerMotorcycle | null;
+  deleteCustomerMotorcycle: (customerId: string, motorcycleId: string) => void;
   getCustomerByPhone: (phone: string) => Customer | undefined;
 
   // Sales (POS & Invoicing with USD + Bs at Tasa BCV)
@@ -6162,6 +6170,91 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
     );
   };
 
+  const upsertCustomerMotorcycle = (
+    customerId: string,
+    motoData: Omit<CustomerMotorcycle, 'id' | 'createdAt' | 'updatedAt'> & { id?: string }
+  ): CustomerMotorcycle | null => {
+    const targetCustomer = customersRef.current.find((c) => c.id === customerId);
+    if (!targetCustomer) return null;
+
+    const cleanPlate = String(motoData.plate || '').trim().toUpperCase();
+    const normPlate = normalizeMotorcyclePlate(cleanPlate);
+    if (!isRealMotorcyclePlate(cleanPlate)) return null;
+
+    const now = new Date().toISOString();
+    const existingList = Array.isArray(targetCustomer.motorcycles) ? targetCustomer.motorcycles : [];
+    const existingIdx = existingList.findIndex(
+      (m) => (motoData.id && m.id === motoData.id) || normalizeMotorcyclePlate(m.plate) === normPlate
+    );
+
+    let savedMoto: CustomerMotorcycle;
+    let nextList: CustomerMotorcycle[];
+
+    if (existingIdx >= 0) {
+      const prev = existingList[existingIdx];
+      const incomingMileage = Number(motoData.mileage);
+      const nextMileage =
+        !Number.isNaN(incomingMileage) && incomingMileage > 0
+          ? incomingMileage
+          : prev.mileage;
+      const incomingYear = Number(motoData.year);
+      const nextYear =
+        !Number.isNaN(incomingYear) && incomingYear > 1950
+          ? incomingYear
+          : prev.year;
+
+      savedMoto = {
+        ...prev,
+        plate: cleanPlate || prev.plate,
+        brand: motoData.brand?.trim() || prev.brand,
+        model: motoData.model?.trim() || prev.model,
+        year: nextYear,
+        color: motoData.color?.trim() || prev.color,
+        mileage: nextMileage,
+        serialChassis:
+          motoData.serialChassis !== undefined
+            ? motoData.serialChassis.trim().toUpperCase() || undefined
+            : prev.serialChassis,
+        serialEngine:
+          motoData.serialEngine !== undefined
+            ? motoData.serialEngine.trim().toUpperCase() || undefined
+            : prev.serialEngine,
+        notes: motoData.notes !== undefined ? motoData.notes.trim() || undefined : prev.notes,
+        updatedAt: now,
+      };
+      nextList = existingList.map((m, i) => (i === existingIdx ? savedMoto : m));
+    } else {
+      const incomingMileage = Number(motoData.mileage);
+      const incomingYear = Number(motoData.year);
+      savedMoto = {
+        id: motoData.id || `moto-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        plate: cleanPlate,
+        brand: motoData.brand?.trim() || '',
+        model: motoData.model?.trim() || '',
+        year: !Number.isNaN(incomingYear) && incomingYear > 1950 ? incomingYear : undefined,
+        color: motoData.color?.trim() || '',
+        mileage: !Number.isNaN(incomingMileage) && incomingMileage > 0 ? incomingMileage : undefined,
+        serialChassis: motoData.serialChassis?.trim().toUpperCase() || undefined,
+        serialEngine: motoData.serialEngine?.trim().toUpperCase() || undefined,
+        notes: motoData.notes?.trim() || undefined,
+        createdAt: now,
+        updatedAt: now,
+      };
+      nextList = [savedMoto, ...existingList];
+    }
+
+    updateCustomer(targetCustomer.id, { motorcycles: nextList });
+    return savedMoto;
+  };
+
+  const deleteCustomerMotorcycle = (customerId: string, motorcycleId: string) => {
+    const targetCustomer = customersRef.current.find((c) => c.id === customerId);
+    if (!targetCustomer) return;
+    const existingList = Array.isArray(targetCustomer.motorcycles) ? targetCustomer.motorcycles : [];
+    const nextList = existingList.filter((m) => m.id !== motorcycleId);
+    updateCustomer(targetCustomer.id, { motorcycles: nextList });
+  };
+
   const getCustomerByPhone = (phone: string): Customer | undefined => {
     const cleanSearch = normalizePhoneKey(phone);
     if (!cleanSearch) return undefined;
@@ -8134,6 +8227,29 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
       }
     }
 
+    // Registrar / actualizar automáticamente la motocicleta en la ficha del cliente
+    let linkedMotorcycleId = serviceOrderFields.motorcycleId;
+    if (
+      serviceOrderFields.entryType !== 'ASIENTO' &&
+      serviceOrderFields.motorcycle &&
+      isRealMotorcyclePlate(serviceOrderFields.motorcycle.plate)
+    ) {
+      const savedMoto = upsertCustomerMotorcycle(customer.id, {
+        id: serviceOrderFields.motorcycleId,
+        plate: serviceOrderFields.motorcycle.plate,
+        brand: serviceOrderFields.motorcycle.brand,
+        model: serviceOrderFields.motorcycle.model,
+        year: serviceOrderFields.motorcycle.year,
+        color: serviceOrderFields.motorcycle.color,
+        mileage: serviceOrderFields.motorcycle.mileage,
+        serialChassis: serviceOrderFields.motorcycle.serialChassis,
+        serialEngine: serviceOrderFields.motorcycle.serialEngine,
+      });
+      if (savedMoto) {
+        linkedMotorcycleId = savedMoto.id;
+      }
+    }
+
     const newOrder: ServiceOrder = {
       ...serviceOrderFields,
       id: orderId,
@@ -8145,6 +8261,7 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
         (serviceOrderFields.customerDocument && serviceOrderFields.customerDocument.trim()) ||
         customer.documentId ||
         undefined,
+      motorcycleId: linkedMotorcycleId,
       bcvRate: rate,
       totalCost: totalCostUSD,
       totalCostBs,
@@ -8295,6 +8412,29 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
             mergedDraft.paymentStatus = summary.paymentStatus;
             mergedDraft.paidAmountUSD = summary.paidUSD;
             mergedDraft.paidAmountBs = summary.paidBs;
+          }
+
+          // Sincronizar también datos actualizados de la motocicleta con la ficha del cliente
+          if (
+            mergedDraft.entryType !== 'ASIENTO' &&
+            mergedDraft.customerId &&
+            mergedDraft.motorcycle &&
+            isRealMotorcyclePlate(mergedDraft.motorcycle.plate)
+          ) {
+            const savedMoto = upsertCustomerMotorcycle(mergedDraft.customerId, {
+              id: mergedDraft.motorcycleId,
+              plate: mergedDraft.motorcycle.plate,
+              brand: mergedDraft.motorcycle.brand,
+              model: mergedDraft.motorcycle.model,
+              year: mergedDraft.motorcycle.year,
+              color: mergedDraft.motorcycle.color,
+              mileage: mergedDraft.motorcycle.mileage,
+              serialChassis: mergedDraft.motorcycle.serialChassis,
+              serialEngine: mergedDraft.motorcycle.serialEngine,
+            });
+            if (savedMoto) {
+              mergedDraft.motorcycleId = savedMoto.id;
+            }
           }
 
           updatedOrder = mergedDraft;
@@ -15648,6 +15788,8 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
         addCustomer,
         updateCustomer,
         deleteCustomer,
+        upsertCustomerMotorcycle,
+        deleteCustomerMotorcycle,
         getCustomerByPhone,
         sales,
         createSale,

@@ -209,6 +209,7 @@ export const SalesDatabaseView: React.FC = () => {
   const [editCustomerName, setEditCustomerName] = useState('');
   const [editCustomerPhone, setEditCustomerPhone] = useState('');
   const [editCustomerDocument, setEditCustomerDocument] = useState('');
+  const [editCreditDays, setEditCreditDays] = useState<string>('15');
   const [editCreditDueDate, setEditCreditDueDate] = useState('');
   const [editNotes, setEditNotes] = useState('');
   const [editPaymentMethod, setEditPaymentMethod] = useState<PaymentMethod>('Pago Móvil');
@@ -683,11 +684,34 @@ export const SalesDatabaseView: React.FC = () => {
           ? Math.round(Number(sale.totalBs) * 100) / 100
           : Math.round(sale.total * saleRate * 100) / 100;
 
+    const parseLocalDateSale = (dateStr: string): Date => {
+      const ymd = dateStr.trim().match(/^(\d{4})-(\d{2})-(\d{2})$/);
+      if (ymd) return new Date(Number(ymd[1]), Number(ymd[2]) - 1, Number(ymd[3]));
+      const p = new Date(dateStr);
+      return Number.isNaN(p.getTime())
+        ? new Date()
+        : new Date(p.getFullYear(), p.getMonth(), p.getDate());
+    };
+    const inferredCreditDays =
+      sale.creditDays && sale.creditDays > 0
+        ? sale.creditDays
+        : sale.creditDueDate
+          ? Math.max(
+              1,
+              Math.round(
+                (parseLocalDateSale(sale.creditDueDate).getTime() -
+                  parseLocalDateSale(sale.createdAt).getTime()) /
+                  (1000 * 60 * 60 * 24)
+              )
+            )
+          : 15;
+
     setEditSaleModal(sale);
     setEditCustomerId('');
     setEditCustomerName(sale.customerName || '');
     setEditCustomerPhone(sale.customerPhone === 'N/A' ? '' : sale.customerPhone || '');
     setEditCustomerDocument(sale.customerDocument || '');
+    setEditCreditDays(String(inferredCreditDays));
     setEditCreditDueDate(sale.creditDueDate || '');
     setEditNotes(sale.notes || '');
     setEditPaymentMethod(initialMethod);
@@ -1095,11 +1119,22 @@ export const SalesDatabaseView: React.FC = () => {
       .filter((c) => c.delta < 0)
       .reduce((s, c) => s + Math.abs(c.delta), 0);
 
+    const hasCreditTerm =
+      editSaleModal.paymentType === 'CREDITO' ||
+      editSaleModal.paymentType === 'APARTADO' ||
+      (editIsMixto && editSplits.some((s) => s.splitType === 'CREDITO'));
+    const parsedEditCreditDays = parseInt(editCreditDays, 10);
+    const validEditCreditDays =
+      hasCreditTerm && !Number.isNaN(parsedEditCreditDays) && parsedEditCreditDays >= 1
+        ? parsedEditCreditDays
+        : undefined;
+
     const updated = updateSale(editSaleModal.id, {
       customerId: editCustomerId || undefined,
       customerName: cleanName,
       customerPhone: editCustomerPhone.trim() || 'N/A',
       customerDocument: editCustomerDocument.trim() || undefined,
+      ...(validEditCreditDays !== undefined ? { creditDays: validEditCreditDays } : {}),
       creditDueDate: editCreditDueDate || undefined,
       notes: editNotes.trim() || undefined,
       ...(editItemsTouched
@@ -3916,42 +3951,106 @@ export const SalesDatabaseView: React.FC = () => {
                   </div>
                 </div>
 
-                <div className="grid grid-cols-2 gap-3">
-                  {(editSaleModal.paymentType === 'CREDITO' ||
-                    editSaleModal.paymentType === 'APARTADO' ||
-                    (editIsMixto && editSplits.some((s) => s.splitType === 'CREDITO'))) && (
-                    <div>
-                      <label className="block text-xs font-semibold text-slate-700 mb-1">
-                        {editSaleModal.paymentType === 'APARTADO' ? 'Fecha Límite de Retiro' : 'Fecha de Vencimiento'}
-                      </label>
-                      <input
-                        type="date"
-                        value={editCreditDueDate}
-                        onChange={(e) => setEditCreditDueDate(e.target.value)}
-                        className="w-full p-2.5 rounded-xl border border-slate-300 bg-slate-50 font-mono"
-                      />
+                {(editSaleModal.paymentType === 'CREDITO' ||
+                  editSaleModal.paymentType === 'APARTADO' ||
+                  (editIsMixto && editSplits.some((s) => s.splitType === 'CREDITO'))) && (
+                  <div className="bg-amber-50/70 border border-amber-200 rounded-xl p-3 space-y-2">
+                    <div className="flex items-center justify-between gap-2 flex-wrap">
+                      <span className="text-xs font-bold text-amber-950">
+                        {editSaleModal.paymentType === 'APARTADO'
+                          ? 'Plazo de Apartado (Días)'
+                          : 'Días de Crédito y Vencimiento'}
+                      </span>
+                      <div className="flex items-center gap-1 flex-wrap">
+                        {[7, 15, 30, 45, 60].map((d) => (
+                          <button
+                            key={d}
+                            type="button"
+                            onClick={() => {
+                              setEditCreditDays(String(d));
+                              const base = new Date(editSaleModal.createdAt);
+                              const localBase = new Date(base.getFullYear(), base.getMonth(), base.getDate());
+                              localBase.setDate(localBase.getDate() + d);
+                              const ymd = `${localBase.getFullYear()}-${String(localBase.getMonth() + 1).padStart(2, '0')}-${String(localBase.getDate()).padStart(2, '0')}`;
+                              setEditCreditDueDate(ymd);
+                            }}
+                            className={`px-2 py-0.5 rounded-md text-[10px] font-bold font-mono border cursor-pointer transition-colors ${
+                              parseInt(editCreditDays, 10) === d
+                                ? 'bg-amber-600 text-white border-amber-600'
+                                : 'bg-white text-amber-950 border-amber-300 hover:bg-amber-100'
+                            }`}
+                          >
+                            {d}d
+                          </button>
+                        ))}
+                      </div>
                     </div>
-                  )}
-                  <div
-                    className={
-                      editSaleModal.paymentType === 'CREDITO' ||
-                      editSaleModal.paymentType === 'APARTADO' ||
-                      (editIsMixto && editSplits.some((s) => s.splitType === 'CREDITO'))
-                        ? ''
-                        : 'col-span-2'
-                    }
-                  >
-                    <label className="block text-xs font-semibold text-slate-700 mb-1">
-                      Notas
-                    </label>
-                    <input
-                      type="text"
-                      value={editNotes}
-                      onChange={(e) => setEditNotes(e.target.value)}
-                      placeholder="Observación opcional..."
-                      className="w-full p-2.5 rounded-xl border border-slate-300 bg-slate-50"
-                    />
+
+                    <div className="grid grid-cols-2 gap-3">
+                      <div>
+                        <label className="block text-[11px] font-semibold text-slate-700 mb-1">
+                          Días de Crédito
+                        </label>
+                        <input
+                          type="number"
+                          min={1}
+                          max={365}
+                          value={editCreditDays}
+                          onChange={(e) => {
+                            const val = e.target.value;
+                            setEditCreditDays(val);
+                            const n = parseInt(val, 10);
+                            if (!Number.isNaN(n) && n >= 1) {
+                              const base = new Date(editSaleModal.createdAt);
+                              const localBase = new Date(base.getFullYear(), base.getMonth(), base.getDate());
+                              localBase.setDate(localBase.getDate() + n);
+                              const ymd = `${localBase.getFullYear()}-${String(localBase.getMonth() + 1).padStart(2, '0')}-${String(localBase.getDate()).padStart(2, '0')}`;
+                              setEditCreditDueDate(ymd);
+                            }
+                          }}
+                          className="w-full p-2.5 rounded-xl border border-amber-300 bg-white font-mono font-bold text-slate-900"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[11px] font-semibold text-slate-700 mb-1">
+                          {editSaleModal.paymentType === 'APARTADO' ? 'Fecha Límite de Retiro' : 'Fecha de Vencimiento'}
+                        </label>
+                        <input
+                          type="date"
+                          value={editCreditDueDate}
+                          onChange={(e) => {
+                            const nextDate = e.target.value;
+                            setEditCreditDueDate(nextDate);
+                            const m = nextDate.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+                            if (m) {
+                              const base = new Date(editSaleModal.createdAt);
+                              const localBase = new Date(base.getFullYear(), base.getMonth(), base.getDate());
+                              const due = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+                              const diff = Math.max(
+                                1,
+                                Math.round((due.getTime() - localBase.getTime()) / (1000 * 60 * 60 * 24))
+                              );
+                              setEditCreditDays(String(diff));
+                            }
+                          }}
+                          className="w-full p-2.5 rounded-xl border border-amber-300 bg-white font-mono text-slate-900"
+                        />
+                      </div>
+                    </div>
                   </div>
+                )}
+
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    Notas
+                  </label>
+                  <input
+                    type="text"
+                    value={editNotes}
+                    onChange={(e) => setEditNotes(e.target.value)}
+                    placeholder="Observación opcional..."
+                    className="w-full p-2.5 rounded-xl border border-slate-300 bg-slate-50"
+                  />
                 </div>
               </div>
                   </div>

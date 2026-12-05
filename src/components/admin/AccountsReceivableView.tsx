@@ -102,6 +102,7 @@ export const AccountsReceivableView: React.FC = () => {
   const [editCustomerName, setEditCustomerName] = useState('');
   const [editCustomerPhone, setEditCustomerPhone] = useState('');
   const [editCustomerDocument, setEditCustomerDocument] = useState('');
+  const [editCreditDays, setEditCreditDays] = useState<string>('15');
   const [editCreditDueDate, setEditCreditDueDate] = useState('');
   const [editNotes, setEditNotes] = useState('');
 
@@ -115,15 +116,50 @@ export const AccountsReceivableView: React.FC = () => {
     setTimeout(() => setToastState(null), 4000);
   };
 
+  // Timezone-safe date helpers for credit days & due date calculation
+  const parseLocalDate = (dateStr: string): Date => {
+    const ymd = dateStr.trim().match(/^(\d{4})-(\d{2})-(\d{2})$/);
+    if (ymd) {
+      return new Date(Number(ymd[1]), Number(ymd[2]) - 1, Number(ymd[3]));
+    }
+    const parsed = new Date(dateStr);
+    if (Number.isNaN(parsed.getTime())) {
+      const now = new Date();
+      return new Date(now.getFullYear(), now.getMonth(), now.getDate());
+    }
+    return new Date(parsed.getFullYear(), parsed.getMonth(), parsed.getDate());
+  };
+
+  const formatDateYMD = (d: Date): string => {
+    const y = d.getFullYear();
+    const m = String(d.getMonth() + 1).padStart(2, '0');
+    const day = String(d.getDate()).padStart(2, '0');
+    return `${y}-${m}-${day}`;
+  };
+
+  const computeDueDateFromSale = (createdAt: string, days: number): string => {
+    const base = parseLocalDate(createdAt);
+    base.setDate(base.getDate() + Math.max(1, Math.round(days)));
+    return formatDateYMD(base);
+  };
+
+  const computeCreditDaysFromDueDate = (createdAt: string, dueYmd: string): number | null => {
+    if (!dueYmd) return null;
+    const base = parseLocalDate(createdAt);
+    const due = parseLocalDate(dueYmd);
+    const diffDays = Math.round((due.getTime() - base.getTime()) / (1000 * 60 * 60 * 24));
+    return Math.max(1, diffDays);
+  };
+
   // Helper for overdue calculation
   const getDaysDiff = (dueDateStr?: string): { days: number; isOverdue: boolean; label: string } => {
     if (!dueDateStr) return { days: 0, isOverdue: false, label: 'Sin fecha' };
     const today = new Date();
     today.setHours(0, 0, 0, 0);
-    const due = new Date(dueDateStr);
+    const due = parseLocalDate(dueDateStr);
     due.setHours(0, 0, 0, 0);
     const diffTime = due.getTime() - today.getTime();
-    const diffDays = Math.ceil(diffTime / (1000 * 60 * 60 * 24));
+    const diffDays = Math.round(diffTime / (1000 * 60 * 60 * 24));
 
     if (diffDays < 0) {
       return { days: diffDays, isOverdue: true, label: `⚠️ Vencido hace ${Math.abs(diffDays)} día(s)` };
@@ -465,16 +501,41 @@ export const AccountsReceivableView: React.FC = () => {
     }
   };
 
-  // Edit sale customer & metadata handler
+  // Edit sale customer & credit term metadata handler
   const handleOpenEditSaleModal = (sale: Sale, e?: React.MouseEvent) => {
     if (e) e.stopPropagation();
+    const inferredDays =
+      sale.creditDays && sale.creditDays > 0
+        ? sale.creditDays
+        : (sale.creditDueDate ? computeCreditDaysFromDueDate(sale.createdAt, sale.creditDueDate) : null) || 15;
     setEditSaleModal(sale);
     setEditCustomerId('');
     setEditCustomerName(sale.customerName || '');
     setEditCustomerPhone(sale.customerPhone === 'N/A' ? '' : sale.customerPhone || '');
     setEditCustomerDocument(sale.customerDocument || '');
-    setEditCreditDueDate(sale.creditDueDate || '');
+    setEditCreditDays(String(inferredDays));
+    setEditCreditDueDate(
+      sale.creditDueDate || computeDueDateFromSale(sale.createdAt, inferredDays)
+    );
     setEditNotes(sale.notes || '');
+  };
+
+  const handleEditCreditDaysChange = (rawVal: string) => {
+    setEditCreditDays(rawVal);
+    if (!editSaleModal) return;
+    const parsed = parseInt(rawVal, 10);
+    if (!Number.isNaN(parsed) && parsed >= 1) {
+      setEditCreditDueDate(computeDueDateFromSale(editSaleModal.createdAt, parsed));
+    }
+  };
+
+  const handleEditCreditDueDateChange = (nextDate: string) => {
+    setEditCreditDueDate(nextDate);
+    if (!editSaleModal || !nextDate) return;
+    const computedDays = computeCreditDaysFromDueDate(editSaleModal.createdAt, nextDate);
+    if (computedDays !== null) {
+      setEditCreditDays(String(computedDays));
+    }
   };
 
   const handleSaveEditedSale = (e: React.FormEvent) => {
@@ -486,17 +547,35 @@ export const AccountsReceivableView: React.FC = () => {
       return;
     }
 
+    const parsedDays = parseInt(editCreditDays, 10);
+    if (Number.isNaN(parsedDays) || parsedDays < 1) {
+      showToast('Ingresa un plazo válido de días de crédito (mínimo 1 día).', 'error');
+      return;
+    }
+
+    const resolvedDueDate =
+      editCreditDueDate || computeDueDateFromSale(editSaleModal.createdAt, parsedDays);
+    const cleanPhone = editCustomerPhone.trim() || 'N/A';
+    const cleanDoc = editCustomerDocument.trim() || undefined;
+    const identityChanged =
+      cleanName !== (editSaleModal.customerName || '') ||
+      cleanPhone !== (editSaleModal.customerPhone || 'N/A') ||
+      (cleanDoc || '') !== (editSaleModal.customerDocument || '');
+
     updateSale(editSaleModal.id, {
       customerId: editCustomerId || undefined,
       customerName: cleanName,
-      customerPhone: editCustomerPhone.trim() || 'N/A',
-      customerDocument: editCustomerDocument.trim() || undefined,
-      creditDueDate: editCreditDueDate || undefined,
+      customerPhone: cleanPhone,
+      customerDocument: cleanDoc,
+      creditDays: parsedDays,
+      creditDueDate: resolvedDueDate,
       notes: editNotes.trim() || undefined,
-      reassignCustomer: !editCustomerId,
+      reassignCustomer: !editCustomerId && identityChanged,
     });
 
-    showToast(`Factura ${editSaleModal.invoiceNumber} actualizada y asignada a ${cleanName}`);
+    showToast(
+      `Factura ${editSaleModal.invoiceNumber} actualizada · Plazo: ${parsedDays} día(s) (Vence ${resolvedDueDate})`
+    );
     setEditSaleModal(null);
   };
 
@@ -1210,9 +1289,15 @@ export const AccountsReceivableView: React.FC = () => {
                                 <span className="text-[11px] text-slate-500 font-mono">
                                   Emitida: {new Date(sale.createdAt).toLocaleDateString('es-VE')}
                                 </span>
-                                <span className="bg-slate-100 text-slate-700 text-[10px] font-bold px-2 py-0.5 rounded font-mono">
-                                  Plazo: {sale.creditDays || 15} días
-                                </span>
+                                <button
+                                  type="button"
+                                  onClick={(e) => handleOpenEditSaleModal(sale, e)}
+                                  className="inline-flex items-center gap-1 bg-slate-100 hover:bg-amber-100 text-slate-700 hover:text-amber-950 border border-slate-200 hover:border-amber-300 text-[10px] font-bold px-2 py-0.5 rounded font-mono cursor-pointer transition-colors"
+                                  title="Haz clic para editar los días de crédito y fecha de vencimiento"
+                                >
+                                  <span>Plazo: {sale.creditDays || 15} días</span>
+                                  <Edit2 className="w-2.5 h-2.5 opacity-75" />
+                                </button>
                               </div>
 
                               <div className="flex items-center gap-2">
@@ -1364,15 +1449,15 @@ export const AccountsReceivableView: React.FC = () => {
                             <div className="pt-2 flex flex-wrap items-center justify-between gap-2 border-t border-slate-100">
                               {/* Left Side: Editar / Anular / Eliminar */}
                               <div className="flex items-center gap-1.5 flex-wrap">
-                                {/* Botón Editar Cliente / Factura */}
+                                {/* Botón Editar Cliente / Plazo */}
                                 <button
                                   type="button"
                                   onClick={(e) => handleOpenEditSaleModal(sale, e)}
                                   className="px-2.5 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-800 border border-slate-300 rounded-lg text-xs font-bold flex items-center gap-1 cursor-pointer transition-colors"
-                                  title="Corregir el cliente o datos de esta factura"
+                                  title="Editar días de crédito, fecha de vencimiento o datos del cliente"
                                 >
                                   <Edit2 className="w-3.5 h-3.5 text-slate-700" />
-                                  <span>Editar Cliente</span>
+                                  <span>Editar / Plazo</span>
                                 </button>
 
                                 {/* Botón Anular Cuenta */}
@@ -1848,7 +1933,7 @@ export const AccountsReceivableView: React.FC = () => {
               <div className="flex items-center gap-2">
                 <Edit2 className="w-5 h-5 text-amber-400" />
                 <div>
-                  <h3 className="font-bold text-sm">Editar Cliente / Factura</h3>
+                  <h3 className="font-bold text-sm">Editar Cuenta por Cobrar / Plazo</h3>
                   <span className="text-[11px] text-slate-300 font-mono">
                     {editSaleModal.invoiceNumber} · {formatUSD(editSaleModal.total)}
                   </span>
@@ -1957,30 +2042,82 @@ export const AccountsReceivableView: React.FC = () => {
                 </div>
               </div>
 
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">
-                    Fecha de Vencimiento
+              {/* Plazo de Crédito (Días) y Fecha de Vencimiento sincronizados */}
+              <div className="bg-amber-50/70 border border-amber-200 rounded-xl p-3 space-y-2.5">
+                <div className="flex items-center justify-between gap-2 flex-wrap">
+                  <label className="text-xs font-bold text-amber-950 flex items-center gap-1.5">
+                    <Clock className="w-3.5 h-3.5 text-amber-600" />
+                    <span>Plazo de Crédito (Días) *</span>
                   </label>
-                  <input
-                    type="date"
-                    value={editCreditDueDate}
-                    onChange={(e) => setEditCreditDueDate(e.target.value)}
-                    className="w-full p-2.5 rounded-xl border border-slate-300 bg-slate-50 font-mono"
-                  />
+                  <span className="text-[10px] font-mono text-amber-800">
+                    Emitida: {new Date(editSaleModal.createdAt).toLocaleDateString('es-VE')}
+                  </span>
                 </div>
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">
-                    Notas
-                  </label>
-                  <input
-                    type="text"
-                    value={editNotes}
-                    onChange={(e) => setEditNotes(e.target.value)}
-                    placeholder="Observación opcional..."
-                    className="w-full p-2.5 rounded-xl border border-slate-300 bg-slate-50"
-                  />
+
+                <div className="flex items-center gap-1.5 flex-wrap">
+                  {[7, 15, 30, 45, 60].map((d) => (
+                    <button
+                      key={d}
+                      type="button"
+                      onClick={() => handleEditCreditDaysChange(String(d))}
+                      className={`px-2.5 py-1 rounded-lg text-[11px] font-bold font-mono border transition-colors cursor-pointer ${
+                        parseInt(editCreditDays, 10) === d
+                          ? 'bg-amber-600 text-white border-amber-600 shadow-2xs'
+                          : 'bg-white text-amber-950 border-amber-300 hover:bg-amber-100'
+                      }`}
+                    >
+                      {d} días
+                    </button>
+                  ))}
                 </div>
+
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-[11px] font-semibold text-slate-700 mb-1">
+                      Días de Crédito
+                    </label>
+                    <input
+                      type="number"
+                      min={1}
+                      max={365}
+                      required
+                      value={editCreditDays}
+                      onChange={(e) => handleEditCreditDaysChange(e.target.value)}
+                      placeholder="Ej. 15"
+                      className="w-full p-2.5 rounded-xl border border-amber-300 bg-white font-mono font-bold text-slate-900 focus:outline-hidden focus:ring-2 focus:ring-amber-500/30"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-semibold text-slate-700 mb-1">
+                      Fecha de Vencimiento
+                    </label>
+                    <input
+                      type="date"
+                      value={editCreditDueDate}
+                      onChange={(e) => handleEditCreditDueDateChange(e.target.value)}
+                      className="w-full p-2.5 rounded-xl border border-amber-300 bg-white font-mono text-slate-900 focus:outline-hidden focus:ring-2 focus:ring-amber-500/30"
+                    />
+                  </div>
+                </div>
+
+                {editCreditDueDate && (
+                  <p className="text-[11px] font-medium text-amber-900">
+                    Estado calculado: <strong>{getDaysDiff(editCreditDueDate).label}</strong>
+                  </p>
+                )}
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  Notas
+                </label>
+                <input
+                  type="text"
+                  value={editNotes}
+                  onChange={(e) => setEditNotes(e.target.value)}
+                  placeholder="Observación opcional..."
+                  className="w-full p-2.5 rounded-xl border border-slate-300 bg-slate-50"
+                />
               </div>
 
               <div className="pt-2 flex items-center justify-end gap-2 border-t border-slate-200">

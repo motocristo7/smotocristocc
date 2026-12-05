@@ -403,6 +403,7 @@ export const TreasuryFinanceView: React.FC = () => {
     markCommitmentPaidFromAccount,
     recordTreasuryMovement,
     recordUsdtPurchase,
+    recordUsdtSale,
     recordBankTransfer,
     updateTreasuryMovement,
     deleteTreasuryMovement,
@@ -496,9 +497,9 @@ export const TreasuryFinanceView: React.FC = () => {
   const [reservingCommitment, setReservingCommitment] = useState<TreasuryCommitment | null>(null);
   const [reserveInput, setReserveInput] = useState('');
 
-  // New Movement Modal (Registrar Nuevo Gasto, Ingreso o Compra/Ingreso de USDT)
+  // New Movement Modal (Registrar Nuevo Gasto, Ingreso, Compra o Venta de USDT)
   const [isMovementModalOpen, setIsMovementModalOpen] = useState(false);
-  const [movType, setMovType] = useState<'INGRESO' | 'GASTO' | 'COMPRA_USDT'>('GASTO');
+  const [movType, setMovType] = useState<'INGRESO' | 'GASTO' | 'COMPRA_USDT' | 'VENTA_USDT'>('GASTO');
   const [movAccountId, setMovAccountId] = useState('');
   const [movDate, setMovDate] = useState(todayStr);
   const [movCategory, setMovCategory] = useState('Servicios Básicos');
@@ -523,6 +524,15 @@ export const TreasuryFinanceView: React.FC = () => {
   const [usdtDate, setUsdtDate] = useState(todayStr);
   const [usdtReference, setUsdtReference] = useState('');
   const [usdtNotes, setUsdtNotes] = useState('');
+
+  // Vender USDT (Venta de USDT desde Binance / Billetera sumando el dinero a una cuenta de tesorería)
+  const [usdtSaleSourceAccountId, setUsdtSaleSourceAccountId] = useState('');
+  const [usdtSaleTargetAccountId, setUsdtSaleTargetAccountId] = useState('');
+  const [usdtSoldInput, setUsdtSoldInput] = useState('');
+  const [usdtReceivedInput, setUsdtReceivedInput] = useState('');
+  const [usdtSaleDate, setUsdtSaleDate] = useState(todayStr);
+  const [usdtSaleReference, setUsdtSaleReference] = useState('');
+  const [usdtSaleNotes, setUsdtSaleNotes] = useState('');
 
   // Transferencia entre Bancos Nacionales (con comisión opcional descontada en origen)
   const [isBankTransferModalOpen, setIsBankTransferModalOpen] = useState(false);
@@ -1358,6 +1368,53 @@ export const TreasuryFinanceView: React.FC = () => {
     setIsMovementModalOpen(true);
   };
 
+  const prepareUsdtSaleDefaults = (
+    accountsList: TreasuryAccount[],
+    preferredSourceAccountId?: string,
+    prefillUsdtAmount?: string
+  ) => {
+    const walletCandidates = accountsList.filter(
+      (a) => a.group === 'BILLETERA_DIVISAS' || a.currency === 'USDT'
+    );
+    const chosenSource =
+      (preferredSourceAccountId &&
+        accountsList.find((a) => a.id === preferredSourceAccountId)) ||
+      walletCandidates.find((a) => a.currency === 'USDT') ||
+      walletCandidates[0] ||
+      null;
+
+    const targetCandidates = accountsList.filter((a) => a.id !== chosenSource?.id);
+    const chosenTarget =
+      targetCandidates.find((a) => a.currency === 'BS' && a.group === 'BANCO_NACIONAL') ||
+      targetCandidates.find((a) => a.currency === 'BS') ||
+      targetCandidates[0] ||
+      null;
+
+    setUsdtSaleSourceAccountId(chosenSource?.id || '');
+    setUsdtSaleTargetAccountId(chosenTarget?.id || '');
+    setUsdtSoldInput(prefillUsdtAmount ?? '');
+    setUsdtReceivedInput('');
+    setUsdtSaleDate(todayStr);
+    setUsdtSaleReference('');
+    setUsdtSaleNotes('');
+  };
+
+  const openUsdtSaleModal = (
+    preferredSourceAccountId?: string,
+    prefillUsdtAmount?: string
+  ) => {
+    let accounts = treasuryAccounts;
+    if (accounts.length === 0) {
+      accounts = initializeDefaultTreasuryAccounts();
+    }
+    prepareUsdtSaleDefaults(accounts, preferredSourceAccountId, prefillUsdtAmount);
+    setMovType('VENTA_USDT');
+    setMovError('');
+    setShowInlineNewMovCat(false);
+    setInlineNewMovCatName('');
+    setIsMovementModalOpen(true);
+  };
+
   const handleQuickCreateBinanceWallet = () => {
     const created = addTreasuryAccount({
       name: 'Binance USDT',
@@ -1368,14 +1425,21 @@ export const TreasuryFinanceView: React.FC = () => {
       notes: 'Billetera digital USDT',
     });
     setUsdtTargetAccountId(created.id);
+    setUsdtSaleSourceAccountId(created.id);
     if (usdtSourceAccountId === created.id) {
       const altSource = treasuryAccounts.find((a) => a.id !== created.id);
       setUsdtSourceAccountId(altSource?.id || '');
     }
+    if (usdtSaleTargetAccountId === created.id) {
+      const altTarget = treasuryAccounts.find((a) => a.id !== created.id);
+      setUsdtSaleTargetAccountId(altTarget?.id || '');
+    }
     showBanner('success', `Billetera "${created.name}" creada y seleccionada.`);
   };
 
-  const openMovementModal = (defaultType: 'INGRESO' | 'GASTO' | 'COMPRA_USDT' = 'GASTO') => {
+  const openMovementModal = (
+    defaultType: 'INGRESO' | 'GASTO' | 'COMPRA_USDT' | 'VENTA_USDT' = 'GASTO'
+  ) => {
     let accounts = treasuryAccounts;
     if (accounts.length === 0) {
       accounts = initializeDefaultTreasuryAccounts();
@@ -1398,6 +1462,7 @@ export const TreasuryFinanceView: React.FC = () => {
     setMovIsSalaryAdvance(false);
     setMovLinkedCommitmentId('');
     prepareUsdtPurchaseDefaults(accounts);
+    prepareUsdtSaleDefaults(accounts);
     setMovError('');
     setShowInlineNewMovCat(false);
     setInlineNewMovCatName('');
@@ -1575,6 +1640,73 @@ export const TreasuryFinanceView: React.FC = () => {
       return;
     }
 
+    if (movType === 'VENTA_USDT') {
+      if (!usdtSaleSourceAccountId) {
+        setMovError('Selecciona la billetera Binance / USDT de donde vendiste los USDT');
+        return;
+      }
+      if (!usdtSaleTargetAccountId) {
+        setMovError('Selecciona la cuenta de tesorería a la que cayó el dinero');
+        return;
+      }
+      if (usdtSaleSourceAccountId === usdtSaleTargetAccountId) {
+        setMovError('La billetera USDT y la cuenta destino deben ser diferentes');
+        return;
+      }
+      const soldUsdtVal = parseFloat(usdtSoldInput);
+      if (!soldUsdtVal || isNaN(soldUsdtVal) || soldUsdtVal <= 0) {
+        setMovError('Ingresa cuántos USDT vendiste (mayor a 0)');
+        return;
+      }
+      const receivedVal = parseFloat(usdtReceivedInput);
+      const targetAcc = treasuryAccounts.find((a) => a.id === usdtSaleTargetAccountId);
+      const receivedCurrency: 'BS' | 'USD' = targetAcc?.currency === 'BS' ? 'BS' : 'USD';
+      if (!receivedVal || isNaN(receivedVal) || receivedVal <= 0) {
+        setMovError(
+          receivedCurrency === 'BS'
+            ? 'Ingresa cuántos Bolívares cayeron en la cuenta (mayor a 0)'
+            : 'Ingresa el monto en Dólares que cayó en la cuenta (mayor a 0)'
+        );
+        return;
+      }
+
+      const res = recordUsdtSale({
+        date: usdtSaleDate || todayStr,
+        sourceAccountId: usdtSaleSourceAccountId,
+        targetAccountId: usdtSaleTargetAccountId,
+        soldUsdt: soldUsdtVal,
+        receivedAmount: receivedVal,
+        receivedCurrency,
+        bcvRate,
+        reference: usdtSaleReference.trim() || undefined,
+        notes: usdtSaleNotes.trim() || undefined,
+      });
+
+      if (res) {
+        setQuickUsdtCardInput('');
+        const receivedFormatted =
+          res.receivedCurrency === 'BS' ? formatBs(receivedVal) : formatUSD(receivedVal);
+        const rateText =
+          res.effectiveUsdtRate > 0
+            ? ` (Tasa: Bs. ${res.effectiveUsdtRate.toLocaleString('es-VE', {
+                minimumFractionDigits: 2,
+                maximumFractionDigits: 2,
+              })}/USDT)`
+            : '';
+        showBanner(
+          'success',
+          `Venta de ${soldUsdtVal.toLocaleString('es-VE', {
+            minimumFractionDigits: 2,
+            maximumFractionDigits: 2,
+          })} USDT desde ${res.sourceAccount.name} · Ingresó ${receivedFormatted} en ${res.targetAccount.name}${rateText}.`
+        );
+        setIsMovementModalOpen(false);
+      } else {
+        setMovError('No se pudo registrar la venta de USDT. Verifica las cuentas y montos.');
+      }
+      return;
+    }
+
     if (!movAccountId) {
       setMovError('Selecciona una cuenta afectada');
       return;
@@ -1706,6 +1838,79 @@ export const TreasuryFinanceView: React.FC = () => {
     usdtPurchasedInput,
     usdtSourceAccountId,
     usdtTargetAccountId,
+    treasuryAccounts,
+    bcvRate,
+  ]);
+
+  const usdtSaleTargetCandidates = useMemo(() => {
+    return [...treasuryAccounts]
+      .filter((a) => a.id !== usdtSaleSourceAccountId)
+      .sort((a, b) => {
+        const score = (acc: TreasuryAccount) =>
+          acc.currency === 'BS' && acc.group === 'BANCO_NACIONAL'
+            ? 0
+            : acc.currency === 'BS'
+              ? 1
+              : acc.group === 'EFECTIVO'
+                ? 2
+                : 3;
+        return score(a) - score(b);
+      });
+  }, [treasuryAccounts, usdtSaleSourceAccountId]);
+
+  const usdtSalePreview = useMemo(() => {
+    const soldUsdt = parseFloat(usdtSoldInput || '0');
+    const receivedVal = parseFloat(usdtReceivedInput || '0');
+    const validSoldUsdt =
+      !isNaN(soldUsdt) && soldUsdt > 0 ? Math.round(soldUsdt * 100) / 100 : 0;
+    const validReceived =
+      !isNaN(receivedVal) && receivedVal > 0 ? Math.round(receivedVal * 100) / 100 : 0;
+    const sourceAcc = treasuryAccounts.find((a) => a.id === usdtSaleSourceAccountId) || null;
+    const targetAcc = treasuryAccounts.find((a) => a.id === usdtSaleTargetAccountId) || null;
+    const receivedCurrency: 'BS' | 'USD' =
+      !targetAcc || targetAcc.currency === 'BS' ? 'BS' : 'USD';
+    const effectiveRate =
+      receivedCurrency === 'BS' && validReceived > 0 && validSoldUsdt > 0
+        ? Math.round((validReceived / validSoldUsdt) * 100) / 100
+        : 0;
+    const sourceDeductNative =
+      sourceAcc && validSoldUsdt > 0
+        ? sourceAcc.currency === 'BS'
+          ? receivedCurrency === 'BS'
+            ? validReceived
+            : Math.round(validReceived * bcvRate * 100) / 100
+          : validSoldUsdt
+        : 0;
+    const sourceNextNative = sourceAcc
+      ? Math.round(((Number(sourceAcc.nativeBalance) || 0) - sourceDeductNative) * 100) / 100
+      : 0;
+    const targetCreditNative =
+      targetAcc && validReceived > 0 ? validReceived : 0;
+    const targetNextNative = targetAcc
+      ? Math.round(((Number(targetAcc.nativeBalance) || 0) + targetCreditNative) * 100) / 100
+      : 0;
+    const exceedsSourceBalance = Boolean(
+      sourceAcc && sourceDeductNative > (Number(sourceAcc.nativeBalance) || 0) + 0.009
+    );
+
+    return {
+      validSoldUsdt,
+      validReceived,
+      receivedCurrency,
+      effectiveRate,
+      sourceAcc,
+      targetAcc,
+      sourceDeductNative,
+      sourceNextNative,
+      targetCreditNative,
+      targetNextNative,
+      exceedsSourceBalance,
+    };
+  }, [
+    usdtSoldInput,
+    usdtReceivedInput,
+    usdtSaleSourceAccountId,
+    usdtSaleTargetAccountId,
     treasuryAccounts,
     bcvRate,
   ]);
@@ -2340,14 +2545,24 @@ export const TreasuryFinanceView: React.FC = () => {
                                 </button>
                               )}
                               {grp.group === 'BILLETERA_DIVISAS' && (
-                                <button
-                                  type="button"
-                                  onClick={() => openUsdtPurchaseModal(acc.id, quickUsdtCardInput)}
-                                  className="px-2 py-1 rounded-lg bg-amber-100 hover:bg-amber-200 text-amber-900 text-[10px] font-bold cursor-pointer transition-colors"
-                                  title="Ingresar USDT comprados con Bs en esta billetera"
-                                >
-                                  + USDT
-                                </button>
+                                <>
+                                  <button
+                                    type="button"
+                                    onClick={() => openUsdtPurchaseModal(acc.id, quickUsdtCardInput)}
+                                    className="px-2 py-1 rounded-lg bg-amber-100 hover:bg-amber-200 text-amber-900 text-[10px] font-bold cursor-pointer transition-colors"
+                                    title="Ingresar USDT comprados con Bs en esta billetera"
+                                  >
+                                    + USDT
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => openUsdtSaleModal(acc.id, quickUsdtCardInput)}
+                                    className="px-2 py-1 rounded-lg bg-emerald-100 hover:bg-emerald-200 text-emerald-900 text-[10px] font-bold cursor-pointer transition-colors"
+                                    title="Vender USDT de esta billetera y registrar a qué cuenta cayó el dinero"
+                                  >
+                                    Vender
+                                  </button>
+                                </>
                               )}
                               <button
                                 type="button"
@@ -2410,14 +2625,14 @@ export const TreasuryFinanceView: React.FC = () => {
                           <div className="flex items-center gap-1.5 min-w-0">
                             <ArrowLeftRight className="w-3.5 h-3.5 text-amber-700 shrink-0" />
                             <span className="text-[11px] font-bold text-amber-950 truncate">
-                              Ingresar USDT (Compra con Bs)
+                              Comprar o Vender USDT
                             </span>
                           </div>
                           <span className="text-[10px] font-semibold text-amber-700 shrink-0">
-                            Descuenta Tesorería
+                            Conecta con Tesorería
                           </span>
                         </div>
-                        <div className="flex items-center gap-1.5">
+                        <div className="flex flex-wrap items-center gap-1.5">
                           <input
                             type="number"
                             step="any"
@@ -2435,7 +2650,7 @@ export const TreasuryFinanceView: React.FC = () => {
                               }
                             }}
                             placeholder="Ej: 100 USDT"
-                            className="flex-1 min-w-0 px-2.5 py-1.5 rounded-lg border border-amber-300 bg-white text-xs font-mono font-semibold text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-amber-500/30"
+                            className="flex-1 min-w-[100px] px-2.5 py-1.5 rounded-lg border border-amber-300 bg-white text-xs font-mono font-semibold text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-amber-500/30"
                           />
                           <button
                             type="button"
@@ -2446,10 +2661,26 @@ export const TreasuryFinanceView: React.FC = () => {
                                 quickUsdtCardInput
                               )
                             }
-                            className="px-3 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-600 text-slate-950 text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer transition-colors shrink-0 shadow-xs"
+                            className="px-2.5 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-600 text-slate-950 text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer transition-colors shrink-0 shadow-xs"
+                            title="Comprar e ingresar USDT descontando de una cuenta de tesorería"
                           >
                             <Plus className="w-3.5 h-3.5" />
-                            <span>Ingresar USDT</span>
+                            <span>Ingresar</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              openUsdtSaleModal(
+                                grp.accounts.find((a) => a.currency === 'USDT')?.id ||
+                                  grp.accounts[0]?.id,
+                                quickUsdtCardInput
+                              )
+                            }
+                            className="px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer transition-colors shrink-0 shadow-xs"
+                            title="Vender USDT desde Binance y elegir a qué cuenta cayó el dinero"
+                          >
+                            <ArrowUpRight className="w-3.5 h-3.5" />
+                            <span>Vender USDT</span>
                           </button>
                         </div>
                       </div>
@@ -4148,7 +4379,9 @@ export const TreasuryFinanceView: React.FC = () => {
               <h3 className="text-base font-bold text-slate-900">
                 {movType === 'COMPRA_USDT'
                   ? 'Ingresar USDT (Compra desde Tesorería)'
-                  : 'Registrar Nuevo Gasto o Ingreso'}
+                  : movType === 'VENTA_USDT'
+                    ? 'Vender USDT (Abonar a Cuenta de Tesorería)'
+                    : 'Registrar Nuevo Gasto o Ingreso'}
               </h3>
               <button
                 type="button"
@@ -4166,8 +4399,8 @@ export const TreasuryFinanceView: React.FC = () => {
                 </div>
               )}
 
-              {/* Toggle Type: GASTO vs INGRESO vs INGRESAR USDT */}
-              <div className="grid grid-cols-3 gap-1.5 p-1 rounded-xl bg-slate-100">
+              {/* Toggle Type: GASTO vs INGRESO vs COMPRAR USDT vs VENDER USDT */}
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5 p-1 rounded-xl bg-slate-100">
                 <button
                   type="button"
                   onClick={() => {
@@ -4223,6 +4456,24 @@ export const TreasuryFinanceView: React.FC = () => {
                 >
                   <ArrowLeftRight className="w-3.5 h-3.5 shrink-0" />
                   <span className="truncate">Ingresar USDT</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMovType('VENTA_USDT');
+                    setMovError('');
+                    if (!usdtSaleSourceAccountId || !usdtSaleTargetAccountId) {
+                      prepareUsdtSaleDefaults(treasuryAccounts);
+                    }
+                  }}
+                  className={`py-2 px-2 rounded-lg font-bold flex items-center justify-center gap-1 transition-colors cursor-pointer ${
+                    movType === 'VENTA_USDT'
+                      ? 'bg-teal-600 text-white shadow-xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  <ArrowUpRight className="w-3.5 h-3.5 shrink-0" />
+                  <span className="truncate">Vender USDT</span>
                 </button>
               </div>
 
@@ -4500,6 +4751,305 @@ export const TreasuryFinanceView: React.FC = () => {
                     >
                       <ArrowLeftRight className="w-3.5 h-3.5" />
                       <span>Confirmar Ingreso USDT</span>
+                    </button>
+                  </div>
+                </>
+              ) : movType === 'VENTA_USDT' ? (
+                <>
+                  <div className="p-3 rounded-xl bg-teal-50 border border-teal-200 text-[11px] text-teal-950 leading-relaxed">
+                    Registra cuántos <strong>USDT vendiste</strong> desde tu cuenta Binance, selecciona <strong>a qué cuenta de tesorería cayó el dinero</strong> e ingresa el monto recibido. Los USDT se descontarán de Binance y el dinero se sumará automáticamente a esa cuenta.
+                  </div>
+
+                  {/* Source Binance / USDT Wallet + Date */}
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <label className="block font-semibold text-slate-700 mb-1">
+                        Billetera USDT origen *
+                      </label>
+                      {usdtWalletAccounts.length === 0 ? (
+                        <button
+                          type="button"
+                          onClick={handleQuickCreateBinanceWallet}
+                          className="w-full px-3 py-2 rounded-xl border border-dashed border-teal-400 bg-teal-50 hover:bg-teal-100 text-teal-900 font-bold flex items-center justify-center gap-1.5 cursor-pointer"
+                        >
+                          <Plus className="w-3.5 h-3.5" />
+                          <span>Crear billetera Binance USDT</span>
+                        </button>
+                      ) : (
+                        <select
+                          value={usdtSaleSourceAccountId}
+                          onChange={(e) => {
+                            const nextSourceId = e.target.value;
+                            setUsdtSaleSourceAccountId(nextSourceId);
+                            if (usdtSaleTargetAccountId === nextSourceId) {
+                              const alt = treasuryAccounts.find((a) => a.id !== nextSourceId);
+                              setUsdtSaleTargetAccountId(alt?.id || '');
+                            }
+                            if (movError) setMovError('');
+                          }}
+                          className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white font-medium focus:outline-none focus:ring-2 focus:ring-teal-500/30"
+                        >
+                          {usdtWalletAccounts.map((acc) => (
+                            <option key={acc.id} value={acc.id}>
+                              {acc.name} ({formatNativeBalance(acc.currency, acc.nativeBalance)})
+                            </option>
+                          ))}
+                        </select>
+                      )}
+                    </div>
+
+                    <div>
+                      <label className="block font-semibold text-slate-700 mb-1">
+                        Fecha de venta *
+                      </label>
+                      <input
+                        type="date"
+                        value={usdtSaleDate}
+                        onChange={(e) => setUsdtSaleDate(e.target.value)}
+                        className="w-full px-3 py-2 rounded-xl border border-slate-200 font-mono focus:outline-none focus:ring-2 focus:ring-teal-500/30"
+                      />
+                    </div>
+                  </div>
+
+                  {/* Destination Account Where Money Landed */}
+                  <div>
+                    <label className="block font-semibold text-slate-700 mb-1">
+                      ¿A qué cuenta cayó el dinero? (Suma a Tesorería) *
+                    </label>
+                    <select
+                      value={usdtSaleTargetAccountId}
+                      onChange={(e) => {
+                        setUsdtSaleTargetAccountId(e.target.value);
+                        if (movError) setMovError('');
+                      }}
+                      className="w-full px-3 py-2.5 rounded-xl border border-slate-300 bg-white font-semibold text-slate-900 focus:outline-none focus:ring-2 focus:ring-teal-500/30"
+                    >
+                      <option value="">-- Selecciona la cuenta a la que cayó el pago --</option>
+                      {usdtSaleTargetCandidates.map((acc) => (
+                        <option key={acc.id} value={acc.id}>
+                          [{ACCOUNT_GROUP_META[acc.group].shortLabel}] {acc.name} — Saldo:{' '}
+                          {formatNativeBalance(acc.currency, acc.nativeBalance)}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  {/* USDT Sold & Exact Amount Received */}
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <div className="flex items-center justify-between gap-2 mb-1">
+                        <label className="block font-semibold text-slate-700">
+                          ¿Cuántos USDT vendiste? *
+                        </label>
+                        {usdtSalePreview.sourceAcc &&
+                          (Number(usdtSalePreview.sourceAcc.nativeBalance) || 0) > 0 && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setUsdtSoldInput(
+                                  String(
+                                    Math.round(
+                                      (Number(usdtSalePreview.sourceAcc?.nativeBalance) || 0) * 100
+                                    ) / 100
+                                  )
+                                );
+                                if (movError) setMovError('');
+                              }}
+                              className="text-[10px] font-bold text-teal-700 hover:text-teal-900 underline cursor-pointer"
+                            >
+                              Usar todo
+                            </button>
+                          )}
+                      </div>
+                      <div className="relative">
+                        <input
+                          type="number"
+                          step="any"
+                          min="0.01"
+                          value={usdtSoldInput}
+                          onChange={(e) => {
+                            setUsdtSoldInput(e.target.value);
+                            if (movError) setMovError('');
+                          }}
+                          placeholder="Ej: 50.00"
+                          className="w-full pl-3 pr-14 py-2.5 rounded-xl border border-rose-200 bg-rose-50/30 font-mono text-sm font-bold text-slate-900 focus:outline-none focus:ring-2 focus:ring-rose-500/25"
+                        />
+                        <span className="absolute right-3 top-1/2 -translate-y-1/2 text-[11px] font-mono font-bold text-rose-600">
+                          USDT
+                        </span>
+                      </div>
+                    </div>
+
+                    <div>
+                      <label className="block font-semibold text-slate-700 mb-1">
+                        {usdtSalePreview.receivedCurrency === 'BS'
+                          ? '¿Cuántos Bolívares cayeron? (Bs.) *'
+                          : '¿Cuántos Dólares cayeron? ($) *'}
+                      </label>
+                      <div className="relative">
+                        <span className="absolute left-3 top-1/2 -translate-y-1/2 text-[11px] font-mono font-bold text-emerald-700">
+                          {usdtSalePreview.receivedCurrency === 'BS' ? 'Bs.' : '$'}
+                        </span>
+                        <input
+                          type="number"
+                          step="any"
+                          min="0.01"
+                          value={usdtReceivedInput}
+                          onChange={(e) => {
+                            setUsdtReceivedInput(e.target.value);
+                            if (movError) setMovError('');
+                          }}
+                          placeholder={
+                            usdtSalePreview.receivedCurrency === 'BS' ? 'Ej: 46500.00' : 'Ej: 50.00'
+                          }
+                          className="w-full pl-10 pr-3 py-2.5 rounded-xl border border-emerald-200 bg-emerald-50/30 font-mono text-sm font-bold text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-500/25"
+                        />
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Live Treasury Impact Preview */}
+                  {(usdtSalePreview.validSoldUsdt > 0 || usdtSalePreview.validReceived > 0) && (
+                    <div className="rounded-xl border border-slate-200 bg-slate-50 p-3.5 space-y-2.5">
+                      <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-slate-200">
+                        <span className="text-[11px] font-bold text-slate-700 uppercase tracking-wide">
+                          Resumen de la Venta en Tesorería
+                        </span>
+                        {usdtSalePreview.effectiveRate > 0 && (
+                          <span className="px-2 py-0.5 rounded-md bg-teal-100 border border-teal-200 text-teal-950 font-mono font-bold text-[11px] tabular-nums">
+                            Tasa real: Bs.{' '}
+                            {usdtSalePreview.effectiveRate.toLocaleString('es-VE', {
+                              minimumFractionDigits: 2,
+                              maximumFractionDigits: 2,
+                            })}{' '}
+                            / USDT
+                          </span>
+                        )}
+                      </div>
+
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-[11px]">
+                        {/* Deduction card */}
+                        <div className="rounded-lg bg-white border border-rose-200 p-2.5 space-y-1">
+                          <p className="text-[10px] font-bold text-rose-700 uppercase">
+                            Sale de billetera:
+                          </p>
+                          <p className="font-bold text-slate-900 truncate">
+                            {usdtSalePreview.sourceAcc?.name || 'Selecciona billetera USDT'}
+                          </p>
+                          {usdtSalePreview.sourceAcc && usdtSalePreview.validSoldUsdt > 0 && (
+                            <>
+                              <p className="font-mono font-bold text-rose-600 tabular-nums">
+                                -{' '}
+                                {usdtSalePreview.validSoldUsdt.toLocaleString('es-VE', {
+                                  minimumFractionDigits: 2,
+                                  maximumFractionDigits: 2,
+                                })}{' '}
+                                USDT
+                              </p>
+                              <p className="text-[10px] text-slate-500 font-mono tabular-nums">
+                                Nuevo saldo:{' '}
+                                <span
+                                  className={
+                                    usdtSalePreview.sourceNextNative < 0
+                                      ? 'font-bold text-rose-600'
+                                      : 'font-bold text-slate-800'
+                                  }
+                                >
+                                  {formatNativeBalance(
+                                    usdtSalePreview.sourceAcc.currency,
+                                    usdtSalePreview.sourceNextNative
+                                  )}
+                                </span>
+                              </p>
+                            </>
+                          )}
+                        </div>
+
+                        {/* Credit card */}
+                        <div className="rounded-lg bg-white border border-emerald-200 p-2.5 space-y-1">
+                          <p className="text-[10px] font-bold text-emerald-700 uppercase">
+                            Cae en cuenta:
+                          </p>
+                          <p className="font-bold text-slate-900 truncate">
+                            {usdtSalePreview.targetAcc?.name || 'Selecciona cuenta destino'}
+                          </p>
+                          {usdtSalePreview.targetAcc && usdtSalePreview.validReceived > 0 && (
+                            <>
+                              <p className="font-mono font-bold text-emerald-600 tabular-nums">
+                                +{' '}
+                                {usdtSalePreview.receivedCurrency === 'BS'
+                                  ? formatBs(usdtSalePreview.validReceived)
+                                  : formatUSD(usdtSalePreview.validReceived)}
+                              </p>
+                              <p className="text-[10px] text-slate-500 font-mono tabular-nums">
+                                Nuevo saldo:{' '}
+                                <span className="font-bold text-emerald-700">
+                                  {formatNativeBalance(
+                                    usdtSalePreview.targetAcc.currency,
+                                    usdtSalePreview.targetNextNative
+                                  )}
+                                </span>
+                              </p>
+                            </>
+                          )}
+                        </div>
+                      </div>
+
+                      {usdtSalePreview.exceedsSourceBalance && usdtSalePreview.sourceAcc && (
+                        <div className="flex items-start gap-1.5 text-[11px] text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-2.5 py-2">
+                          <AlertTriangle className="w-3.5 h-3.5 text-amber-600 shrink-0 mt-0.5" />
+                          <span>
+                            El monto vendido supera el saldo actual registrado en{' '}
+                            <strong>{usdtSalePreview.sourceAcc.name}</strong>. Puedes continuar y la
+                            billetera quedará en saldo negativo hasta que registres ingresos o ajustes su saldo.
+                          </span>
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  {/* Reference & Notes */}
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <label className="block font-semibold text-slate-700 mb-1">
+                        Referencia / Orden P2P
+                      </label>
+                      <input
+                        type="text"
+                        value={usdtSaleReference}
+                        onChange={(e) => setUsdtSaleReference(e.target.value)}
+                        placeholder="Ej: Binance P2P #8421 / Pago Móvil"
+                        className="w-full px-3 py-2 rounded-xl border border-slate-200 font-mono focus:outline-none focus:ring-2 focus:ring-teal-500/30"
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-semibold text-slate-700 mb-1">
+                        Notas (opcional)
+                      </label>
+                      <input
+                        type="text"
+                        value={usdtSaleNotes}
+                        onChange={(e) => setUsdtSaleNotes(e.target.value)}
+                        placeholder="Ej: Venta P2P para pago de gastos"
+                        className="w-full px-3 py-2 rounded-xl border border-slate-200 focus:outline-none focus:ring-2 focus:ring-teal-500/30"
+                      />
+                    </div>
+                  </div>
+
+                  <div className="flex justify-end gap-2 pt-2">
+                    <button
+                      type="button"
+                      onClick={() => setIsMovementModalOpen(false)}
+                      className="px-4 py-2 rounded-xl border border-slate-200 text-slate-600 font-semibold hover:bg-slate-50 cursor-pointer"
+                    >
+                      Cancelar
+                    </button>
+                    <button
+                      type="submit"
+                      className="px-4 py-2 rounded-xl bg-teal-600 hover:bg-teal-700 text-white font-bold cursor-pointer inline-flex items-center gap-1.5"
+                    >
+                      <ArrowUpRight className="w-3.5 h-3.5" />
+                      <span>Confirmar Venta USDT</span>
                     </button>
                   </div>
                 </>

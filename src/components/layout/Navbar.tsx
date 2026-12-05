@@ -249,12 +249,17 @@ export const Navbar: React.FC<NavbarProps> = ({ onOpenCart }) => {
                     setIsEditingRate(true);
                   }
                 }}
-                className={`font-mono tabular-nums text-emerald-950 font-bold whitespace-nowrap ${
+                className={`font-mono tabular-nums text-emerald-950 font-bold whitespace-nowrap inline-flex items-center gap-1.5 ${
                   isAdmin && isAdminView ? 'hover:underline cursor-pointer' : 'cursor-default'
                 }`}
                 title={`Tasa oficial BCV: Bs. ${settings.bcvRate.toFixed(2)}${settings.bcvOfficialDate ? ` · Fecha Valor: ${settings.bcvOfficialDate}` : ''}${settings.bcvLastUpdated ? ` · Última comprobación: ${settings.bcvLastUpdated}` : ''}`}
               >
-                Bs. {settings.bcvRate.toFixed(2)}
+                <span>Bs. {settings.bcvRate.toFixed(2)}</span>
+                {settings.bcvOfficialDate && (
+                  <span className="hidden 2xl:inline text-[10px] font-sans font-semibold text-emerald-700 bg-emerald-100/80 px-1.5 py-0.5 rounded">
+                    {settings.bcvOfficialDate.replace(/\s+\d{4}$/, '')}
+                  </span>
+                )}
               </button>
             )}
 

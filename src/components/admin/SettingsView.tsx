@@ -119,9 +119,11 @@ export const SettingsView: React.FC = () => {
         ...prev,
         bcvRate: res.rate,
         bcvOfficialDate: res.date,
+        bcvValueDateISO: res.valueDateISO || prev.bcvValueDateISO,
         bcvSource: res.source,
         bcvSyncedAtISO: res.timestamp,
         bcvLastUpdated: new Date().toLocaleTimeString('es-VE', {
+          timeZone: 'America/Caracas',
           hour: '2-digit',
           minute: '2-digit',
         }),
@@ -269,11 +271,11 @@ export const SettingsView: React.FC = () => {
                     Tasa Oficial del Banco Central de Venezuela (BCV)
                   </h3>
                   <span className="bg-emerald-800 text-emerald-200 border border-emerald-700 text-[10px] px-2 py-0.5 rounded-full font-medium">
-                    Sincronización Automática
+                    En Vivo · Tiempo Real
                   </span>
                 </div>
                 <p className="text-emerald-200 text-xs leading-relaxed max-w-xl">
-                  Se sincroniza automáticamente con la cotización oficial publicada en{' '}
+                  Monitorea directamente{' '}
                   <a
                     href="https://www.bcv.org.ve/"
                     target="_blank"
@@ -283,7 +285,7 @@ export const SettingsView: React.FC = () => {
                     <span>www.bcv.org.ve</span>
                     <ExternalLink className="w-3 h-3" />
                   </a>
-                  . Aplica de inmediato a la tienda online, mostrador POS, órdenes de servicio y WhatsApp.
+                  {' '}y se actualiza al instante en cuanto el BCV publica la nueva tasa (incluyendo la tasa del día siguiente al final de la tarde o la del lunes desde el fin de semana).
                 </p>
                 <div className="text-[11px] text-emerald-300 flex flex-wrap items-center gap-3 pt-1">
                   <span>Fuente: <strong>{settings.bcvSource || 'Banco Central de Venezuela (bcv.org.ve)'}</strong></span>

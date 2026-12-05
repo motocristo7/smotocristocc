@@ -82,7 +82,14 @@ import {
   INITIAL_SERVICE_ORDERS,
   INITIAL_ONLINE_ORDERS,
 } from '../data/mockData';
-import { fetchOfficialBcvRate, fetchBinanceUsdtRate, BcvSyncResult } from '../services/bcvService';
+import {
+  fetchOfficialBcvRate,
+  fetchBinanceUsdtRate,
+  subscribeLiveBcvUpdates,
+  extractBcvValueDateISO,
+  isDirectBcvSource,
+  BcvSyncResult,
+} from '../services/bcvService';
 import { normalizeImageUrl, PRESET_PRODUCT_IMAGES } from '../utils/imageUrl';
 import {
   calculateExchangeGap,
@@ -1942,9 +1949,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const latestLiveBcvRef = useRef<{
     rate: number;
     date?: string;
+    valueDateISO?: string;
     source: string;
     lastUpdated: string;
     syncedAtISO: string;
+    isDirectOfficial?: boolean;
   } | null>(null);
   const lastBcvCheckAtRef = useRef<number>(0);
 
@@ -1953,38 +1962,67 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     prev: BusinessSettings
   ): { merged: BusinessSettings; shouldPushLiveToCloud: boolean } => {
     const live = latestLiveBcvRef.current;
+    const incomingDateISO = extractBcvValueDateISO(
+      incoming.bcvOfficialDate,
+      incoming.bcvValueDateISO
+    );
+    const prevDateISO = extractBcvValueDateISO(prev.bcvOfficialDate, prev.bcvValueDateISO);
+    const liveDateISO = live
+      ? extractBcvValueDateISO(live.date, live.valueDateISO)
+      : null;
+
     const incomingTs = incoming.bcvSyncedAtISO ? Date.parse(incoming.bcvSyncedAtISO) : 0;
     const prevTs = prev.bcvSyncedAtISO ? Date.parse(prev.bcvSyncedAtISO) : 0;
     const liveTs = live?.syncedAtISO ? Date.parse(live.syncedAtISO) : 0;
 
-    if (live && live.rate > 0 && liveTs > incomingTs) {
-      const differsFromIncoming =
-        Math.abs((Number(incoming.bcvRate) || 0) - live.rate) >= 0.005 ||
-        (live.date && incoming.bcvOfficialDate !== live.date);
-      return {
-        merged: {
-          ...incoming,
-          bcvRate: live.rate,
-          bcvOfficialDate: live.date || incoming.bcvOfficialDate,
-          bcvSource: live.source,
-          bcvLastUpdated: live.lastUpdated,
-          bcvSyncedAtISO: live.syncedAtISO,
-        },
-        shouldPushLiveToCloud: Boolean(differsFromIncoming),
-      };
+    // 1. Live direct bcv.org.ve result with newer Fecha Valor (or newer timestamp for same date) ALWAYS wins
+    if (live && live.rate > 0) {
+      const liveHasNewerValueDate =
+        liveDateISO !== null && (!incomingDateISO || liveDateISO > incomingDateISO);
+      const liveSameDayAndNewerOrDirect =
+        (!liveDateISO || !incomingDateISO || liveDateISO === incomingDateISO) &&
+        (liveTs > incomingTs ||
+          (Boolean(live.isDirectOfficial) && !isDirectBcvSource(incoming.bcvSource)));
+
+      if (liveHasNewerValueDate || liveSameDayAndNewerOrDirect) {
+        const differsFromIncoming =
+          Math.abs((Number(incoming.bcvRate) || 0) - live.rate) >= 0.005 ||
+          (live.date && incoming.bcvOfficialDate !== live.date) ||
+          (liveDateISO !== null && incoming.bcvValueDateISO !== liveDateISO);
+        return {
+          merged: {
+            ...incoming,
+            bcvRate: live.rate,
+            bcvOfficialDate: live.date || incoming.bcvOfficialDate,
+            bcvValueDateISO: liveDateISO || incoming.bcvValueDateISO,
+            bcvSource: live.source,
+            bcvLastUpdated: live.lastUpdated,
+            bcvSyncedAtISO: live.syncedAtISO,
+          },
+          shouldPushLiveToCloud: Boolean(differsFromIncoming),
+        };
+      }
     }
 
-    if (prevTs > incomingTs && Number(prev.bcvRate) > 0) {
+    // 2. Previous local state with strictly newer official Fecha Valor (or newer timestamp for same date) wins
+    const prevHasNewerValueDate =
+      prevDateISO !== null && (!incomingDateISO || prevDateISO > incomingDateISO);
+    const prevSameDayNewerTs =
+      (!prevDateISO || !incomingDateISO || prevDateISO === incomingDateISO) &&
+      prevTs > incomingTs;
+
+    if ((prevHasNewerValueDate || prevSameDayNewerTs) && Number(prev.bcvRate) > 0) {
       return {
         merged: {
           ...incoming,
           bcvRate: prev.bcvRate,
           bcvOfficialDate: prev.bcvOfficialDate || incoming.bcvOfficialDate,
+          bcvValueDateISO: prevDateISO || incoming.bcvValueDateISO,
           bcvSource: prev.bcvSource || incoming.bcvSource,
           bcvLastUpdated: prev.bcvLastUpdated || incoming.bcvLastUpdated,
           bcvSyncedAtISO: prev.bcvSyncedAtISO,
         },
-        shouldPushLiveToCloud: false,
+        shouldPushLiveToCloud: Boolean(prevHasNewerValueDate),
       };
     }
 
@@ -5693,71 +5731,166 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
     });
   };
 
-  // BCV Automatic Synchronization
+  // BCV Automatic Synchronization (Real-Time SSE + Instant Fecha Valor Detection)
   const [isSyncingBcv, setIsSyncingBcv] = useState(false);
   const [bcvSyncMessage, setBcvSyncMessage] = useState<string | null>(null);
+  const bcvToastTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const showBcvToast = (msg: string, durationMs = 4500) => {
+    if (bcvToastTimeoutRef.current) {
+      clearTimeout(bcvToastTimeoutRef.current);
+    }
+    setBcvSyncMessage(msg);
+    bcvToastTimeoutRef.current = setTimeout(() => {
+      setBcvSyncMessage(null);
+      bcvToastTimeoutRef.current = null;
+    }, durationMs);
+  };
+
+  const applyLiveBcvResult = (
+    result: BcvSyncResult,
+    options?: { force?: boolean; silentIfUnchanged?: boolean }
+  ): boolean => {
+    if (!result.success || !(result.rate > 0)) return false;
+
+    const syncedAtISO = result.timestamp || new Date().toISOString();
+    const checkedTime = new Date().toLocaleTimeString('es-VE', {
+      timeZone: 'America/Caracas',
+      hour: '2-digit',
+      minute: '2-digit',
+    });
+    const incomingDateISO = extractBcvValueDateISO(result.date, result.valueDateISO) || undefined;
+    const isDirect =
+      typeof result.isDirectOfficial === 'boolean'
+        ? result.isDirectOfficial
+        : isDirectBcvSource(result.source);
+
+    const prevSnapshot = settingsRef.current;
+    const prevDateISO = extractBcvValueDateISO(
+      prevSnapshot.bcvOfficialDate,
+      prevSnapshot.bcvValueDateISO
+    );
+    const prevIsDirect = isDirectBcvSource(prevSnapshot.bcvSource);
+
+    // Anti-downgrade guard: never let a lagging mirror (e.g., DolarApi still on Friday's rate)
+    // overwrite a fresher direct bcv.org.ve rate (e.g., Monday's rate published Friday afternoon / Saturday)
+    if (!isDirect && prevDateISO) {
+      if (!incomingDateISO || incomingDateISO < prevDateISO) {
+        return false;
+      }
+      if (incomingDateISO === prevDateISO && prevIsDirect && Number(prevSnapshot.bcvRate) > 0) {
+        return false;
+      }
+    }
+
+    if (result.isLive !== false) {
+      latestLiveBcvRef.current = {
+        rate: result.rate,
+        date: result.date,
+        valueDateISO: incomingDateISO,
+        source: result.source,
+        lastUpdated: checkedTime,
+        syncedAtISO,
+        isDirectOfficial: isDirect,
+      };
+    }
+
+    let didRateOrDateChange = false;
+    setSettings((prev) => {
+      const prevRate = Number(prev.bcvRate) || 0;
+      const currentDateISO = extractBcvValueDateISO(prev.bcvOfficialDate, prev.bcvValueDateISO);
+
+      // Re-verify anti-downgrade against latest state inside functional updater
+      if (!isDirect && currentDateISO) {
+        if (!incomingDateISO || incomingDateISO < currentDateISO) {
+          return prev;
+        }
+        if (
+          incomingDateISO === currentDateISO &&
+          isDirectBcvSource(prev.bcvSource) &&
+          prevRate > 0
+        ) {
+          return prev;
+        }
+      }
+
+      const rateChanged = Math.abs(prevRate - result.rate) >= 0.005;
+      const dateChanged = Boolean(result.date && prev.bcvOfficialDate !== result.date);
+      const valueDateChanged = Boolean(incomingDateISO && currentDateISO !== incomingDateISO);
+      const sourceChanged = Boolean(result.source && prev.bcvSource !== result.source);
+      didRateOrDateChange = rateChanged || dateChanged || valueDateChanged;
+
+      const updated: BusinessSettings = {
+        ...prev,
+        bcvRate: result.rate,
+        bcvOfficialDate: result.date || prev.bcvOfficialDate,
+        bcvValueDateISO: incomingDateISO || prev.bcvValueDateISO,
+        bcvSource: result.source,
+        bcvLastUpdated: checkedTime,
+        bcvSyncedAtISO: syncedAtISO,
+      };
+      settingsRef.current = updated;
+      try {
+        safeSetStorageItem(STORAGE_KEYS.SETTINGS, JSON.stringify(updated));
+      } catch {}
+
+      // Persist to Firestore whenever the official rate/date actually updated or on manual force sync
+      if (
+        rateChanged ||
+        dateChanged ||
+        valueDateChanged ||
+        sourceChanged ||
+        options?.force ||
+        !prev.bcvSyncedAtISO
+      ) {
+        syncSettingsToFirestore(updated).catch(() => {});
+      }
+      return updated;
+    });
+
+    if (didRateOrDateChange) {
+      showBcvToast(
+        `Tasa BCV actualizada al instante: Bs. ${result.rate.toFixed(2)}${result.date ? ` (${result.date})` : ''}`,
+        6000
+      );
+    } else if (!options?.silentIfUnchanged) {
+      showBcvToast(
+        `Tasa BCV oficial: Bs. ${result.rate.toFixed(2)}${result.date ? ` (${result.date})` : ''}`,
+        4500
+      );
+    }
+    return true;
+  };
 
   const syncBcvRate = async (force: boolean = false): Promise<BcvSyncResult> => {
     lastBcvCheckAtRef.current = Date.now();
     setIsSyncingBcv(true);
-    setBcvSyncMessage('Consultando tasa oficial en bcv.org.ve...');
+    if (force) {
+      setBcvSyncMessage('Consultando tasa oficial en vivo en bcv.org.ve...');
+    }
     try {
       const result = await fetchOfficialBcvRate({ force });
       if (result.success && result.rate > 0) {
-        const syncedAtISO = result.timestamp || new Date().toISOString();
-        const checkedTime = new Date().toLocaleTimeString('es-VE', {
-          hour: '2-digit',
-          minute: '2-digit',
+        const applied = applyLiveBcvResult(result, {
+          force,
+          silentIfUnchanged: !force,
         });
-
-        if (result.isLive !== false) {
-          latestLiveBcvRef.current = {
-            rate: result.rate,
-            date: result.date,
-            source: result.source,
-            lastUpdated: checkedTime,
-            syncedAtISO,
-          };
+        if (!applied && force) {
+          const curr = settingsRef.current;
+          showBcvToast(
+            `Tasa BCV vigente: Bs. ${curr.bcvRate.toFixed(2)}${curr.bcvOfficialDate ? ` (${curr.bcvOfficialDate})` : ''}`,
+            4500
+          );
         }
-
-        setSettings((prev) => {
-          const prevRate = Number(prev.bcvRate) || 0;
-          const rateChanged = Math.abs(prevRate - result.rate) >= 0.005;
-          const dateChanged = Boolean(result.date && prev.bcvOfficialDate !== result.date);
-          const sourceChanged = Boolean(result.source && prev.bcvSource !== result.source);
-
-          const updated: BusinessSettings = {
-            ...prev,
-            bcvRate: result.rate,
-            bcvOfficialDate: result.date || prev.bcvOfficialDate,
-            bcvSource: result.source,
-            bcvLastUpdated: checkedTime,
-            bcvSyncedAtISO: syncedAtISO,
-          };
-          settingsRef.current = updated;
-          try {
-            safeSetStorageItem(STORAGE_KEYS.SETTINGS, JSON.stringify(updated));
-          } catch {}
-
-          // Persist to Firestore whenever the official rate/date actually updated or on manual force sync
-          if (rateChanged || dateChanged || sourceChanged || force || !prev.bcvSyncedAtISO) {
-            syncSettingsToFirestore(updated).catch(() => {});
-          }
-          return updated;
-        });
-
-        setBcvSyncMessage(
-          `Tasa BCV oficial: Bs. ${result.rate.toFixed(2)}${result.date ? ` (${result.date})` : ''}`
-        );
-      } else {
-        setBcvSyncMessage(result.error || 'No se pudo sincronizar con BCV');
+      } else if (force) {
+        showBcvToast(result.error || 'No se pudo sincronizar con BCV', 4500);
       }
-      setTimeout(() => setBcvSyncMessage(null), 4500);
       return result;
     } catch (err) {
       const errMsg = 'Error al consultar tasa oficial BCV';
-      setBcvSyncMessage(errMsg);
-      setTimeout(() => setBcvSyncMessage(null), 4500);
+      if (force) {
+        showBcvToast(errMsg, 4500);
+      }
       return {
         success: false,
         rate: 0,
@@ -5771,28 +5904,40 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
     }
   };
 
-  // Auto-sync BCV immediately on startup, every 5 minutes, and whenever the user returns to the tab or reconnects
+  // Auto-sync BCV: immediate check on startup + real-time SSE push (/api/bcv/stream)
+  // + 2-minute fallback polling + immediate check on tab focus/reconnect
   useEffect(() => {
     syncBcvRate(false);
 
+    const unsubscribeStream = subscribeLiveBcvUpdates((liveData) => {
+      lastBcvCheckAtRef.current = Date.now();
+      applyLiveBcvResult(liveData, { force: false, silentIfUnchanged: true });
+    });
+
     const interval = setInterval(() => {
       syncBcvRate(false);
-    }, 5 * 60 * 1000);
+    }, 2 * 60 * 1000);
 
     const handleVisibilityOrOnline = () => {
       if (document.visibilityState === 'hidden') return;
       const elapsed = Date.now() - lastBcvCheckAtRef.current;
-      if (elapsed >= 2 * 60 * 1000) {
+      if (elapsed >= 45 * 1000) {
         syncBcvRate(false);
       }
     };
 
     document.addEventListener('visibilitychange', handleVisibilityOrOnline);
+    window.addEventListener('focus', handleVisibilityOrOnline);
     window.addEventListener('online', handleVisibilityOrOnline);
 
     return () => {
+      unsubscribeStream();
       clearInterval(interval);
+      if (bcvToastTimeoutRef.current) {
+        clearTimeout(bcvToastTimeoutRef.current);
+      }
       document.removeEventListener('visibilitychange', handleVisibilityOrOnline);
+      window.removeEventListener('focus', handleVisibilityOrOnline);
       window.removeEventListener('online', handleVisibilityOrOnline);
     };
   }, []);

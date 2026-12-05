@@ -718,6 +718,7 @@ export interface BusinessSettings {
   bcvRate: number; // Tasa oficial del Banco Central de Venezuela (Bs/USD) — tasa_bcv
   bcvLastUpdated?: string; // Fecha y hora de última sincronización
   bcvOfficialDate?: string; // Fecha Valor oficial reportada por el BCV
+  bcvValueDateISO?: string; // Fecha Valor en formato YYYY-MM-DD (ej: 2026-12-07) para evitar retrocesos a tasas anteriores
   bcvSource?: string; // Fuente oficial (bcv.org.ve)
   bcvSyncedAtISO?: string; // Timestamp ISO de la última actualización oficial de tasa BCV
   usdtRate?: number; // Tasa referencia USDT Binance (Bs/USDT) — tasa_usdt (Solo Admin)

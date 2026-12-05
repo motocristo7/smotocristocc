@@ -1,7 +1,13 @@
 /**
- * Servicio para sincronización automática con la tasa oficial del Banco Central de Venezuela (BCV).
- * Fuente primaria: Scraper en backend /api/bcv (extrae directamente de https://www.bcv.org.ve/ #dolar)
- * Fuente secundaria: Mirror oficial de DolarApi con CORS habilitado
+ * Servicio para sincronización automática en tiempo real con la tasa oficial
+ * del Banco Central de Venezuela (BCV).
+ *
+ * - Fuente primaria: Backend /api/bcv y stream SSE /api/bcv/stream
+ *   (consulta directa en vivo a https://www.bcv.org.ve/ #dolar y Fecha Valor).
+ *   Al publicarse la tasa del día siguiente (final de la tarde o fin de semana para el lunes),
+ *   el servidor la detecta y la empuja de inmediato a todos los navegadores conectados.
+ * - Fuente secundaria (solo respaldo si bcv.org.ve falla): Mirror oficial DolarApi,
+ *   protegido por comparación de Fecha Valor para nunca retroceder a una tasa anterior.
  */
 
 export interface BcvSyncResult {
@@ -9,15 +15,127 @@ export interface BcvSyncResult {
   rate: number;
   rawRate?: number;
   date?: string;
+  valueDateISO?: string; // YYYY-MM-DD de la Fecha Valor oficial (ej. 2026-12-07)
   source: string;
   timestamp: string;
   isLive?: boolean;
+  isDirectOfficial?: boolean;
   error?: string;
+}
+
+const SPANISH_MONTHS: Record<string, string> = {
+  enero: '01',
+  ene: '01',
+  febrero: '02',
+  feb: '02',
+  marzo: '03',
+  mar: '03',
+  abril: '04',
+  abr: '04',
+  mayo: '05',
+  may: '05',
+  junio: '06',
+  jun: '06',
+  julio: '07',
+  jul: '07',
+  agosto: '08',
+  ago: '08',
+  septiembre: '09',
+  setiembre: '09',
+  sep: '09',
+  sept: '09',
+  octubre: '10',
+  oct: '10',
+  noviembre: '11',
+  nov: '11',
+  diciembre: '12',
+  dic: '12',
+};
+
+/**
+ * Extrae una fecha ISO sortable (YYYY-MM-DD) a partir de una Fecha Valor explícita
+ * o de un texto en español como "Lunes, 07 Diciembre 2026", "4 de diciembre de 2026" o "07/12/2026".
+ */
+export function extractBcvValueDateISO(
+  dateText?: string | null,
+  explicitISO?: string | null
+): string | null {
+  if (explicitISO && typeof explicitISO === 'string') {
+    const isoMatch = explicitISO.trim().match(/^(\d{4}-\d{2}-\d{2})/);
+    if (isoMatch) return isoMatch[1];
+  }
+
+  if (!dateText || typeof dateText !== 'string') return null;
+  const cleaned = dateText
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .trim();
+
+  // Formato ISO embebido: 2026-12-07
+  const directIso = cleaned.match(/(\d{4})-(\d{2})-(\d{2})/);
+  if (directIso) {
+    return `${directIso[1]}-${directIso[2]}-${directIso[3]}`;
+  }
+
+  // Formato español: "lunes, 07 diciembre 2026" o "viernes, 4 de diciembre de 2026"
+  const esMatch = cleaned.match(/(\d{1,2})\s+(?:de\s+)?([a-z]+)\s+(?:de\s+)?(\d{4})/);
+  if (esMatch) {
+    const day = esMatch[1].padStart(2, '0');
+    const month = SPANISH_MONTHS[esMatch[2]];
+    const year = esMatch[3];
+    if (month) {
+      return `${year}-${month}-${day}`;
+    }
+  }
+
+  // Formato DD/MM/YYYY
+  const slashMatch = cleaned.match(/(\d{1,2})\/(\d{1,2})\/(\d{4})/);
+  if (slashMatch) {
+    const day = slashMatch[1].padStart(2, '0');
+    const month = slashMatch[2].padStart(2, '0');
+    const year = slashMatch[3];
+    return `${year}-${month}-${day}`;
+  }
+
+  return null;
+}
+
+export function isDirectBcvSource(source?: string | null): boolean {
+  if (!source) return false;
+  const lower = source.toLowerCase();
+  return lower.includes('bcv.org.ve') && !lower.includes('mirror');
+}
+
+function normalizeServerBcvPayload(data: any): BcvSyncResult | null {
+  if (!data || !data.success || !data.rate || isNaN(Number(data.rate)) || Number(data.rate) <= 0) {
+    return null;
+  }
+  const parsedRate = Math.round(Number(data.rate) * 100) / 100;
+  const source = data.source || 'Banco Central de Venezuela (bcv.org.ve)';
+  const dateStr = data.date || 'Tasa Oficial BCV';
+  const valueDateISO = extractBcvValueDateISO(dateStr, data.valueDateISO) || undefined;
+  const isDirectOfficial =
+    typeof data.isDirectOfficial === 'boolean'
+      ? data.isDirectOfficial
+      : isDirectBcvSource(source);
+
+  return {
+    success: true,
+    rate: parsedRate,
+    rawRate: data.rawRate ? Number(data.rawRate) : parsedRate,
+    date: dateStr,
+    valueDateISO,
+    source,
+    timestamp: data.timestamp || new Date().toISOString(),
+    isLive: data.isLive !== false,
+    isDirectOfficial,
+  };
 }
 
 export async function fetchOfficialBcvRate(options?: { force?: boolean }): Promise<BcvSyncResult> {
   const forceQuery = options?.force ? '?force=1' : '';
-  // Intento 1: Servidor local /api/bcv (scraping directo de https://www.bcv.org.ve/)
+  // Intento 1: Servidor local /api/bcv (scraping directo en vivo de https://www.bcv.org.ve/)
   try {
     const res = await fetch(`/api/bcv${forceQuery}`, {
       headers: { Accept: 'application/json' },
@@ -26,44 +144,92 @@ export async function fetchOfficialBcvRate(options?: { force?: boolean }): Promi
     const contentType = res.headers.get('content-type') || '';
     if (res.ok && contentType.includes('application/json')) {
       const data = await res.json();
-      if (data.success && data.rate && !isNaN(Number(data.rate)) && Number(data.rate) > 0) {
-        const parsedRate = Math.round(Number(data.rate) * 100) / 100;
-        // Si el backend respondió con tasa en vivo de bcv.org.ve (o mirror), úsala de inmediato
-        if (data.isLive !== false) {
-          return {
-            success: true,
-            rate: parsedRate,
-            rawRate: data.rawRate ? Number(data.rawRate) : parsedRate,
-            date: data.date || 'Tasa Oficial BCV',
-            source: data.source || 'Banco Central de Venezuela (bcv.org.ve)',
-            timestamp: data.timestamp || new Date().toISOString(),
-            isLive: true,
-          };
+      const normalized = normalizeServerBcvPayload(data);
+      if (normalized) {
+        if (normalized.isLive !== false) {
+          return normalized;
         }
-        // Si el servidor devolvió fallback local (offline), intentar mirror directo antes de aceptarlo
+        // Si el servidor devolvió fallback local (offline), intentar mirror solo si es más reciente
         try {
           const mirrorFallback = await fetchDolarApiOfficialBcv();
           if (mirrorFallback.success && mirrorFallback.rate > 0) {
-            return mirrorFallback;
+            const serverIso = normalized.valueDateISO || '';
+            const mirrorIso = mirrorFallback.valueDateISO || '';
+            // Nunca degradar una Fecha Valor más reciente guardada en BD con un mirror atrasado
+            if (!serverIso || (mirrorIso && mirrorIso >= serverIso)) {
+              return mirrorFallback;
+            }
           }
         } catch {}
-        return {
-          success: true,
-          rate: parsedRate,
-          rawRate: data.rawRate ? Number(data.rawRate) : parsedRate,
-          date: data.date || 'Tasa Oficial BCV',
-          source: data.source || 'Base de Datos (Tasa activa guardada)',
-          timestamp: data.timestamp || new Date().toISOString(),
-          isLive: false,
-        };
+        return normalized;
       }
     }
   } catch (err) {
     console.warn('No se pudo conectar con el endpoint local /api/bcv, intentando mirror directo:', err);
   }
 
-  // Intento 2: Mirror oficial DolarApi directo desde el navegador (con soporte CORS y tasa oficial BCV)
+  // Intento 2: Mirror oficial DolarApi directo desde el navegador (con soporte CORS)
   return fetchDolarApiOfficialBcv();
+}
+
+/**
+ * Suscripción en tiempo real (Server-Sent Events) a /api/bcv/stream.
+ * En cuanto el servidor detecta un cambio en www.bcv.org.ve (ej. al final de la tarde
+ * cuando BCV publica la tasa del día siguiente o del lunes), notifica de inmediato.
+ */
+export function subscribeLiveBcvUpdates(onUpdate: (result: BcvSyncResult) => void): () => void {
+  if (typeof window === 'undefined' || typeof EventSource === 'undefined') {
+    return () => {};
+  }
+
+  let closed = false;
+  let es: EventSource | null = null;
+  let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+
+  const connect = () => {
+    if (closed) return;
+    try {
+      es = new EventSource('/api/bcv/stream');
+      es.onmessage = (event) => {
+        if (closed || !event.data) return;
+        try {
+          const parsed = JSON.parse(event.data);
+          const normalized = normalizeServerBcvPayload(parsed);
+          if (normalized && normalized.rate > 0) {
+            onUpdate(normalized);
+          }
+        } catch {}
+      };
+      es.onerror = () => {
+        if (es) {
+          es.close();
+          es = null;
+        }
+        if (!closed && !reconnectTimer) {
+          reconnectTimer = setTimeout(() => {
+            reconnectTimer = null;
+            connect();
+          }, 15_000);
+        }
+      };
+    } catch {
+      // Fallback silencioso al polling periódico si SSE no está disponible
+    }
+  };
+
+  connect();
+
+  return () => {
+    closed = true;
+    if (reconnectTimer) {
+      clearTimeout(reconnectTimer);
+      reconnectTimer = null;
+    }
+    if (es) {
+      es.close();
+      es = null;
+    }
+  };
 }
 
 async function fetchDolarApiOfficialBcv(): Promise<BcvSyncResult> {
@@ -77,21 +243,25 @@ async function fetchDolarApiOfficialBcv(): Promise<BcvSyncResult> {
       const rateVal = mirrorJson.promedio || mirrorJson.venta || mirrorJson.compra;
       if (rateVal && !isNaN(rateVal)) {
         const roundedRate = Math.round(Number(rateVal) * 100) / 100;
+        const valueDateISO = extractBcvValueDateISO(undefined, mirrorJson.fechaActualizacion) || undefined;
         return {
           success: true,
           rate: roundedRate,
           rawRate: Number(rateVal),
           date: mirrorJson.fechaActualizacion
             ? new Date(mirrorJson.fechaActualizacion).toLocaleDateString('es-VE', {
+                timeZone: 'America/Caracas',
                 weekday: 'long',
                 day: 'numeric',
                 month: 'long',
                 year: 'numeric',
               })
             : 'Tasa Oficial BCV',
+          valueDateISO,
           source: 'Banco Central de Venezuela (BCV vía Mirror)',
           timestamp: new Date().toISOString(),
           isLive: true,
+          isDirectOfficial: false,
         };
       }
     }
@@ -105,6 +275,7 @@ async function fetchDolarApiOfficialBcv(): Promise<BcvSyncResult> {
     source: 'Banco Central de Venezuela (bcv.org.ve)',
     timestamp: new Date().toISOString(),
     isLive: false,
+    isDirectOfficial: false,
     error: 'No se pudo contactar los servidores del BCV en este momento.',
   };
 }
@@ -209,5 +380,3 @@ export async function fetchBinanceUsdtRate(): Promise<BcvSyncResult> {
     error: 'No se pudo consultar la tasa USDT Binance automáticamente. Puedes ingresarla manualmente.',
   };
 }
-
-

@@ -523,18 +523,35 @@ function writeDatabase(
     // Protect fresher official BCV rate from being overwritten by stale client POST /api/data payloads
     let mergedSettings = data.settings !== undefined ? data.settings : current.settings;
     if (data.settings && current.settings) {
+      const currValueDate = extractServerBcvValueDateISO(
+        current.settings.bcvOfficialDate,
+        current.settings.bcvValueDateISO
+      );
+      const incValueDate = extractServerBcvValueDateISO(
+        data.settings.bcvOfficialDate,
+        data.settings.bcvValueDateISO
+      );
       const currTs = current.settings.bcvSyncedAtISO ? Date.parse(current.settings.bcvSyncedAtISO) : 0;
       const incTs = data.settings.bcvSyncedAtISO ? Date.parse(data.settings.bcvSyncedAtISO) : 0;
-      if (
+
+      const currHasNewerValueDate =
+        currValueDate !== null && (!incValueDate || currValueDate > incValueDate);
+      const sameOrNoValueDateAndCurrNewerTs =
+        (!currValueDate || !incValueDate || currValueDate === incValueDate) &&
         currTs > 0 &&
-        (!incTs || currTs > incTs) &&
+        (!incTs || currTs > incTs);
+
+      if (
+        (currHasNewerValueDate || sameOrNoValueDateAndCurrNewerTs) &&
         Number(current.settings.bcvRate) > 0 &&
-        Number(current.settings.bcvRate) !== Number(data.settings.bcvRate)
+        (Number(current.settings.bcvRate) !== Number(data.settings.bcvRate) ||
+          current.settings.bcvOfficialDate !== data.settings.bcvOfficialDate)
       ) {
         mergedSettings = {
           ...data.settings,
           bcvRate: current.settings.bcvRate,
           bcvOfficialDate: current.settings.bcvOfficialDate,
+          bcvValueDateISO: current.settings.bcvValueDateISO || currValueDate || undefined,
           bcvSource: current.settings.bcvSource,
           bcvLastUpdated: current.settings.bcvLastUpdated,
           bcvSyncedAtISO: current.settings.bcvSyncedAtISO,
@@ -585,19 +602,121 @@ interface BcvRateResponse {
   rate: number;
   rawRate?: number;
   date?: string;
+  valueDateISO?: string;
   source: string;
   timestamp: string;
   isLive?: boolean;
+  isDirectOfficial?: boolean;
 }
 
 const BCV_ALLOWED_HOSTS = new Set(['www.bcv.org.ve', 'bcv.org.ve']);
-const BCV_CACHE_TTL_MS = 3 * 60 * 1000; // 3 minutes cache for live BCV responses
-const BCV_MIN_FORCE_INTERVAL_MS = 15 * 1000; // 15s throttle on forced refreshes to protect bcv.org.ve
-const BCV_BACKGROUND_POLL_MS = 10 * 60 * 1000; // Auto-check bcv.org.ve every 10 minutes on the server
+const BCV_PEAK_POLL_MS = 60 * 1000; // Every 60s during BCV publication window (3:00 PM - 7:30 PM VET Mon-Fri)
+const BCV_OFFPEAK_POLL_MS = 2 * 60 * 1000; // Every 2 minutes outside peak window (including weekends)
+const BCV_PEAK_CACHE_TTL_MS = 30 * 1000; // 30s cache during peak publication hours
+const BCV_OFFPEAK_CACHE_TTL_MS = 60 * 1000; // 60s cache outside peak hours
+const BCV_MIN_FORCE_INTERVAL_MS = 5 * 1000; // 5s throttle on forced manual refresh
+
+const SERVER_SPANISH_MONTHS: Record<string, string> = {
+  enero: '01',
+  ene: '01',
+  febrero: '02',
+  feb: '02',
+  marzo: '03',
+  mar: '03',
+  abril: '04',
+  abr: '04',
+  mayo: '05',
+  may: '05',
+  junio: '06',
+  jun: '06',
+  julio: '07',
+  jul: '07',
+  agosto: '08',
+  ago: '08',
+  septiembre: '09',
+  setiembre: '09',
+  sep: '09',
+  sept: '09',
+  octubre: '10',
+  oct: '10',
+  noviembre: '11',
+  nov: '11',
+  diciembre: '12',
+  dic: '12',
+};
+
+function extractServerBcvValueDateISO(
+  dateText?: string | null,
+  explicitISO?: string | null
+): string | null {
+  if (explicitISO && typeof explicitISO === 'string') {
+    const m = explicitISO.trim().match(/^(\d{4}-\d{2}-\d{2})/);
+    if (m) return m[1];
+  }
+  if (!dateText || typeof dateText !== 'string') return null;
+  const cleaned = dateText
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .trim();
+
+  const directIso = cleaned.match(/(\d{4})-(\d{2})-(\d{2})/);
+  if (directIso) return `${directIso[1]}-${directIso[2]}-${directIso[3]}`;
+
+  const esMatch = cleaned.match(/(\d{1,2})\s+(?:de\s+)?([a-z]+)\s+(?:de\s+)?(\d{4})/);
+  if (esMatch) {
+    const day = esMatch[1].padStart(2, '0');
+    const month = SERVER_SPANISH_MONTHS[esMatch[2]];
+    const year = esMatch[3];
+    if (month) return `${year}-${month}-${day}`;
+  }
+
+  const slashMatch = cleaned.match(/(\d{1,2})\/(\d{1,2})\/(\d{4})/);
+  if (slashMatch) {
+    return `${slashMatch[3]}-${slashMatch[2].padStart(2, '0')}-${slashMatch[1].padStart(2, '0')}`;
+  }
+
+  return null;
+}
+
+function isBcvPeakPublicationWindow(): boolean {
+  try {
+    const now = new Date();
+    const parts = new Intl.DateTimeFormat('en-US', {
+      timeZone: 'America/Caracas',
+      weekday: 'short',
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: false,
+    }).formatToParts(now);
+    const weekday = parts.find((p) => p.type === 'weekday')?.value || '';
+    const hour = Number(parts.find((p) => p.type === 'hour')?.value || '0');
+    const minute = Number(parts.find((p) => p.type === 'minute')?.value || '0');
+    const isWeekday = weekday !== 'Sat' && weekday !== 'Sun';
+    const totalMinutes = hour * 60 + minute;
+    // BCV typically publishes the next business day's rate between 3:00 PM and 7:30 PM Caracas time
+    return isWeekday && totalMinutes >= 15 * 60 && totalMinutes <= 19 * 60 + 30;
+  } catch {
+    return false;
+  }
+}
 
 let cachedBcvResponse: BcvRateResponse | null = null;
 let cachedBcvFetchedAtMs = 0;
 let inFlightBcvPromise: Promise<BcvRateResponse> | null = null;
+const bcvSseClients = new Set<express.Response>();
+
+function broadcastBcvUpdate(payload: BcvRateResponse): void {
+  if (bcvSseClients.size === 0) return;
+  const serialized = `data: ${JSON.stringify(payload)}\n\n`;
+  for (const clientRes of Array.from(bcvSseClients)) {
+    try {
+      clientRes.write(serialized);
+    } catch {
+      bcvSseClients.delete(clientRes);
+    }
+  }
+}
 
 function formatCaracasTime(): string {
   try {
@@ -652,10 +771,10 @@ function fetchBcvHtml(targetUrl: string, redirectsLeft = 3): Promise<string> {
             'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
           Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
           'Accept-Language': 'es-VE,es;q=0.9,en;q=0.8',
-          'Cache-Control': 'no-cache',
+          'Cache-Control': 'no-cache, no-store, max-age=0',
           Pragma: 'no-cache',
         },
-        timeout: 12000,
+        timeout: 14000,
       },
       (res) => {
         const status = res.statusCode || 0;
@@ -705,17 +824,18 @@ function fetchBcvHtml(targetUrl: string, redirectsLeft = 3): Promise<string> {
   });
 }
 
-// Parse official USD rate & Fecha Valor from BCV homepage HTML
+// Parse official USD rate & exact Fecha Valor (including ISO dc:date content) from BCV homepage HTML
 function parseBcvOfficialHtml(html: string): BcvRateResponse {
-  // Primary selector: <div id="dolar" ...> ... <strong ...>919,82270000</strong>
+  // Primary selector: <div id="dolar" ...> ... <strong ...>936,35180000</strong>
   const dollarMatch =
     html.match(/id=["']dolar["'][\s\S]{0,1200}?<strong[^>]*>\s*([0-9.,]+)\s*<\/strong>/i) ||
     html.match(/USD[\s\S]{0,400}?<strong[^>]*>\s*([0-9]+[.,][0-9]+)\s*<\/strong>/i);
 
-  // Extract official value date: Fecha Valor: <span ... class="date-display-single">Martes, 24 Noviembre 2026</span>
-  const dateMatch =
-    html.match(/Fecha\s+Valor:[\s\S]{0,400}?<span[^>]*class=["'][^"']*date-display-single[^"']*["'][^>]*>([^<]+)<\/span>/i) ||
-    html.match(/class=["'][^"']*date-display-single[^"']*["'][^>]*>([^<]+)<\/span>/i);
+  // Extract official value date & ISO attribute:
+  // Fecha Valor: <span property="dc:date" datatype="xsd:dateTime" content="2026-12-07T00:00:00-04:00" class="date-display-single">Lunes, 07 Diciembre 2026</span>
+  const dateTagMatch =
+    html.match(/Fecha\s+Valor:[\s\S]{0,400}?(<span[^>]*class=["'][^"']*date-display-single[^"']*["'][^>]*>([^<]+)<\/span>)/i) ||
+    html.match(/(<span[^>]*class=["'][^"']*date-display-single[^"']*["'][^>]*>([^<]+)<\/span>)/i);
 
   if (!dollarMatch || !dollarMatch[1]) {
     throw new Error('No se pudo extraer la tasa USD del HTML de bcv.org.ve');
@@ -731,32 +851,50 @@ function parseBcvOfficialHtml(html: string): BcvRateResponse {
     throw new Error(`Tasa BCV fuera de rango válido: ${rawToken}`);
   }
 
+  const rawDateTag = dateTagMatch ? dateTagMatch[1] : '';
+  const rawDateText = dateTagMatch ? dateTagMatch[2] : undefined;
+  const contentIsoMatch = rawDateTag.match(/content=["'](\d{4}-\d{2}-\d{2})/i);
+  const cleanDate = sanitizeBcvDateText(rawDateText);
+  const valueDateISO =
+    extractServerBcvValueDateISO(cleanDate, contentIsoMatch ? contentIsoMatch[1] : undefined) ||
+    undefined;
+
   return {
     success: true,
     rate: Math.round(numericRate * 100) / 100,
     rawRate: numericRate,
-    date: sanitizeBcvDateText(dateMatch ? dateMatch[1] : undefined),
+    date: cleanDate,
+    valueDateISO,
     source: 'Banco Central de Venezuela (bcv.org.ve)',
     timestamp: new Date().toISOString(),
     isLive: true,
+    isDirectOfficial: true,
   };
 }
 
-// Scrape official BCV rate directly from https://www.bcv.org.ve/ with 1 automatic retry
+// Scrape official BCV rate directly from https://www.bcv.org.ve/ (and https://bcv.org.ve/) with retries
 async function scrapeBcvOfficial(): Promise<BcvRateResponse> {
+  const endpoints = [
+    'https://www.bcv.org.ve/',
+    'https://bcv.org.ve/',
+    'https://www.bcv.org.ve/',
+  ];
   let lastError: unknown;
-  for (let attempt = 0; attempt < 2; attempt++) {
+  for (let attempt = 0; attempt < endpoints.length; attempt++) {
     try {
-      const html = await fetchBcvHtml('https://www.bcv.org.ve/');
+      const html = await fetchBcvHtml(endpoints[attempt]);
       return parseBcvOfficialHtml(html);
     } catch (err) {
       lastError = err;
+      if (attempt < endpoints.length - 1) {
+        await new Promise((r) => setTimeout(r, 700));
+      }
     }
   }
   throw lastError instanceof Error ? lastError : new Error('Fallo al consultar bcv.org.ve');
 }
 
-// Fallback using DolarApi (mirrors official BCV with CORS)
+// Fallback using DolarApi (mirrors official BCV with CORS, may lag behind bcv.org.ve by hours/weekend)
 async function fetchBcvFallback(): Promise<BcvRateResponse> {
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 8000);
@@ -770,12 +908,14 @@ async function fetchBcvFallback(): Promise<BcvRateResponse> {
       throw new Error(`DolarApi error HTTP ${response.status}`);
     }
 
-    const json = await response.json();
+    const json: any = await response.json();
     const rate = Number(json.promedio || json.venta || json.compra);
 
     if (!Number.isFinite(rate) || rate <= 1 || rate >= 1_000_000) {
       throw new Error('Respuesta inválida de mirror BCV');
     }
+
+    const valueDateISO = extractServerBcvValueDateISO(undefined, json.fechaActualizacion) || undefined;
 
     return {
       success: true,
@@ -792,29 +932,52 @@ async function fetchBcvFallback(): Promise<BcvRateResponse> {
             })
           : undefined
       ),
+      valueDateISO,
       source: 'Banco Central de Venezuela (BCV Oficial vía Mirror)',
       timestamp: new Date().toISOString(),
       isLive: true,
+      isDirectOfficial: false,
     };
   } finally {
     clearTimeout(timeout);
   }
 }
 
-// Persist newly fetched official BCV rate into server database.json so all APIs stay automatically up to date
-function persistLiveBcvToDatabase(bcvData: BcvRateResponse): void {
-  if (!bcvData.success || !bcvData.isLive || !(bcvData.rate > 0)) return;
+// Persist newly fetched official BCV rate into server database.json and broadcast live via SSE on change
+function persistLiveBcvToDatabase(bcvData: BcvRateResponse): boolean {
+  if (!bcvData.success || !bcvData.isLive || !(bcvData.rate > 0)) return false;
   try {
     const db = readDatabase();
     const currentSettings = db.settings || {};
     const prevRate = Number(currentSettings.bcvRate) || 0;
     const prevDate = String(currentSettings.bcvOfficialDate || '');
+    const prevValueDateISO = extractServerBcvValueDateISO(prevDate, currentSettings.bcvValueDateISO);
     const nextDate = String(bcvData.date || prevDate);
+    const nextValueDateISO = extractServerBcvValueDateISO(nextDate, bcvData.valueDateISO);
 
-    // Always update if rate, official date, or source changed, or if no ISO sync timestamp exists yet
+    // Anti-downgrade guard: never let a lagging mirror (e.g. DolarApi still on Friday)
+    // overwrite a newer official BCV Fecha Valor (e.g. Monday's rate already scraped from bcv.org.ve)
+    if (!bcvData.isDirectOfficial && prevValueDateISO) {
+      if (!nextValueDateISO || nextValueDateISO < prevValueDateISO) {
+        return false;
+      }
+      if (
+        nextValueDateISO === prevValueDateISO &&
+        String(currentSettings.bcvSource || '').toLowerCase().includes('bcv.org.ve') &&
+        prevRate > 0
+      ) {
+        return false;
+      }
+    }
+
+    // Always update if rate, official date, or valueDateISO changed, or if no ISO sync timestamp exists yet
+    const rateChanged = Math.abs(prevRate - bcvData.rate) >= 0.005;
+    const dateChanged = Boolean(nextDate && prevDate !== nextDate);
+    const valueDateChanged = Boolean(nextValueDateISO && prevValueDateISO !== nextValueDateISO);
     const hasChanged =
-      Math.abs(prevRate - bcvData.rate) >= 0.005 ||
-      (nextDate && prevDate !== nextDate) ||
+      rateChanged ||
+      dateChanged ||
+      valueDateChanged ||
       !currentSettings.bcvSyncedAtISO;
 
     if (hasChanged) {
@@ -823,26 +986,34 @@ function persistLiveBcvToDatabase(bcvData: BcvRateResponse): void {
           ...currentSettings,
           bcvRate: bcvData.rate,
           bcvOfficialDate: nextDate,
+          bcvValueDateISO: nextValueDateISO || currentSettings.bcvValueDateISO,
           bcvSource: bcvData.source,
           bcvLastUpdated: formatCaracasTime(),
           bcvSyncedAtISO: bcvData.timestamp,
         },
       });
       console.log(
-        `[BCV Auto-Sync] Tasa BCV actualizada automáticamente: Bs. ${bcvData.rate.toFixed(2)} (${nextDate}) [${bcvData.source}]`
+        `[BCV Auto-Sync] Tasa BCV actualizada automáticamente: Bs. ${bcvData.rate.toFixed(2)} (${nextDate}${nextValueDateISO ? ` / ${nextValueDateISO}` : ''}) [${bcvData.source}]`
       );
+      // Immediately push to all open browsers via SSE
+      broadcastBcvUpdate(bcvData);
+      return true;
     }
   } catch (err) {
     console.warn('[BCV Auto-Sync] No se pudo persistir la tasa BCV en BD local:', err);
   }
+  return false;
 }
 
 async function getLatestBcvRate(forceRefresh = false): Promise<BcvRateResponse> {
   const now = Date.now();
   const cacheAgeMs = now - cachedBcvFetchedAtMs;
+  const activeCacheTtl = isBcvPeakPublicationWindow()
+    ? BCV_PEAK_CACHE_TTL_MS
+    : BCV_OFFPEAK_CACHE_TTL_MS;
 
   if (cachedBcvResponse && cachedBcvResponse.isLive) {
-    if (!forceRefresh && cacheAgeMs < BCV_CACHE_TTL_MS) {
+    if (!forceRefresh && cacheAgeMs < activeCacheTtl) {
       return cachedBcvResponse;
     }
     if (forceRefresh && cacheAgeMs < BCV_MIN_FORCE_INTERVAL_MS) {
@@ -856,33 +1027,71 @@ async function getLatestBcvRate(forceRefresh = false): Promise<BcvRateResponse> 
 
   inFlightBcvPromise = (async (): Promise<BcvRateResponse> => {
     try {
-      // 1. Primary: Direct live scrape from https://www.bcv.org.ve/
+      // 1. Primary: Direct live scrape from https://www.bcv.org.ve/ (always reflects next-day / Monday rate immediately)
       const bcvData = await scrapeBcvOfficial();
       cachedBcvResponse = bcvData;
       cachedBcvFetchedAtMs = Date.now();
       persistLiveBcvToDatabase(bcvData);
       return bcvData;
     } catch (directErr) {
-      console.warn('Scraping directo de bcv.org.ve falló, usando mirror:', (directErr as Error).message);
+      console.warn('Scraping directo de bcv.org.ve falló, evaluando respaldo:', (directErr as Error).message);
+      const db = readDatabase();
+      const storedRate = Number(db.settings?.bcvRate) || 0;
+      const storedDate = db.settings?.bcvOfficialDate || '';
+      const storedValueDateISO =
+        extractServerBcvValueDateISO(storedDate, db.settings?.bcvValueDateISO) || undefined;
+      const storedIsDirect = String(db.settings?.bcvSource || '').toLowerCase().includes('bcv.org.ve');
+
       try {
-        // 2. Fallback: Official BCV mirror
+        // 2. Fallback: Official BCV mirror — ONLY accept if its Fecha Valor is NOT older than stored official BCV
         const fallbackData = await fetchBcvFallback();
-        cachedBcvResponse = fallbackData;
-        cachedBcvFetchedAtMs = Date.now();
-        persistLiveBcvToDatabase(fallbackData);
+        const isMirrorOlderThanStored =
+          storedValueDateISO !== undefined &&
+          (!fallbackData.valueDateISO || fallbackData.valueDateISO < storedValueDateISO);
+        const isMirrorSameDayAsDirectStored =
+          storedValueDateISO !== undefined &&
+          fallbackData.valueDateISO === storedValueDateISO &&
+          storedIsDirect &&
+          storedRate > 0;
+
+        if (!isMirrorOlderThanStored && !isMirrorSameDayAsDirectStored) {
+          cachedBcvResponse = fallbackData;
+          cachedBcvFetchedAtMs = Date.now();
+          persistLiveBcvToDatabase(fallbackData);
+          return fallbackData;
+        }
+
+        // Preserve fresher direct bcv.org.ve rate already in cache/database
+        if (cachedBcvResponse && cachedBcvResponse.isDirectOfficial && cachedBcvResponse.rate > 0) {
+          return cachedBcvResponse;
+        }
+        if (storedRate > 0) {
+          return {
+            success: true,
+            rate: storedRate,
+            rawRate: storedRate,
+            date: storedDate || new Date().toLocaleDateString('es-VE', { timeZone: 'America/Caracas' }),
+            valueDateISO: storedValueDateISO,
+            source: db.settings?.bcvSource || 'Banco Central de Venezuela (bcv.org.ve)',
+            timestamp: db.settings?.bcvSyncedAtISO || new Date().toISOString(),
+            isLive: true,
+            isDirectOfficial: storedIsDirect,
+          };
+        }
         return fallbackData;
       } catch (fallbackErr) {
         console.warn('Ambas fuentes en vivo fallaron, usando tasa guardada en BD:', fallbackErr);
-        const db = readDatabase();
-        const currentRate = Number(db.settings?.bcvRate) || 919.82;
+        const currentRate = storedRate || 936.35;
         return {
           success: true,
           rate: currentRate,
           rawRate: currentRate,
-          date: db.settings?.bcvOfficialDate || db.settings?.bcvLastUpdated || new Date().toLocaleDateString('es-VE'),
-          source: 'Base de Datos (Tasa activa guardada)',
+          date: storedDate || db.settings?.bcvLastUpdated || new Date().toLocaleDateString('es-VE'),
+          valueDateISO: storedValueDateISO,
+          source: db.settings?.bcvSource || 'Base de Datos (Tasa activa guardada)',
           timestamp: db.settings?.bcvSyncedAtISO || new Date().toISOString(),
           isLive: false,
+          isDirectOfficial: storedIsDirect,
         };
       }
     } finally {
@@ -899,6 +1108,37 @@ app.get('/api/bcv', async (req, res) => {
   const force = req.query.force === '1' || req.query.force === 'true';
   const bcvData = await getLatestBcvRate(force);
   return res.json(bcvData);
+});
+
+// Real-time Server-Sent Events stream: pushes BCV changes to all connected browsers the moment bcv.org.ve updates
+app.get('/api/bcv/stream', async (req, res) => {
+  res.setHeader('Content-Type', 'text/event-stream');
+  res.setHeader('Cache-Control', 'no-cache, no-transform');
+  res.setHeader('Connection', 'keep-alive');
+  res.setHeader('X-Accel-Buffering', 'no');
+  res.flushHeaders?.();
+
+  bcvSseClients.add(res);
+
+  // Immediately push latest known live BCV rate on connect
+  try {
+    const latest = await getLatestBcvRate(false);
+    res.write(`data: ${JSON.stringify(latest)}\n\n`);
+  } catch {}
+
+  const keepAlive = setInterval(() => {
+    try {
+      res.write(': ping\n\n');
+    } catch {
+      clearInterval(keepAlive);
+      bcvSseClients.delete(res);
+    }
+  }, 25_000);
+
+  req.on('close', () => {
+    clearInterval(keepAlive);
+    bcvSseClients.delete(res);
+  });
 });
 
 // API endpoint to fetch USDT Binance / parallel reference rate (used by Admin panel)
@@ -2670,19 +2910,38 @@ async function startServer() {
     });
   }
 
+  let bcvPollTimer: ReturnType<typeof setTimeout> | null = null;
+  let isShuttingDown = false;
+
+  const scheduleNextBcvPoll = () => {
+    if (isShuttingDown) return;
+    const delayMs = isBcvPeakPublicationWindow() ? BCV_PEAK_POLL_MS : BCV_OFFPEAK_POLL_MS;
+    bcvPollTimer = setTimeout(async () => {
+      try {
+        await getLatestBcvRate(true);
+      } catch {}
+      scheduleNextBcvPoll();
+    }, delayMs);
+    bcvPollTimer.unref();
+  };
+
   httpServer.listen(PORT, '0.0.0.0', () => {
     console.log(`Server running at http://0.0.0.0:${PORT}`);
-    // Immediately sync live official BCV rate at startup and poll bcv.org.ve every 10 minutes
-    getLatestBcvRate(true).catch(() => {});
+    // Immediately sync live official BCV rate at startup, then adaptively poll (60s peak / 2m off-peak)
+    getLatestBcvRate(true)
+      .catch(() => {})
+      .finally(() => scheduleNextBcvPoll());
   });
 
-  const bcvInterval = setInterval(() => {
-    getLatestBcvRate(true).catch(() => {});
-  }, BCV_BACKGROUND_POLL_MS);
-  bcvInterval.unref();
-
   const shutdown = async () => {
-    clearInterval(bcvInterval);
+    isShuttingDown = true;
+    if (bcvPollTimer) clearTimeout(bcvPollTimer);
+    for (const clientRes of Array.from(bcvSseClients)) {
+      try {
+        clientRes.end();
+      } catch {}
+    }
+    bcvSseClients.clear();
     try {
       if (viteServer) await viteServer.close();
     } catch {}

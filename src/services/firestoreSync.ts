@@ -11,6 +11,7 @@ import {
   query,
   orderBy,
   limit,
+  runTransaction,
 } from 'firebase/firestore';
 import { db, handleFirestoreError, logFirestoreError, OperationType } from '../firebase';
 import {
@@ -1155,6 +1156,101 @@ export async function removeTreasuryMovementFromFirestore(movementId: string): P
     await deleteDoc(doc(db, 'treasuryMovements', movementId));
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, `treasuryMovements/${movementId}`);
+  }
+}
+
+/**
+ * Atomically transitions a PENDIENTE TreasuryMovement to ACREDITADO and credits its
+ * destination TreasuryAccount in a single Firestore transaction so multiple open tabs/devices
+ * can never credit SMCC Banesco twice.
+ */
+export async function settlePendingTreasuryMovementAtomic(params: {
+  movementId: string;
+  accountId: string;
+  settledAtISO: string;
+  settledDateYMD: string;
+  fallbackBcvRate: number;
+}): Promise<
+  | { status: 'settled'; movement: TreasuryMovement; account: TreasuryAccount }
+  | { status: 'already_settled'; movement?: TreasuryMovement }
+  | { status: 'not_found' }
+> {
+  const movRef = doc(db, 'treasuryMovements', params.movementId);
+  const accRef = doc(db, 'treasuryAccounts', params.accountId);
+
+  try {
+    return await runTransaction(db, async (tx) => {
+      const movSnap = await tx.get(movRef);
+      if (!movSnap.exists()) {
+        return { status: 'not_found' as const };
+      }
+
+      const currentMov = movSnap.data() as TreasuryMovement;
+      if (currentMov.settlementStatus !== 'PENDIENTE') {
+        return { status: 'already_settled' as const, movement: currentMov };
+      }
+
+      const resolvedAccRef =
+        currentMov.accountId && currentMov.accountId !== params.accountId
+          ? doc(db, 'treasuryAccounts', currentMov.accountId)
+          : accRef;
+      const accSnap = await tx.get(resolvedAccRef);
+      if (!accSnap.exists()) {
+        return { status: 'not_found' as const };
+      }
+
+      const currentAcc = accSnap.data() as TreasuryAccount;
+      const safeRate =
+        Number(currentMov.bcvRate) > 0
+          ? Number(currentMov.bcvRate)
+          : params.fallbackBcvRate > 0
+            ? params.fallbackBcvRate
+            : 1;
+      const addUSD = Math.round((Number(currentMov.amountUSD) || 0) * 100) / 100;
+      const addBs =
+        Number(currentMov.amountBs) > 0
+          ? Math.round(Number(currentMov.amountBs) * 100) / 100
+          : Math.round(addUSD * safeRate * 100) / 100;
+
+      const nativeDelta = currentAcc.currency === 'BS' ? addBs : addUSD;
+      const nextNativeBalance =
+        Math.round(((Number(currentAcc.nativeBalance) || 0) + nativeDelta) * 100) / 100;
+      const nextBalanceUSD =
+        currentAcc.currency === 'BS'
+          ? Math.round((nextNativeBalance / (params.fallbackBcvRate > 0 ? params.fallbackBcvRate : safeRate)) * 100) /
+            100
+          : nextNativeBalance;
+
+      const updatedAcc: TreasuryAccount = {
+        ...currentAcc,
+        nativeBalance: nextNativeBalance,
+        balanceUSD: nextBalanceUSD,
+        updatedAt: params.settledAtISO,
+      };
+
+      const updatedMov: TreasuryMovement = {
+        ...currentMov,
+        date: params.settledDateYMD,
+        accountId: updatedAcc.id,
+        accountName: updatedAcc.name,
+        accountGroup: updatedAcc.group,
+        settlementStatus: 'ACREDITADO',
+        settledAt: params.settledAtISO,
+        updatedAt: params.settledAtISO,
+      };
+
+      tx.set(resolvedAccRef, stripUndefined(updatedAcc));
+      tx.set(movRef, stripUndefined(updatedMov));
+
+      return {
+        status: 'settled' as const,
+        movement: updatedMov,
+        account: updatedAcc,
+      };
+    });
+  } catch (error) {
+    logFirestoreError(error, OperationType.WRITE, `treasuryMovements/${params.movementId}`);
+    throw error;
   }
 }
 

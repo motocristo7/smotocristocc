@@ -17,6 +17,10 @@ import {
 } from '../../types';
 import { formatUSD, formatBs } from '../../utils/whatsapp';
 import { fetchOfficialEuroBcvRate } from '../../services/bcvService';
+import {
+  formatScheduledSettlementVenezuela,
+  isPendingTreasurySettlement,
+} from '../../utils/treasurySettlement';
 import { TreasuryDebtsSection } from './TreasuryDebtsSection';
 import {
   Landmark,
@@ -402,6 +406,7 @@ export const TreasuryFinanceView: React.FC = () => {
     recordBankTransfer,
     updateTreasuryMovement,
     deleteTreasuryMovement,
+    settlePendingTreasuryMovement,
     importUnpaidPurchaseOrdersToCommitments,
     totalLiquidityUSD,
     totalLiquidityBs,
@@ -851,10 +856,65 @@ export const TreasuryFinanceView: React.FC = () => {
     };
   }, [treasuryCommitments, totalLiquidityUSD, commitmentCategories]);
 
-  // Filtered recent movements
+  const [settlingPendingId, setSettlingPendingId] = useState<string | null>(null);
+  const [showPendingPosList, setShowPendingPosList] = useState(true);
+
+  const pendingPosMovements = useMemo(() => {
+    return treasuryMovements
+      .filter((mv) => isPendingTreasurySettlement(mv))
+      .sort((a, b) =>
+        (a.scheduledSettlementAt || a.date || a.createdAt || '').localeCompare(
+          b.scheduledSettlementAt || b.date || b.createdAt || ''
+        )
+      );
+  }, [treasuryMovements]);
+
+  const pendingPosTotals = useMemo(() => {
+    const totalBs =
+      Math.round(
+        pendingPosMovements.reduce((sum, mv) => sum + (Number(mv.amountBs) || 0), 0) * 100
+      ) / 100;
+    const totalUSD =
+      Math.round(
+        pendingPosMovements.reduce((sum, mv) => sum + (Number(mv.amountUSD) || 0), 0) * 100
+      ) / 100;
+    const byAccount = new Map<string, { count: number; totalBs: number; totalUSD: number }>();
+    pendingPosMovements.forEach((mv) => {
+      const prev = byAccount.get(mv.accountId) || { count: 0, totalBs: 0, totalUSD: 0 };
+      byAccount.set(mv.accountId, {
+        count: prev.count + 1,
+        totalBs: Math.round((prev.totalBs + (Number(mv.amountBs) || 0)) * 100) / 100,
+        totalUSD: Math.round((prev.totalUSD + (Number(mv.amountUSD) || 0)) * 100) / 100,
+      });
+    });
+    return { totalBs, totalUSD, byAccount };
+  }, [pendingPosMovements]);
+
+  const handleSettlePendingNow = async (mv: TreasuryMovement) => {
+    if (settlingPendingId) return;
+    setSettlingPendingId(mv.id);
+    try {
+      const ok = await settlePendingTreasuryMovement(mv.id);
+      if (ok) {
+        showBanner(
+          'success',
+          `Ingreso de ${formatBs(mv.amountBs)} acreditado en ${mv.accountName}.`
+        );
+      } else {
+        showBanner('info', 'Este movimiento ya fue acreditado en Tesorería.');
+      }
+    } finally {
+      setSettlingPendingId(null);
+    }
+  };
+
+  // Filtered recent movements (excluye movimientos PENDIENTE de acreditación diferida por Punto de Venta)
   const filteredMovements = useMemo(() => {
     const q = movementSearch.trim().toLowerCase();
     return treasuryMovements.filter((mv) => {
+      if (isPendingTreasurySettlement(mv)) {
+        return false;
+      }
       if (movementTypeFilter !== 'ALL' && mv.type !== movementTypeFilter) {
         return false;
       }
@@ -2233,6 +2293,18 @@ export const TreasuryFinanceView: React.FC = () => {
                                 {acc.accountNumber ? ` · ${acc.accountNumber}` : ''}
                               </p>
                             )}
+                            {(() => {
+                              const accPending = pendingPosTotals.byAccount.get(acc.id);
+                              if (!accPending || accPending.count <= 0) return null;
+                              return (
+                                <p className="mt-0.5 text-[10px] font-semibold text-amber-700 inline-flex items-center gap-1">
+                                  <Clock className="w-3 h-3 shrink-0" />
+                                  <span>
+                                    En tránsito PV ({accPending.count}): +{formatBs(accPending.totalBs)} (mañana 7:00 a. m.)
+                                  </span>
+                                </p>
+                              );
+                            })()}
                           </div>
 
                           <div className="flex items-center gap-2 shrink-0">
@@ -2874,6 +2946,89 @@ export const TreasuryFinanceView: React.FC = () => {
 
       {/* 3.5. Deudas y Planificación de Pago */}
       <TreasuryDebtsSection showBanner={showBanner} />
+
+      {/* 3.8. Ventas por Punto de Venta en Tránsito (Acreditación programada día siguiente 7:00 AM VET) */}
+      {pendingPosMovements.length > 0 && (
+        <section className="bg-amber-50/70 rounded-2xl border border-amber-200 overflow-hidden">
+          <div className="p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-amber-200/80">
+            <div className="space-y-0.5">
+              <div className="flex items-center gap-2 flex-wrap">
+                <Clock className="w-4 h-4 text-amber-700 shrink-0" />
+                <h2 className="text-sm font-bold text-amber-950">
+                  Por Acreditar en SMCC Banesco · Punto de Venta ({pendingPosMovements.length})
+                </h2>
+                <span className="px-2 py-0.5 rounded-md bg-amber-100 border border-amber-300 text-[10px] font-bold text-amber-900">
+                  No sumado aún a Tesorería
+                </span>
+              </div>
+              <p className="text-xs text-amber-900/80">
+                Estas ventas por Punto de Venta se registrarán automáticamente en Tesorería y se sumarán al saldo de SMCC Banesco al día siguiente después de las 7:00 a. m.
+              </p>
+            </div>
+            <div className="flex items-center gap-3 shrink-0">
+              <div className="text-right">
+                <p className="text-sm font-black font-mono text-amber-950 tabular-nums">
+                  {formatBs(pendingPosTotals.totalBs)}
+                </p>
+                <p className="text-[11px] font-mono font-semibold text-amber-800 tabular-nums">
+                  ≈ {formatUSD(pendingPosTotals.totalUSD)}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowPendingPosList((prev) => !prev)}
+                className="px-3 py-1.5 rounded-lg bg-white hover:bg-amber-100 border border-amber-300 text-xs font-bold text-amber-900 cursor-pointer transition-colors"
+              >
+                {showPendingPosList ? 'Ocultar' : 'Ver detalle'}
+              </button>
+            </div>
+          </div>
+
+          {showPendingPosList && (
+            <div className="divide-y divide-amber-200/70 bg-white/80">
+              {pendingPosMovements.map((mv) => (
+                <div
+                  key={mv.id}
+                  className="px-4 sm:px-5 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5"
+                >
+                  <div className="min-w-0">
+                    <p className="text-xs font-bold text-slate-900 truncate">{mv.description}</p>
+                    <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 mt-0.5 text-[11px] text-slate-500">
+                      <span className="font-semibold text-amber-800 inline-flex items-center gap-1">
+                        <CalendarClock className="w-3 h-3" />
+                        Acredita: {formatScheduledSettlementVenezuela(mv.scheduledSettlementAt)}
+                      </span>
+                      <span>· {mv.accountName}</span>
+                      <span>· {mv.category}</span>
+                    </div>
+                  </div>
+
+                  <div className="flex items-center justify-between sm:justify-end gap-3 shrink-0">
+                    <div className="text-right">
+                      <p className="text-xs font-extrabold font-mono text-slate-900 tabular-nums">
+                        +{formatBs(mv.amountBs)}
+                      </p>
+                      <p className="text-[10px] font-mono text-slate-500 tabular-nums">
+                        ≈ {formatUSD(mv.amountUSD)}
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={settlingPendingId === mv.id}
+                      onClick={() => void handleSettlePendingNow(mv)}
+                      className="px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-[11px] font-bold cursor-pointer transition-colors inline-flex items-center gap-1 whitespace-nowrap"
+                      title="Acreditar manualmente ahora si el banco ya depositó el dinero"
+                    >
+                      <CheckCircle2 className="w-3.5 h-3.5" />
+                      {settlingPendingId === mv.id ? 'Acreditando...' : 'Acreditar ahora'}
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </section>
+      )}
 
       {/* 4. Bottom Section: Movimientos Recientes + Primary Action Button */}
       <section className="bg-white rounded-2xl border border-slate-200 overflow-hidden">

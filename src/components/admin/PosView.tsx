@@ -3654,6 +3654,11 @@ export const PosView: React.FC = () => {
                                       </button>
                                     </div>
                                   )}
+                                  {leg.paymentMethod === 'Punto de Venta (Bs)' && (
+                                    <p className="text-[10px] font-semibold text-amber-800 bg-amber-50 border border-amber-200 rounded-md px-2 py-1">
+                                      SMCC Banesco (4333) · Se registrará en Tesorería al día siguiente después de las 7:00 a. m.
+                                    </p>
+                                  )}
                                 </>
                               )}
 
@@ -4482,10 +4487,10 @@ export const PosView: React.FC = () => {
                       </p>
                     </div>
                   ) : paymentMethod === 'Punto de Venta (Bs)' ? (
-                    <div className="px-3 py-2 rounded-xl bg-emerald-50 border border-emerald-200 flex items-center gap-2 text-[11px] text-emerald-900">
-                      <Building2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                    <div className="px-3 py-2 rounded-xl bg-amber-50 border border-amber-200 flex items-center gap-2 text-[11px] text-amber-950">
+                      <Building2 className="w-4 h-4 text-amber-700 shrink-0" />
                       <span>
-                        Ingreso automático en <strong>Banesco SMCC (Bs)</strong> · Se sumará a Tesorería y Liquidez Disponible.
+                        Destino <strong>SMCC Banesco (4333)</strong> · No se registra hoy en Tesorería; caerá automáticamente al día siguiente después de las <strong>7:00 a. m.</strong>
                       </span>
                     </div>
                   ) : (

@@ -154,6 +154,7 @@ import {
   removeTreasuryCommitmentFromFirestore,
   syncTreasuryMovementToFirestore,
   removeTreasuryMovementFromFirestore,
+  settlePendingTreasuryMovementAtomic,
   syncTreasuryDebtToFirestore,
   removeTreasuryDebtFromFirestore,
   syncOpenAccountToFirestore,
@@ -189,6 +190,12 @@ import {
 import { computePunctuality, calculateWorkedMinutes } from '../utils/staffAnalytics';
 import { getLocalTodayISO, getLocalTimeHHMM } from '../utils/taskNotifications';
 import { safeSetStorageItem } from '../utils/safeStorage';
+import {
+  getVenezuelaDateYMD,
+  isPendingSettlementDue,
+  isPendingTreasurySettlement,
+  shouldDeferPosSettlementToNextDay7am,
+} from '../utils/treasurySettlement';
 import {
   IDB_CACHE_KEYS,
   idbGet,
@@ -824,6 +831,7 @@ interface AppContextType {
     previousAccount?: TreasuryAccount;
   } | null;
   deleteTreasuryMovement: (id: string, revertAccountBalance?: boolean) => void;
+  settlePendingTreasuryMovement: (movementId: string) => Promise<boolean>;
   importUnpaidPurchaseOrdersToCommitments: () => number;
   totalLiquidityUSD: number;
   totalLiquidityBs: number;
@@ -2422,6 +2430,7 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
   const pendingSyncTreasuryAccountIdsRef = useRef<Set<string>>(new Set());
   const pendingSyncTreasuryCommitmentIdsRef = useRef<Set<string>>(new Set());
   const pendingSyncTreasuryMovementIdsRef = useRef<Set<string>>(new Set());
+  const settlingMovementIdsRef = useRef<Set<string>>(new Set());
   const pendingSyncTreasuryDebtIdsRef = useRef<Set<string>>(new Set());
   const pendingSyncOpenAccountIdsRef = useRef<Set<string>>(new Set());
   const pendingSyncAdminTaskIdsRef = useRef<Set<string>>(new Set());
@@ -7236,6 +7245,7 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
                 pagoMovilAccount: legPmAccount,
                 explicitAccountId: legExplicitAcc?.id,
                 date: movDate,
+                saleCreatedAt: existing.createdAt,
                 category: 'Ventas POS (Pago Mixto)',
                 reference: leg.reference?.trim() || existing.invoiceNumber,
                 notes:
@@ -7374,6 +7384,7 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
               pagoMovilAccount: nextPagoMovilAccount,
               explicitAccountId: targetAccount.id,
               date: existing.createdAt ? existing.createdAt.split('T')[0] : undefined,
+              saleCreatedAt: existing.createdAt,
               category: isDeferred
                 ? 'Abono Inicial Venta'
                 : nextPaymentType === 'MERCADOLIBRE'
@@ -7413,21 +7424,28 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
                   ? movAmountBs
                   : Math.round(desiredMovUSD * movRate * 100) / 100;
 
-            // 1. Revert income from previous Treasury account
+            const wasPending = isPendingTreasurySettlement(linkedMovement);
+            const nextDeferCheck = shouldDeferPosSettlementToNextDay7am(
+              nextPaymentMethod,
+              targetAccount,
+              existing.createdAt
+            );
+
+            // 1. Revert income from previous Treasury account (ONLY if it was already accredited)
             const oldAccount = treasuryAccountsRef.current.find(
               (a) => a.id === linkedMovement.accountId
             );
-            if (oldAccount && movAmountUSD > 0) {
+            if (!wasPending && oldAccount && movAmountUSD > 0) {
               const oldNativeRevert = oldAccount.currency === 'BS' ? -movAmountBs : -movAmountUSD;
               applyAccountDelta(oldAccount, -movAmountUSD, movRate, oldNativeRevert);
             }
 
-            // 2. Credit updated income to destination Treasury account (re-fetch fresh reference)
+            // 2. Credit updated income to destination Treasury account (ONLY if NOT deferred to next day 7:00 AM)
             const freshTarget =
               treasuryAccountsRef.current.find((a) => a.id === targetAccount.id) || targetAccount;
             const newNativeDelta = freshTarget.currency === 'BS' ? desiredMovBs : desiredMovUSD;
             const updatedTargetAcc =
-              desiredMovUSD > 0
+              !nextDeferCheck.defer && desiredMovUSD > 0
                 ? applyAccountDelta(freshTarget, desiredMovUSD, movRate, newNativeDelta)
                 : freshTarget;
 
@@ -7438,18 +7456,33 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
                   ? `Punto de Venta · ${updatedTargetAcc.name}`
                   : `${nextPaymentMethod} · ${updatedTargetAcc.name}`;
 
+            const nowIso = new Date().toISOString();
             const updatedMovement: TreasuryMovement = {
               ...linkedMovement,
+              date: nextDeferCheck.defer
+                ? nextDeferCheck.settlementDateYMD || linkedMovement.date
+                : wasPending
+                  ? getVenezuelaDateYMD()
+                  : linkedMovement.date,
               amountUSD: desiredMovUSD,
               amountBs: desiredMovBs,
               accountId: updatedTargetAcc.id,
               accountName: updatedTargetAcc.name,
               accountGroup: updatedTargetAcc.group,
               description: `${existing.invoiceNumber} · ${nextName || existing.customerName} (${methodDetail})`,
+              settlementStatus: nextDeferCheck.defer ? 'PENDIENTE' : 'ACREDITADO',
+              scheduledSettlementAt: nextDeferCheck.defer
+                ? nextDeferCheck.scheduledAtISO
+                : undefined,
+              settledAt: nextDeferCheck.defer
+                ? undefined
+                : wasPending
+                  ? nowIso
+                  : linkedMovement.settledAt,
               notes:
                 (saleUpdates.notes !== undefined ? saleUpdates.notes.trim() : existing.notes) ||
                 undefined,
-              updatedAt: new Date().toISOString(),
+              updatedAt: nowIso,
             };
 
             pendingSyncTreasuryMovementIdsRef.current.add(updatedMovement.id);
@@ -7498,6 +7531,7 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
                 pagoMovilAccount: nextPagoMovilAccount,
                 explicitAccountId: targetAccount.id,
                 date: existing.createdAt ? existing.createdAt.split('T')[0] : undefined,
+                saleCreatedAt: existing.createdAt,
                 category: isDeferred
                   ? 'Abono Inicial Venta'
                   : nextPaymentType === 'MERCADOLIBRE'
@@ -12123,6 +12157,7 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
     pagoMovilAccount?: PagoMovilAccountOption;
     explicitAccountId?: string;
     date?: string;
+    saleCreatedAt?: string;
     category: string;
     reference?: string;
     notes?: string;
@@ -12147,17 +12182,24 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
         params.pagoMovilAccount
       );
 
-    const explicitNativeDelta =
-      targetAccount.currency === 'BS' ? cleanBs : cleanUSD;
-    const updatedAccount = applyAccountDelta(
+    const now = new Date().toISOString();
+    const deferCheck = shouldDeferPosSettlementToNextDay7am(
+      String(params.paymentMethod),
       targetAccount,
-      cleanUSD,
-      safeRate,
-      explicitNativeDelta
+      params.saleCreatedAt || params.date || now
     );
 
-    const now = new Date().toISOString();
-    const movDate = params.date || now.split('T')[0];
+    // Si es Punto de Venta (Bs) hacia SMCC Banesco, NO se suma de inmediato al saldo:
+    // queda programado para acreditarse automáticamente al día siguiente después de las 7:00 AM VET.
+    const explicitNativeDelta =
+      targetAccount.currency === 'BS' ? cleanBs : cleanUSD;
+    const updatedAccount = deferCheck.defer
+      ? targetAccount
+      : applyAccountDelta(targetAccount, cleanUSD, safeRate, explicitNativeDelta);
+
+    const movDate = deferCheck.defer
+      ? deferCheck.settlementDateYMD || getVenezuelaDateYMD()
+      : params.date || getVenezuelaDateYMD();
     const movementId = `mov-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
 
     const methodDetail =
@@ -12183,6 +12225,9 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
       reference: params.reference || params.invoiceNumber,
       saleId: params.saleId,
       saleInvoiceNumber: params.invoiceNumber,
+      settlementStatus: deferCheck.defer ? 'PENDIENTE' : 'ACREDITADO',
+      scheduledSettlementAt: deferCheck.defer ? deferCheck.scheduledAtISO : undefined,
+      settledAt: deferCheck.defer ? undefined : now,
       notes: params.notes?.trim() || undefined,
       createdAt: now,
       updatedAt: now,
@@ -13511,10 +13556,12 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
     const rawInput = Math.max(0, Number(data.amountInput) || 0);
     if (rawInput <= 0) return null;
 
-    // 1. Revert previous movement impact on its original account
+    const wasPending = isPendingTreasurySettlement(existing);
+
+    // 1. Revert previous movement impact on its original account (only if already accredited)
     let previousAccount: TreasuryAccount | undefined;
     const oldAccount = treasuryAccountsRef.current.find((a) => a.id === existing.accountId);
-    if (oldAccount) {
+    if (!wasPending && oldAccount) {
       const revertSign = existing.type === 'INGRESO' ? -1 : 1;
       const oldRate = existing.bcvRate || settingsRef.current.bcvRate || 1;
       const explicitNativeRevert =
@@ -13555,12 +13602,14 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
           ? newSign * Math.round(rawInput * 100) / 100
           : undefined;
 
-    const updatedAccount = applyAccountDelta(
-      freshTargetAccount,
-      newSign * newAmountUSD,
-      newRate,
-      explicitNativeDelta
-    );
+    const updatedAccount = wasPending
+      ? freshTargetAccount
+      : applyAccountDelta(
+          freshTargetAccount,
+          newSign * newAmountUSD,
+          newRate,
+          explicitNativeDelta
+        );
 
     const now = new Date().toISOString();
     const updatedMovement: TreasuryMovement = {
@@ -13746,7 +13795,7 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
 
   const deleteTreasuryMovement = (id: string, revertAccountBalance: boolean = true) => {
     const existing = treasuryMovementsRef.current.find((m) => m.id === id);
-    if (existing && revertAccountBalance) {
+    if (existing && revertAccountBalance && !isPendingTreasurySettlement(existing)) {
       const account = treasuryAccountsRef.current.find((a) => a.id === existing.accountId);
       if (account) {
         const revertSign = existing.type === 'INGRESO' ? -1 : 1;
@@ -13963,6 +14012,153 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
       }
     }
   };
+
+  const settlePendingTreasuryMovement = async (movementId: string): Promise<boolean> => {
+    if (!movementId || settlingMovementIdsRef.current.has(movementId)) return false;
+    const existing = treasuryMovementsRef.current.find((m) => m.id === movementId);
+    if (!existing || !isPendingTreasurySettlement(existing)) return false;
+
+    settlingMovementIdsRef.current.add(movementId);
+    try {
+      const targetAccount =
+        treasuryAccountsRef.current.find((a) => a.id === existing.accountId) ||
+        ensureSalesTreasuryAccount('BANESCO_SMCC');
+      const settledAtISO = new Date().toISOString();
+      const settledDateYMD = getVenezuelaDateYMD(new Date());
+      const fallbackRate = settingsRef.current.bcvRate || existing.bcvRate || 1;
+
+      const applyLocalCommit = (settledMov: TreasuryMovement, settledAcc: TreasuryAccount) => {
+        const nextAccounts = treasuryAccountsRef.current.map((a) =>
+          a.id === settledAcc.id ? settledAcc : a
+        );
+        treasuryAccountsRef.current = nextAccounts;
+        setTreasuryAccounts(nextAccounts);
+        try {
+          safeSetStorageItem(STORAGE_KEYS.TREASURY_ACCOUNTS, JSON.stringify(nextAccounts));
+        } catch {}
+
+        const nextMovements = treasuryMovementsRef.current
+          .map((m) => (m.id === settledMov.id ? settledMov : m))
+          .sort(
+            (a, b) =>
+              (b.date || b.createdAt || '').localeCompare(a.date || a.createdAt || '') ||
+              (b.createdAt || '').localeCompare(a.createdAt || '')
+          );
+        treasuryMovementsRef.current = nextMovements;
+        setTreasuryMovements(nextMovements);
+        try {
+          safeSetStorageItem(STORAGE_KEYS.TREASURY_MOVEMENTS, JSON.stringify(nextMovements));
+        } catch {}
+      };
+
+      try {
+        const txResult = await settlePendingTreasuryMovementAtomic({
+          movementId: existing.id,
+          accountId: targetAccount.id,
+          settledAtISO,
+          settledDateYMD,
+          fallbackBcvRate: fallbackRate,
+        });
+
+        if (txResult.status === 'already_settled') {
+          if (txResult.movement) {
+            const nextMovements = treasuryMovementsRef.current
+              .map((m) => (m.id === txResult.movement!.id ? txResult.movement! : m))
+              .sort(
+                (a, b) =>
+                  (b.date || b.createdAt || '').localeCompare(a.date || a.createdAt || '') ||
+                  (b.createdAt || '').localeCompare(a.createdAt || '')
+              );
+            treasuryMovementsRef.current = nextMovements;
+            setTreasuryMovements(nextMovements);
+            try {
+              safeSetStorageItem(STORAGE_KEYS.TREASURY_MOVEMENTS, JSON.stringify(nextMovements));
+            } catch {}
+          }
+          return false;
+        }
+
+        if (txResult.status === 'settled') {
+          applyLocalCommit(txResult.movement, txResult.account);
+          return true;
+        }
+      } catch (err) {
+        console.warn('Transacción Firestore de acreditación diferida falló; aplicando respaldo local:', err);
+      }
+
+      // Fallback local (ej. sin conexión o documento aún no subido a Firestore)
+      const freshExisting = treasuryMovementsRef.current.find((m) => m.id === movementId);
+      if (!freshExisting || !isPendingTreasurySettlement(freshExisting)) return false;
+      const freshAcc =
+        treasuryAccountsRef.current.find((a) => a.id === freshExisting.accountId) || targetAccount;
+      const safeRate = freshExisting.bcvRate > 0 ? freshExisting.bcvRate : fallbackRate;
+      const cleanUSD = Math.round((Number(freshExisting.amountUSD) || 0) * 100) / 100;
+      const cleanBs =
+        Number(freshExisting.amountBs) > 0
+          ? Math.round(Number(freshExisting.amountBs) * 100) / 100
+          : Math.round(cleanUSD * safeRate * 100) / 100;
+      const nativeDelta = freshAcc.currency === 'BS' ? cleanBs : cleanUSD;
+      const updatedAcc = applyAccountDelta(freshAcc, cleanUSD, safeRate, nativeDelta);
+      const settledMov: TreasuryMovement = {
+        ...freshExisting,
+        date: settledDateYMD,
+        accountId: updatedAcc.id,
+        accountName: updatedAcc.name,
+        accountGroup: updatedAcc.group,
+        settlementStatus: 'ACREDITADO',
+        settledAt: settledAtISO,
+        updatedAt: settledAtISO,
+      };
+      pendingSyncTreasuryMovementIdsRef.current.add(settledMov.id);
+      applyLocalCommit(settledMov, updatedAcc);
+      syncTreasuryMovementToFirestore(settledMov)
+        .then(() => pendingSyncTreasuryMovementIdsRef.current.delete(settledMov.id))
+        .catch(() => {});
+      return true;
+    } finally {
+      settlingMovementIdsRef.current.delete(movementId);
+    }
+  };
+
+  // Acreditación automática al día siguiente después de las 7:00 AM VET para ventas por Punto de Venta en SMCC Banesco
+  const settlePendingTreasuryMovementRef = useRef(settlePendingTreasuryMovement);
+  settlePendingTreasuryMovementRef.current = settlePendingTreasuryMovement;
+
+  useEffect(() => {
+    const processDuePosSettlements = () => {
+      const nowMs = Date.now();
+      const dueMovements = treasuryMovementsRef.current.filter(
+        (mv) =>
+          isPendingSettlementDue(mv, nowMs) && !settlingMovementIdsRef.current.has(mv.id)
+      );
+      if (dueMovements.length === 0) return;
+
+      void (async () => {
+        for (const mv of dueMovements) {
+          await settlePendingTreasuryMovementRef.current(mv.id);
+        }
+      })();
+    };
+
+    // Comprobar inmediatamente al cargar / recibir cambios en movimientos
+    processDuePosSettlements();
+
+    // Comprobar cada 60 segundos en memoria (0 lecturas Firestore mientras no haya vencimientos)
+    const intervalId = window.setInterval(processDuePosSettlements, 60_000);
+    const handleVisibilityOrFocus = () => {
+      if (typeof document === 'undefined' || document.visibilityState === 'visible') {
+        processDuePosSettlements();
+      }
+    };
+    window.addEventListener('focus', handleVisibilityOrFocus);
+    document.addEventListener('visibilitychange', handleVisibilityOrFocus);
+
+    return () => {
+      window.clearInterval(intervalId);
+      window.removeEventListener('focus', handleVisibilityOrFocus);
+      document.removeEventListener('visibilitychange', handleVisibilityOrFocus);
+    };
+  }, [treasuryMovements]);
 
   const importUnpaidPurchaseOrdersToCommitments = (): number => {
     const existingLinkedIds = new Set(
@@ -16067,6 +16263,7 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
         recordBankTransfer,
         updateTreasuryMovement,
         deleteTreasuryMovement,
+        settlePendingTreasuryMovement,
         importUnpaidPurchaseOrdersToCommitments,
         totalLiquidityUSD,
         totalLiquidityBs,

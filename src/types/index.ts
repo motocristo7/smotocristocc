@@ -1059,6 +1059,8 @@ export interface TreasuryCommitment {
 
 export type TreasuryMovementType = 'INGRESO' | 'GASTO' | 'PAGO_PLANIFICADO';
 
+export type TreasurySettlementStatus = 'ACREDITADO' | 'PENDIENTE';
+
 export interface TreasuryMovement {
   id: string;
   movementNumber: string; // MOV-2026-0001
@@ -1084,6 +1086,9 @@ export interface TreasuryMovement {
   purchasePaymentId?: string; // ID del abono específico dentro de la orden de compra
   linkedMovementId?: string; // ID del movimiento hermano (ej. compra de USDT o transferencia entre cuentas)
   transferGroupId?: string; // ID compartido por todos los movimientos de una transferencia (salida, ingreso y comisión bancaria)
+  settlementStatus?: TreasurySettlementStatus; // 'PENDIENTE' para ventas por Punto de Venta SMCC Banesco que acreditan al día siguiente 7:00 AM VET
+  scheduledSettlementAt?: string; // Fecha/hora ISO programada de acreditación (día siguiente 7:00 AM VET)
+  settledAt?: string; // Fecha/hora ISO en la que se acreditó definitivamente en Tesorería
   notes?: string;
   createdAt: string;
   updatedAt?: string;

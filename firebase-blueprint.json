@@ -427,6 +427,9 @@
         "purchasePaymentId": { "type": "string", "description": "ID del abono específico de la orden de compra" },
         "linkedMovementId": { "type": "string", "description": "ID del movimiento vinculado (ej. compra de USDT o transferencia entre cuentas)" },
         "transferGroupId": { "type": "string", "description": "ID compartido por la salida, ingreso y comisión de una transferencia entre bancos" },
+        "settlementStatus": { "type": "string", "description": "Estado de acreditación en Tesorería: ACREDITADO o PENDIENTE (Punto de Venta SMCC Banesco programado para el día siguiente 7:00 AM)" },
+        "scheduledSettlementAt": { "type": "string", "description": "Fecha y hora ISO programada para acreditación automática en Tesorería (día siguiente 7:00 AM VET)" },
+        "settledAt": { "type": "string", "description": "Fecha y hora ISO en la que se acreditó definitivamente el movimiento en Tesorería" },
         "createdAt": { "type": "string", "description": "Fecha de creación ISO" }
       },
       "required": ["id", "movementNumber", "date", "type", "accountId", "description", "amountUSD", "createdAt"]

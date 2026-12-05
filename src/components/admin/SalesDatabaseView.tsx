@@ -22,6 +22,11 @@ import {
   buildCreditPaymentReceiptWhatsAppMessage,
 } from '../../utils/whatsapp';
 import { downloadInvoicePDF } from '../../utils/pdfInvoice';
+import {
+  formatScheduledSettlementVenezuela,
+  isPendingTreasurySettlement,
+  shouldDeferPosSettlementToNextDay7am,
+} from '../../utils/treasurySettlement';
 import { RecordCreditPaymentModal } from '../modals/RecordCreditPaymentModal';
 import {
   FileText,
@@ -3701,10 +3706,37 @@ export const SalesDatabaseView: React.FC = () => {
                         parsedSinglePaidBs > 0 &&
                         Math.abs(parsedSinglePaidBs - oldMovBs) > 0.005;
 
+                      const nextDeferPreview = !isDeferred
+                        ? shouldDeferPosSettlementToNextDay7am(
+                            editPaymentMethod,
+                            chosenAcc || {
+                              id:
+                                editPaymentMethod === 'Punto de Venta (Bs)'
+                                  ? 'acc-banesco-smcc'
+                                  : '',
+                              name: newAccName,
+                            },
+                            editSaleModal.createdAt
+                          )
+                        : { defer: false };
+
                       if (isVoided) {
                         return (
                           <div className="px-3 py-2 rounded-lg bg-slate-100 border border-slate-200 text-[11px] text-slate-600">
                             Factura anulada: se actualizarán los datos informativos sin alterar los saldos de Tesorería.
+                          </div>
+                        );
+                      }
+
+                      if (nextDeferPreview.defer) {
+                        return (
+                          <div className="px-3 py-2 rounded-lg bg-amber-50 border border-amber-200 text-[11px] text-amber-950">
+                            <strong>Acreditación programada en {newAccName}:</strong> esta venta por Punto de Venta (
+                            <strong className="font-mono">
+                              {formatBs(effectiveDisplayTotalBs)} / {formatUSD(effectiveEditTotal)}
+                            </strong>
+                            ) no se suma hoy a Tesorería; se registrará automáticamente el{' '}
+                            <strong>{formatScheduledSettlementVenezuela(nextDeferPreview.scheduledAtISO)}</strong>.
                           </div>
                         );
                       }
@@ -3724,12 +3756,20 @@ export const SalesDatabaseView: React.FC = () => {
                       if ((Math.abs(editTotalDiff) > 0.005 || bsPaidChanged) && !isDeferred) {
                         return (
                           <div className="px-3 py-2 rounded-lg bg-emerald-50 border border-emerald-200 text-[11px] text-emerald-900">
-                            <strong>Ajuste automático en Tesorería:</strong> el ingreso vinculado en{' '}
-                            <strong>{newAccName}</strong> se actualizará de{' '}
-                            <strong className="font-mono">
-                              {formatBs(oldMovBs)} ({formatUSD(editSaleModal.total)})
-                            </strong>{' '}
-                            a{' '}
+                            <strong>Ajuste automático en Tesorería:</strong>{' '}
+                            {linkedMov && isPendingTreasurySettlement(linkedMov)
+                              ? `el ingreso pendiente pasará a acreditarse en `
+                              : `el ingreso vinculado en `}
+                            <strong>{newAccName}</strong>{' '}
+                            {linkedMov && isPendingTreasurySettlement(linkedMov) ? 'por ' : 'se actualizará de '}
+                            {!(linkedMov && isPendingTreasurySettlement(linkedMov)) && (
+                              <>
+                                <strong className="font-mono">
+                                  {formatBs(oldMovBs)} ({formatUSD(editSaleModal.total)})
+                                </strong>{' '}
+                                a{' '}
+                              </>
+                            )}
                             <strong className="font-mono">
                               {formatBs(effectiveDisplayTotalBs)} ({formatUSD(effectiveEditTotal)})
                             </strong>

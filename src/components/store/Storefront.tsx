@@ -37,7 +37,10 @@ import {
   Percent,
   Layers,
   Link2,
+  ZoomIn,
+  Maximize2,
 } from 'lucide-react';
+import { ProductImageLightbox } from './ProductImageLightbox';
 import {
   PRESET_PRODUCT_IMAGES,
   handleProductImageError,
@@ -92,6 +95,7 @@ export const Storefront: React.FC<StorefrontProps> = ({ onOpenCart }) => {
   const [newStoreModelName, setNewStoreModelName] = useState('');
   const [selectedProduct, setSelectedProduct] = useState<Product | null>(null);
   const [modalImageIndex, setModalImageIndex] = useState<number>(0);
+  const [isImageLightboxOpen, setIsImageLightboxOpen] = useState<boolean>(false);
   const [cardImageIndices, setCardImageIndices] = useState<Record<string, number>>({});
   const [copiedBank, setCopiedBank] = useState<string | null>(null);
   const [copiedStoreLink, setCopiedStoreLink] = useState(false);
@@ -148,6 +152,7 @@ export const Storefront: React.FC<StorefrontProps> = ({ onOpenCart }) => {
   ) => {
     setSelectedProduct(product);
     setModalImageIndex(startIndex);
+    setIsImageLightboxOpen(false);
     setModalOrderQty(Math.max(1, initialQty));
     if (syncUrl) {
       syncProductParamInUrl(product, 'push');
@@ -155,12 +160,42 @@ export const Storefront: React.FC<StorefrontProps> = ({ onOpenCart }) => {
   };
 
   const closeProductDetailModal = (syncUrl = true) => {
+    setIsImageLightboxOpen(false);
     setSelectedProduct(null);
     setPendingUrlProductRef(null);
     if (syncUrl) {
       syncProductParamInUrl(null, 'replace');
     }
   };
+
+  // Lock background page scroll while product detail modal is open & support Esc / Arrow keys
+  useEffect(() => {
+    if (!selectedProduct) return;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+
+    const handleModalKeyDown = (e: KeyboardEvent) => {
+      if (isImageLightboxOpen) return;
+      if (e.key === 'Escape') {
+        closeProductDetailModal();
+      } else if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+        const imgs = getProductImages(selectedProduct, true);
+        if (imgs.length <= 1) return;
+        e.preventDefault();
+        setModalImageIndex((prev) =>
+          e.key === 'ArrowLeft'
+            ? (prev - 1 + imgs.length) % imgs.length
+            : (prev + 1) % imgs.length
+        );
+      }
+    };
+
+    window.addEventListener('keydown', handleModalKeyDown);
+    return () => {
+      document.body.style.overflow = prevOverflow;
+      window.removeEventListener('keydown', handleModalKeyDown);
+    };
+  }, [selectedProduct, isImageLightboxOpen]);
 
   const handleCopyProductLink = async (product: Product) => {
     const url = buildProductShareUrl(product, publicStoreUrl);
@@ -1465,65 +1500,68 @@ export const Storefront: React.FC<StorefrontProps> = ({ onOpenCart }) => {
         </section>
       </main>
 
-      {/* Product Detail Modal */}
+      {/* Product Detail Modal (Vista amplia casi pantalla completa + Zoom interactivo de fotos) */}
       {selectedProduct && (
         <div
           onClick={() => closeProductDetailModal()}
-          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-xs"
+          className="fixed inset-0 z-50 flex items-center justify-center p-0 sm:p-2.5 lg:p-4 bg-slate-950/75 backdrop-blur-xs"
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="bg-white rounded-2xl shadow-2xl border border-slate-200 w-full max-w-2xl overflow-hidden flex flex-col max-h-[90vh] animate-in fade-in zoom-in-95 duration-150"
+            className="bg-white sm:rounded-2xl shadow-2xl border-0 sm:border border-slate-200 w-full max-w-[1440px] h-[100dvh] sm:h-[95vh] overflow-hidden flex flex-col animate-in fade-in zoom-in-95 duration-150"
           >
-            <div className="p-4 sm:p-6 overflow-y-auto flex-1">
-              <div className="flex items-start justify-between gap-3">
-                <div className="min-w-0">
-                  <div className="flex flex-wrap items-center gap-1.5 text-xs font-semibold text-amber-600 uppercase">
-                    <span>{selectedProduct.brand}</span>
-                    <span>·</span>
-                    <span>{selectedProduct.category}</span>
-                    <span>·</span>
-                    <span className="font-mono">{selectedProduct.sku}</span>
-                  </div>
-                  <h3 className="text-xl sm:text-2xl font-bold font-display text-slate-900 mt-1">
-                    {selectedProduct.name}
-                  </h3>
+            {/* Sticky Header Bar */}
+            <div className="px-4 sm:px-6 lg:px-8 py-3.5 sm:py-4 border-b border-slate-200 bg-white flex items-start justify-between gap-3 shrink-0">
+              <div className="min-w-0">
+                <div className="flex flex-wrap items-center gap-1.5 text-xs font-semibold text-amber-600 uppercase">
+                  <span>{selectedProduct.brand}</span>
+                  <span>·</span>
+                  <span>{selectedProduct.category}</span>
+                  <span>·</span>
+                  <span className="font-mono">{selectedProduct.sku}</span>
                 </div>
-                <div className="flex items-center gap-1.5 shrink-0">
-                  <button
-                    type="button"
-                    onClick={() => void handleCopyProductLink(selectedProduct)}
-                    className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
-                      copiedProductLinkId === selectedProduct.id
-                        ? 'bg-emerald-50 border-emerald-300 text-emerald-800'
-                        : 'bg-slate-50 hover:bg-amber-50 border-slate-200 hover:border-amber-300 text-slate-700 hover:text-amber-900'
-                    }`}
-                    title="Copiar enlace directo de este repuesto"
-                  >
-                    {copiedProductLinkId === selectedProduct.id ? (
-                      <>
-                        <Check className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
-                        <span>¡Copiado!</span>
-                      </>
-                    ) : (
-                      <>
-                        <Link2 className="w-3.5 h-3.5 shrink-0" />
-                        <span>Copiar link</span>
-                      </>
-                    )}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => closeProductDetailModal()}
-                    className="p-1.5 text-slate-400 hover:text-slate-700 rounded-lg hover:bg-slate-100 cursor-pointer"
-                    aria-label="Cerrar detalles"
-                  >
-                    <X className="w-4 h-4" />
-                  </button>
-                </div>
+                <h3 className="text-lg sm:text-2xl lg:text-3xl font-bold font-display text-slate-900 mt-0.5 leading-tight">
+                  {selectedProduct.name}
+                </h3>
               </div>
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => void handleCopyProductLink(selectedProduct)}
+                  className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+                    copiedProductLinkId === selectedProduct.id
+                      ? 'bg-emerald-50 border-emerald-300 text-emerald-800'
+                      : 'bg-slate-50 hover:bg-amber-50 border-slate-200 hover:border-amber-300 text-slate-700 hover:text-amber-900'
+                  }`}
+                  title="Copiar enlace directo de este repuesto"
+                >
+                  {copiedProductLinkId === selectedProduct.id ? (
+                    <>
+                      <Check className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                      <span>¡Copiado!</span>
+                    </>
+                  ) : (
+                    <>
+                      <Link2 className="w-3.5 h-3.5 shrink-0" />
+                      <span className="hidden sm:inline">Copiar link</span>
+                    </>
+                  )}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => closeProductDetailModal()}
+                  className="p-2 text-slate-500 hover:text-slate-900 rounded-xl bg-slate-100 hover:bg-slate-200 transition-colors cursor-pointer"
+                  aria-label="Cerrar detalles"
+                  title="Cerrar (Esc)"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+            </div>
 
-              <div className="mt-4 grid grid-cols-1 sm:grid-cols-2 gap-6">
+            {/* Scrollable Body: Extra-Wide Photo Stage + Full Details */}
+            <div className="p-4 sm:p-6 lg:p-8 overflow-y-auto flex-1">
+              <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 lg:gap-8 h-full">
                 {(() => {
                   const modalImages = getProductImages(selectedProduct, true);
                   const safeModalIdx =
@@ -1534,60 +1572,85 @@ export const Storefront: React.FC<StorefrontProps> = ({ onOpenCart }) => {
                   const hasMultiple = modalImages.length > 1;
 
                   return (
-                    <div className="space-y-2.5">
-                      <div className="relative aspect-4/3 rounded-xl overflow-hidden bg-slate-100 border border-slate-200">
+                    <div className="lg:col-span-7 flex flex-col gap-3">
+                      <div
+                        onClick={() => setIsImageLightboxOpen(true)}
+                        className="group relative w-full min-h-[300px] sm:min-h-[440px] lg:min-h-[560px] flex-1 rounded-2xl overflow-hidden bg-slate-100 border border-slate-200 flex items-center justify-center cursor-zoom-in"
+                        title="Haz clic para ampliar la foto en pantalla completa"
+                      >
                         <img
                           key={`${selectedProduct.id}-${safeModalIdx}`}
                           src={getDisplayImageUrl(activeModalSrc)}
                           alt={`${selectedProduct.name} - Foto ${safeModalIdx + 1}`}
-                          className="w-full h-full object-cover"
+                          className="w-full h-full max-h-[68vh] object-contain p-2 sm:p-4 transition-transform duration-300 group-hover:scale-[1.03]"
                           referrerPolicy="no-referrer"
                           onError={(e) =>
                             handleProductImageError(e, { ...selectedProduct, imageUrl: activeModalSrc })
                           }
                         />
+
+                        {hasMultiple && (
+                          <span className="absolute top-3 left-3 inline-flex items-center gap-1.5 bg-slate-950/80 backdrop-blur-xs text-white text-xs font-bold px-2.5 py-1 rounded-lg tabular-nums shadow-sm">
+                            <Images className="w-3.5 h-3.5 text-amber-400" />
+                            <span>
+                              {safeModalIdx + 1} / {modalImages.length}
+                            </span>
+                          </span>
+                        )}
+
+                        {/* Prominent Zoom / Fullscreen Button */}
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setIsImageLightboxOpen(true);
+                          }}
+                          className="absolute bottom-3 right-3 inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-slate-950/85 hover:bg-amber-500 hover:text-slate-950 text-white text-xs font-bold shadow-lg backdrop-blur-xs transition-colors cursor-pointer"
+                          title="Ampliar foto en pantalla completa con zoom"
+                        >
+                          <ZoomIn className="w-4 h-4" />
+                          <span>Ampliar foto</span>
+                          <Maximize2 className="w-3.5 h-3.5 opacity-80 hidden sm:inline" />
+                        </button>
+
                         {hasMultiple && (
                           <>
-                            <span className="absolute top-2.5 left-2.5 inline-flex items-center gap-1 bg-slate-950/75 backdrop-blur-xs text-white text-[11px] font-bold px-2 py-0.5 rounded-md tabular-nums">
-                              <Images className="w-3 h-3 text-amber-400" />
-                              <span>
-                                {safeModalIdx + 1} / {modalImages.length}
-                              </span>
-                            </span>
                             <button
                               type="button"
-                              onClick={() =>
+                              onClick={(e) => {
+                                e.stopPropagation();
                                 setModalImageIndex(
                                   (safeModalIdx - 1 + modalImages.length) % modalImages.length
-                                )
-                              }
-                              className="absolute left-2 top-1/2 -translate-y-1/2 w-8 h-8 rounded-full bg-slate-950/70 hover:bg-slate-950 text-white flex items-center justify-center shadow-md transition-colors cursor-pointer"
+                                );
+                              }}
+                              className="absolute left-3 top-1/2 -translate-y-1/2 w-10 h-10 rounded-full bg-slate-950/75 hover:bg-slate-950 text-white flex items-center justify-center shadow-lg transition-colors cursor-pointer"
                               aria-label="Foto anterior"
                             >
-                              <ChevronLeft className="w-4 h-4" />
+                              <ChevronLeft className="w-5 h-5" />
                             </button>
                             <button
                               type="button"
-                              onClick={() =>
-                                setModalImageIndex((safeModalIdx + 1) % modalImages.length)
-                              }
-                              className="absolute right-2 top-1/2 -translate-y-1/2 w-8 h-8 rounded-full bg-slate-950/70 hover:bg-slate-950 text-white flex items-center justify-center shadow-md transition-colors cursor-pointer"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setModalImageIndex((safeModalIdx + 1) % modalImages.length);
+                              }}
+                              className="absolute right-3 top-1/2 -translate-y-1/2 w-10 h-10 rounded-full bg-slate-950/75 hover:bg-slate-950 text-white flex items-center justify-center shadow-lg transition-colors cursor-pointer"
                               aria-label="Foto siguiente"
                             >
-                              <ChevronRight className="w-4 h-4" />
+                              <ChevronRight className="w-5 h-5" />
                             </button>
                           </>
                         )}
                       </div>
 
                       {hasMultiple && (
-                        <div className="grid grid-cols-6 gap-1.5">
+                        <div className="grid grid-cols-5 sm:grid-cols-7 lg:grid-cols-8 gap-2">
                           {modalImages.map((imgSrc, idx) => (
                             <button
                               key={`${idx}-${imgSrc.slice(0, 32)}`}
                               type="button"
                               onClick={() => setModalImageIndex(idx)}
-                              className={`aspect-square rounded-lg overflow-hidden border-2 transition-all cursor-pointer bg-slate-100 ${
+                              className={`aspect-square rounded-xl overflow-hidden border-2 transition-all cursor-pointer bg-slate-100 ${
                                 idx === safeModalIdx
                                   ? 'border-amber-500 ring-2 ring-amber-200 scale-[1.03]'
                                   : 'border-slate-200 opacity-75 hover:opacity-100 hover:border-slate-400'
@@ -1630,8 +1693,8 @@ export const Storefront: React.FC<StorefrontProps> = ({ onOpenCart }) => {
                     Math.round(effectiveModalUnitUSD * safeQty * 100) / 100;
 
                   return (
-                    <div className="flex flex-col justify-between">
-                      <div className="space-y-3">
+                    <div className="lg:col-span-5 flex flex-col justify-between">
+                      <div className="space-y-4">
                         <div>
                           <span className="text-xs font-semibold text-slate-500 uppercase block">
                             {activeModalTier
@@ -1639,7 +1702,7 @@ export const Storefront: React.FC<StorefrontProps> = ({ onOpenCart }) => {
                               : `Precio Oficial · ${selectedUnitInfo.customerLabel}`}
                           </span>
                           <div className="flex items-baseline gap-2 flex-wrap">
-                            <span className="text-2xl font-extrabold text-slate-950 font-mono tabular-nums">
+                            <span className="text-3xl sm:text-4xl font-extrabold text-slate-950 font-mono tabular-nums">
                               {formatUSD(effectiveModalUnitUSD)}
                             </span>
                             <span className="text-sm font-bold text-slate-700">
@@ -1935,6 +1998,17 @@ export const Storefront: React.FC<StorefrontProps> = ({ onOpenCart }) => {
             </div>
           </div>
         </div>
+      )}
+
+      {/* Full-Screen Interactive Photo Zoom Lightbox */}
+      {selectedProduct && isImageLightboxOpen && (
+        <ProductImageLightbox
+          product={selectedProduct}
+          images={getProductImages(selectedProduct, true)}
+          activeIndex={modalImageIndex}
+          onChangeIndex={(nextIdx) => setModalImageIndex(nextIdx)}
+          onClose={() => setIsImageLightboxOpen(false)}
+        />
       )}
 
       {/* Floating Toast Notification for Added to Cart */}

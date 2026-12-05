@@ -53,6 +53,7 @@ import {
   BookmarkCheck,
   Layers,
   Minus,
+  ArrowLeftRight,
 } from 'lucide-react';
 
 const ALL_PAYMENT_METHODS: { value: PaymentMethod; label: string }[] = [
@@ -63,6 +64,12 @@ const ALL_PAYMENT_METHODS: { value: PaymentMethod; label: string }[] = [
   { value: 'Punto de Venta (Bs)', label: 'Punto de Venta (Bs)' },
   { value: 'Binance Pay (USDT)', label: 'Binance Pay (USDT)' },
 ];
+
+const isBsPaymentMethod = (method: PaymentMethod): boolean =>
+  method === 'Pago Móvil' ||
+  method === 'Efectivo Bs' ||
+  method === 'Transferencia Bancaria Bs' ||
+  method === 'Punto de Venta (Bs)';
 
 function saleMatchesPaymentMethod(sale: Sale, method: PaymentMethod): boolean {
   const type = sale.paymentType || 'CONTADO';
@@ -203,6 +210,8 @@ export const SalesDatabaseView: React.FC = () => {
   const [editPagoMovilAccount, setEditPagoMovilAccount] =
     useState<PagoMovilAccountOption>('BANESCO_PERSONAL');
   const [editTreasuryAccountId, setEditTreasuryAccountId] = useState<string>('');
+  const [editPaidAmountBs, setEditPaidAmountBs] = useState<string>('');
+  const [editPaidBsTouched, setEditPaidBsTouched] = useState<boolean>(false);
   const [editPaymentTouched, setEditPaymentTouched] = useState<boolean>(false);
   const [editIsMixto, setEditIsMixto] = useState<boolean>(false);
   interface EditSplitDraft {
@@ -212,6 +221,7 @@ export const SalesDatabaseView: React.FC = () => {
     pagoMovilAccount: PagoMovilAccountOption;
     treasuryAccountId: string;
     amountUSD: string;
+    amountBs: string;
     reference: string;
   }
   const [editSplits, setEditSplits] = useState<EditSplitDraft[]>([]);
@@ -599,8 +609,11 @@ export const SalesDatabaseView: React.FC = () => {
       (existingAccId && treasuryAccounts.some((a) => a.id === existingAccId) && existingAccId) ||
       findMatchingTreasuryAccountId(initialMethod, inferredPmAccount);
 
+    const saleRate = sale.bcvRate || rate;
     const saleIsMixto =
       sale.paymentType === 'MIXTO' && Array.isArray(sale.paymentSplits) && sale.paymentSplits.length > 0;
+    const halfUSD = Math.round((sale.total / 2) * 100) / 100;
+    const remHalfUSD = Math.round((sale.total - halfUSD) * 100) / 100;
     const initialSplits: EditSplitDraft[] = saleIsMixto
       ? (sale.paymentSplits || []).map((sp, i) => {
           const spPm: PagoMovilAccountOption =
@@ -615,13 +628,19 @@ export const SalesDatabaseView: React.FC = () => {
               treasuryAccounts.some((a) => a.id === sp.treasuryAccountId) &&
               sp.treasuryAccountId) ||
             findMatchingTreasuryAccountId(sp.paymentMethod, spPm);
+          const spUSD = Math.round((Number(sp.amountUSD) || 0) * 100) / 100;
+          const spBs =
+            Number(sp.amountBs) > 0
+              ? Math.round(Number(sp.amountBs) * 100) / 100
+              : Math.round(spUSD * saleRate * 100) / 100;
           return {
             id: sp.id || `edit-sp-${Date.now()}-${i}`,
             splitType: sp.splitType || 'CONTADO',
             paymentMethod: sp.paymentMethod,
             pagoMovilAccount: spPm,
             treasuryAccountId: spAccId,
-            amountUSD: String(Math.round((Number(sp.amountUSD) || 0) * 100) / 100),
+            amountUSD: spUSD.toFixed(2),
+            amountBs: spBs.toFixed(2),
             reference: sp.reference || '',
           };
         })
@@ -632,7 +651,8 @@ export const SalesDatabaseView: React.FC = () => {
             paymentMethod: initialMethod,
             pagoMovilAccount: inferredPmAccount,
             treasuryAccountId: matchedAccId,
-            amountUSD: (Math.round((sale.total / 2) * 100) / 100).toFixed(2),
+            amountUSD: halfUSD.toFixed(2),
+            amountBs: (Math.round(halfUSD * saleRate * 100) / 100).toFixed(2),
             reference: '',
           },
           {
@@ -645,12 +665,18 @@ export const SalesDatabaseView: React.FC = () => {
               initialMethod === 'Dólares Efectivo (USD)' ? 'Pago Móvil' : 'Dólares Efectivo (USD)',
               'BANESCO_PERSONAL'
             ),
-            amountUSD: (
-              Math.round((sale.total - Math.round((sale.total / 2) * 100) / 100) * 100) / 100
-            ).toFixed(2),
+            amountUSD: remHalfUSD.toFixed(2),
+            amountBs: (Math.round(remHalfUSD * saleRate * 100) / 100).toFixed(2),
             reference: '',
           },
         ];
+
+    const initialPaidBsNum =
+      linkedMov && Number(linkedMov.amountBs) > 0
+        ? Math.round(Number(linkedMov.amountBs) * 100) / 100
+        : Number(sale.totalBs) > 0
+          ? Math.round(Number(sale.totalBs) * 100) / 100
+          : Math.round(sale.total * saleRate * 100) / 100;
 
     setEditSaleModal(sale);
     setEditCustomerId('');
@@ -662,6 +688,8 @@ export const SalesDatabaseView: React.FC = () => {
     setEditPaymentMethod(initialMethod);
     setEditPagoMovilAccount(inferredPmAccount);
     setEditTreasuryAccountId(matchedAccId);
+    setEditPaidAmountBs(initialPaidBsNum > 0 ? initialPaidBsNum.toFixed(2) : '');
+    setEditPaidBsTouched(false);
     setEditIsMixto(saleIsMixto);
     setEditSplits(initialSplits);
     setEditPaymentTouched(false);
@@ -957,49 +985,77 @@ export const SalesDatabaseView: React.FC = () => {
     const targetTotalUSD = editItemsTouched ? liveEditTotal : editSaleModal.total;
     const totalActuallyChanged = Math.abs(targetTotalUSD - editSaleModal.total) > 0.005;
     let resolvedSplitsPayload: SalePaymentSplit[] | undefined;
+    let resolvedExplicitTotalBs: number | undefined;
 
     if ((editPaymentTouched || totalActuallyChanged) && editIsMixto) {
-      const parsed: SalePaymentSplit[] = editSplits
+      const parsedEntries = editSplits
         .map((sp, idx) => {
-          const usd = Math.round((parseFloat(sp.amountUSD) || 0) * 100) / 100;
+          const rawUSD = parseFloat(sp.amountUSD);
+          const rawBs = parseFloat(sp.amountBs);
+          const hasExplicitBs = !Number.isNaN(rawBs) && rawBs > 0;
+          const usd =
+            !Number.isNaN(rawUSD) && rawUSD > 0
+              ? Math.round(rawUSD * 100) / 100
+              : hasExplicitBs && saleRate > 0
+                ? Math.round((rawBs / saleRate) * 100) / 100
+                : 0;
+          const bs = hasExplicitBs
+            ? Math.round(rawBs * 100) / 100
+            : Math.round(usd * saleRate * 100) / 100;
           const isCreditLeg = sp.splitType === 'CREDITO';
           const accObj = !isCreditLeg
             ? treasuryAccounts.find((a) => a.id === sp.treasuryAccountId)
             : undefined;
-          return {
+          const leg: SalePaymentSplit = {
             id: sp.id || `split-${Date.now()}-${idx}`,
             splitType: isCreditLeg ? ('CREDITO' as SaleSplitCondition) : ('CONTADO' as SaleSplitCondition),
             paymentMethod: isCreditLeg ? 'Pago Móvil' : sp.paymentMethod,
             amountUSD: usd,
-            amountBs: Math.round(usd * saleRate * 100) / 100,
+            amountBs: bs,
             pagoMovilAccount: !isCreditLeg && sp.paymentMethod === 'Pago Móvil' ? sp.pagoMovilAccount : undefined,
             treasuryAccountId: !isCreditLeg ? sp.treasuryAccountId || undefined : undefined,
             treasuryAccountName: isCreditLeg ? 'Cuenta por Cobrar (Crédito)' : accObj?.name,
             reference: sp.reference.trim() || undefined,
           };
+          return { leg, hasExplicitBs, isBsLeg: isBsPaymentMethod(leg.paymentMethod) };
         })
-        .filter((sp) => sp.amountUSD > 0);
+        .filter((entry) => entry.leg.amountUSD > 0 || entry.leg.amountBs > 0);
 
-      if (parsed.length < 2) {
-        showToast('Para Pago Mixto ingresa montos mayores a $0 en al menos 2 partes de pago.');
+      if (parsedEntries.length < 2) {
+        showToast('Para Pago Mixto ingresa montos mayores a $0 o Bs. 0 en al menos 2 partes de pago.');
         return;
       }
 
+      const parsed = parsedEntries.map((e) => e.leg);
       const sumUSD = Math.round(parsed.reduce((acc, s) => acc + s.amountUSD, 0) * 100) / 100;
       const targetUSD = Math.round(targetTotalUSD * 100) / 100;
       const diffUSD = Math.round((targetUSD - sumUSD) * 100) / 100;
       if (Math.abs(diffUSD) > 0.02) {
         showToast(
-          `El total cambió a ${formatUSD(targetUSD)}. Ajusta los montos del Pago Mixto (suma actual: ${formatUSD(sumUSD)}) antes de guardar.`
+          `El total es ${formatUSD(targetUSD)}. Ajusta los montos del Pago Mixto (suma actual: ${formatUSD(sumUSD)}) antes de guardar.`
         );
         return;
       }
       if (diffUSD !== 0) {
         const last = parsed.length - 1;
         const adj = Math.max(0.01, Math.round((parsed[last].amountUSD + diffUSD) * 100) / 100);
-        parsed[last] = { ...parsed[last], amountUSD: adj, amountBs: Math.round(adj * saleRate * 100) / 100 };
+        const keepExactBs = parsedEntries[last].isBsLeg && parsedEntries[last].hasExplicitBs;
+        parsed[last] = {
+          ...parsed[last],
+          amountUSD: adj,
+          amountBs: keepExactBs ? parsed[last].amountBs : Math.round(adj * saleRate * 100) / 100,
+        };
       }
       resolvedSplitsPayload = parsed;
+      resolvedExplicitTotalBs =
+        Math.round(parsed.reduce((acc, s) => acc + (Number(s.amountBs) || s.amountUSD * saleRate), 0) * 100) / 100;
+    } else if (!editIsMixto && editPaidBsTouched) {
+      const parsedSingleBs = parseFloat(editPaidAmountBs);
+      if (Number.isNaN(parsedSingleBs) || parsedSingleBs <= 0) {
+        showToast('Ingresa un monto válido mayor a 0 en Bolívares (Bs.).');
+        return;
+      }
+      resolvedExplicitTotalBs = Math.round(parsedSingleBs * 100) / 100;
     }
 
     const canChangePaymentType =
@@ -1050,7 +1106,8 @@ export const SalesDatabaseView: React.FC = () => {
             syncInventoryOnItemsChange: true,
           }
         : {}),
-      ...(editPaymentTouched || (totalActuallyChanged && editIsMixto)
+      ...(resolvedExplicitTotalBs !== undefined ? { totalBs: resolvedExplicitTotalBs } : {}),
+      ...(editPaymentTouched || editPaidBsTouched || (totalActuallyChanged && editIsMixto)
         ? editIsMixto && resolvedSplitsPayload
           ? {
               paymentType: nextPaymentTypeForEdit || editSaleModal.paymentType,
@@ -1081,10 +1138,10 @@ export const SalesDatabaseView: React.FC = () => {
       showToast(
         `Factura ${editSaleModal.invoiceNumber} actualizada · Inventario ajustado (${parts.join(', ')}) · Nuevo total: ${formatUSD(targetTotalUSD)}`
       );
-    } else if (editPaymentTouched) {
+    } else if (editPaymentTouched || editPaidBsTouched) {
       if (editIsMixto && resolvedSplitsPayload) {
         showToast(
-          `Factura ${editSaleModal.invoiceNumber} actualizada a Pago Mixto (${resolvedSplitsPayload.length} formas · Tesorería sincronizada)`
+          `Factura ${editSaleModal.invoiceNumber} actualizada a Pago Mixto (${resolvedSplitsPayload.length} formas · ${formatBs(resolvedExplicitTotalBs || targetTotalUSD * saleRate)} · Tesorería sincronizada)`
         );
       } else {
         const destAccountLabel =
@@ -1092,7 +1149,7 @@ export const SalesDatabaseView: React.FC = () => {
           treasuryAccounts.find((a) => a.id === editTreasuryAccountId)?.name ||
           getDefaultAccountLabelForMethod(editPaymentMethod, editPagoMovilAccount);
         showToast(
-          `Factura ${editSaleModal.invoiceNumber} actualizada: ${editPaymentMethod} → ${destAccountLabel} (Tesorería sincronizada)`
+          `Factura ${editSaleModal.invoiceNumber} actualizada: ${editPaymentMethod}${resolvedExplicitTotalBs ? ` (${formatBs(resolvedExplicitTotalBs)})` : ''} → ${destAccountLabel} (Tesorería sincronizada)`
         );
       }
     } else {
@@ -2415,6 +2472,26 @@ export const SalesDatabaseView: React.FC = () => {
         const effectiveEditTotal = editItemsTouched ? liveEditTotal : editSaleModal.total;
         const editTotalDiff = Math.round((effectiveEditTotal - editSaleModal.total) * 100) / 100;
         const isEditVoided = Boolean(editSaleModal.isVoided || editSaleModal.creditStatus === 'ANULADO');
+        const computedBcvEditTotalBs = Math.round(effectiveEditTotal * editSaleRate * 100) / 100;
+        const parsedSinglePaidBs = parseFloat(editPaidAmountBs);
+        const effectiveDisplayTotalBs = editIsMixto
+          ? Math.round(
+              editSplits.reduce(
+                (sum, sp) =>
+                  sum +
+                  (parseFloat(sp.amountBs) > 0
+                    ? parseFloat(sp.amountBs)
+                    : (parseFloat(sp.amountUSD) || 0) * editSaleRate),
+                0
+              ) * 100
+            ) / 100
+          : editPaidBsTouched && !Number.isNaN(parsedSinglePaidBs) && parsedSinglePaidBs > 0
+            ? Math.round(parsedSinglePaidBs * 100) / 100
+            : editItemsTouched
+              ? computedBcvEditTotalBs
+              : Number(editSaleModal.totalBs) > 0
+                ? Math.round(Number(editSaleModal.totalBs) * 100) / 100
+                : computedBcvEditTotalBs;
 
         return (
         <div className="fixed inset-0 bg-slate-950/75 backdrop-blur-xs z-50 flex items-center justify-center p-0 sm:p-3 overflow-y-auto">
@@ -2430,7 +2507,7 @@ export const SalesDatabaseView: React.FC = () => {
                     <span>{editSaleModal.invoiceNumber}</span>
                     <span>·</span>
                     <span className="text-amber-300 font-bold">
-                      Total: {formatUSD(effectiveEditTotal)} ({formatBs(effectiveEditTotal * editSaleRate)})
+                      Total: {formatUSD(effectiveEditTotal)} ({formatBs(effectiveDisplayTotalBs)})
                     </span>
                     {Math.abs(editTotalDiff) > 0.005 && (
                       <span className={editTotalDiff > 0 ? 'text-emerald-400 font-bold' : 'text-rose-300 font-bold'}>
@@ -2861,15 +2938,98 @@ export const SalesDatabaseView: React.FC = () => {
                       Math.round(
                         editSplits.reduce((sum, s) => sum + (parseFloat(s.amountUSD) || 0), 0) * 100
                       ) / 100;
+                    const editAssignedBs =
+                      Math.round(
+                        editSplits.reduce(
+                          (sum, s) =>
+                            sum +
+                            (parseFloat(s.amountBs) > 0
+                              ? parseFloat(s.amountBs)
+                              : (parseFloat(s.amountUSD) || 0) * editSaleRate),
+                          0
+                        ) * 100
+                      ) / 100;
                     const editRemainingUSD =
                       Math.round((effectiveEditTotal - editAssignedUSD) * 100) / 100;
 
+                    const updateEditMixtoLegUSD = (legId: string, rawVal: string) => {
+                      const numUSD = parseFloat(rawVal);
+                      const validNum = !Number.isNaN(numUSD) && numUSD >= 0 ? numUSD : 0;
+                      setEditSplits((prev) => {
+                        const next = prev.map((x) =>
+                          x.id === legId
+                            ? {
+                                ...x,
+                                amountUSD: rawVal,
+                                amountBs: rawVal === '' ? '' : (validNum * editSaleRate).toFixed(2),
+                              }
+                            : x
+                        );
+                        if (next.length === 2 && next[0].id === legId && effectiveEditTotal > 0) {
+                          const rem = Math.max(
+                            0,
+                            Math.round((effectiveEditTotal - validNum) * 100) / 100
+                          );
+                          next[1] = {
+                            ...next[1],
+                            amountUSD: rawVal === '' ? '' : rem.toFixed(2),
+                            amountBs: rawVal === '' ? '' : (rem * editSaleRate).toFixed(2),
+                          };
+                        }
+                        return next;
+                      });
+                      setEditPaymentTouched(true);
+                    };
+
+                    const updateEditMixtoLegBs = (legId: string, rawVal: string) => {
+                      const numBs = parseFloat(rawVal);
+                      const validBs = !Number.isNaN(numBs) && numBs >= 0 ? numBs : 0;
+                      const equivUSD =
+                        editSaleRate > 0 ? Math.round((validBs / editSaleRate) * 100) / 100 : 0;
+                      setEditSplits((prev) => {
+                        const next = prev.map((x) =>
+                          x.id === legId
+                            ? {
+                                ...x,
+                                amountBs: rawVal,
+                                amountUSD: rawVal === '' ? '' : equivUSD.toFixed(2),
+                              }
+                            : x
+                        );
+                        if (next.length === 2 && next[0].id === legId && effectiveEditTotal > 0) {
+                          const rem = Math.max(
+                            0,
+                            Math.round((effectiveEditTotal - equivUSD) * 100) / 100
+                          );
+                          const secondIsBs = isBsPaymentMethod(next[1].paymentMethod);
+                          const remBs = secondIsBs
+                            ? Math.max(
+                                0,
+                                Math.round((effectiveEditTotal * editSaleRate - validBs) * 100) / 100
+                              )
+                            : Math.round(rem * editSaleRate * 100) / 100;
+                          next[1] = {
+                            ...next[1],
+                            amountUSD: rawVal === '' ? '' : rem.toFixed(2),
+                            amountBs: rawVal === '' ? '' : remBs.toFixed(2),
+                          };
+                        }
+                        return next;
+                      });
+                      setEditPaymentTouched(true);
+                    };
+
                     return (
                       <div className="space-y-2.5">
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="text-[11px] font-bold text-teal-900">
-                            Desglose de Pago Mixto (Total: {formatUSD(effectiveEditTotal)})
-                          </span>
+                        <div className="flex items-center justify-between gap-2 flex-wrap">
+                          <div className="flex items-center gap-1.5 flex-wrap">
+                            <span className="text-[11px] font-bold text-teal-900">
+                              Desglose de Pago Mixto (Total: {formatUSD(effectiveEditTotal)})
+                            </span>
+                            <span className="px-1.5 py-0.5 rounded bg-teal-50 border border-teal-200 text-[10px] font-mono font-bold text-teal-900">
+                              Tasa BCV: {formatBs(editSaleRate)}
+                            </span>
+                          </div>
                           <button
                             type="button"
                             onClick={() => {
@@ -2885,6 +3045,7 @@ export const SalesDatabaseView: React.FC = () => {
                                     'BANESCO_PERSONAL'
                                   ),
                                   amountUSD: '',
+                                  amountBs: '',
                                   reference: '',
                                 },
                               ]);
@@ -2899,38 +3060,66 @@ export const SalesDatabaseView: React.FC = () => {
 
                         {editSplits.map((sp, idx) => {
                           const isCreditLeg = sp.splitType === 'CREDITO';
+                          const isBsLeg = !isCreditLeg && isBsPaymentMethod(sp.paymentMethod);
+                          const numUSD = parseFloat(sp.amountUSD) || 0;
+                          const numBs =
+                            parseFloat(sp.amountBs) > 0
+                              ? parseFloat(sp.amountBs)
+                              : Math.round(numUSD * editSaleRate * 100) / 100;
+
                           return (
                             <div
                               key={sp.id}
                               className={`p-2.5 rounded-xl border space-y-2 ${
                                 isCreditLeg
                                   ? 'bg-amber-50/70 border-amber-300'
-                                  : 'bg-white border-teal-200'
+                                  : isBsLeg
+                                    ? 'bg-sky-50/35 border-sky-200'
+                                    : 'bg-white border-teal-200'
                               }`}
                             >
                               <div className="flex items-center justify-between gap-2">
-                                <span
-                                  className={`text-[10px] font-extrabold uppercase ${
-                                    isCreditLeg ? 'text-amber-900' : 'text-teal-800'
-                                  }`}
-                                >
-                                  Parte #{idx + 1} · {isCreditLeg ? 'A Crédito' : 'De Contado'}
-                                </span>
+                                <div className="flex items-center gap-1.5">
+                                  <span
+                                    className={`text-[10px] font-extrabold uppercase ${
+                                      isCreditLeg ? 'text-amber-900' : 'text-teal-800'
+                                    }`}
+                                  >
+                                    Parte #{idx + 1} · {isCreditLeg ? 'A Crédito' : 'De Contado'}
+                                  </span>
+                                  {!isCreditLeg && (
+                                    <span
+                                      className={`px-1.5 py-0.5 rounded text-[9px] font-extrabold uppercase ${
+                                        isBsLeg
+                                          ? 'bg-sky-100 text-sky-900'
+                                          : 'bg-emerald-100 text-emerald-900'
+                                      }`}
+                                    >
+                                      {isBsLeg ? 'Bs. BOLÍVARES' : '$ DIVISAS'}
+                                    </span>
+                                  )}
+                                </div>
                                 <div className="flex items-center gap-1.5">
                                   {Math.abs(editRemainingUSD) > 0.01 && (
                                     <button
                                       type="button"
                                       onClick={() => {
-                                        const others = editSplits
+                                        const othersUSD = editSplits
                                           .filter((x) => x.id !== sp.id)
                                           .reduce((sum, x) => sum + (parseFloat(x.amountUSD) || 0), 0);
                                         const rem = Math.max(
                                           0,
-                                          Math.round((effectiveEditTotal - others) * 100) / 100
+                                          Math.round((effectiveEditTotal - othersUSD) * 100) / 100
                                         );
                                         setEditSplits((prev) =>
                                           prev.map((x) =>
-                                            x.id === sp.id ? { ...x, amountUSD: rem.toFixed(2) } : x
+                                            x.id === sp.id
+                                              ? {
+                                                  ...x,
+                                                  amountUSD: rem.toFixed(2),
+                                                  amountBs: (rem * editSaleRate).toFixed(2),
+                                                }
+                                              : x
                                           )
                                         );
                                         setEditPaymentTouched(true);
@@ -2999,12 +3188,13 @@ export const SalesDatabaseView: React.FC = () => {
                                 </button>
                               </div>
 
-                              <div className="grid grid-cols-2 gap-2">
-                                {isCreditLeg ? (
-                                  <div className="flex items-center px-2.5 py-2 rounded-lg bg-amber-100/80 border border-amber-200 text-[10px] font-semibold text-amber-950">
-                                    Cuenta por Cobrar (no ingresa hoy a Tesorería)
-                                  </div>
-                                ) : (
+                              {/* Método de Pago */}
+                              {isCreditLeg ? (
+                                <div className="flex items-center px-2.5 py-2 rounded-lg bg-amber-100/80 border border-amber-200 text-[10px] font-semibold text-amber-950">
+                                  Cuenta por Cobrar (no ingresa hoy a Tesorería)
+                                </div>
+                              ) : (
+                                <div className="space-y-1.5">
                                   <div>
                                     <label className="block text-[10px] font-semibold text-slate-600 mb-0.5">
                                       Método de Pago
@@ -3026,56 +3216,163 @@ export const SalesDatabaseView: React.FC = () => {
                                         );
                                         setEditPaymentTouched(true);
                                       }}
-                                      className="w-full p-2 rounded-lg border border-slate-300 bg-slate-50 font-semibold text-slate-900"
+                                      className="w-full p-2 rounded-lg border border-slate-300 bg-white font-semibold text-slate-900"
                                     >
-                                      <option value="Pago Móvil">Pago Móvil</option>
-                                      <option value="Efectivo Bs">Efectivo Bs</option>
-                                      <option value="Punto de Venta (Bs)">Punto de Venta (Bs)</option>
-                                      <option value="Dólares Efectivo (USD)">Dólares Efectivo (USD)</option>
-                                      <option value="Transferencia Bancaria Bs">Transferencia Bs</option>
+                                      <option value="Pago Móvil">Pago Móvil (Bs.)</option>
+                                      <option value="Efectivo Bs">Efectivo Bs (Bs.)</option>
+                                      <option value="Punto de Venta (Bs)">Punto de Venta (Bs.)</option>
+                                      <option value="Transferencia Bancaria Bs">Transferencia Bs (Bs.)</option>
+                                      <option value="Dólares Efectivo (USD)">Dólares Efectivo ($)</option>
                                       <option value="Binance Pay (USDT)">Binance Pay (USDT)</option>
                                     </select>
                                   </div>
-                                )}
 
-                                <div>
-                                  <label className="block text-[10px] font-semibold text-slate-600 mb-0.5">
-                                    Monto ($ USD) · {formatBs((parseFloat(sp.amountUSD) || 0) * editSaleRate)}
-                                  </label>
-                                  <input
-                                    type="number"
-                                    step="any"
-                                    min="0"
-                                    value={sp.amountUSD}
-                                    onChange={(e) => {
-                                      const val = e.target.value;
-                                      const num = parseFloat(val);
-                                      const validNum = !Number.isNaN(num) && num >= 0 ? num : 0;
-                                      setEditSplits((prev) => {
-                                        const next = prev.map((x) =>
-                                          x.id === sp.id ? { ...x, amountUSD: val } : x
-                                        );
-                                        if (next.length === 2 && next[0].id === sp.id) {
-                                          const rem = Math.max(
-                                            0,
-                                            Math.round((effectiveEditTotal - validNum) * 100) / 100
-                                          );
-                                          next[1] = {
-                                            ...next[1],
-                                            amountUSD: val === '' ? '' : rem.toFixed(2),
-                                          };
-                                        }
-                                        return next;
-                                      });
-                                      setEditPaymentTouched(true);
-                                    }}
-                                    placeholder="0.00"
-                                    className={`w-full p-2 rounded-lg border bg-white font-mono font-bold text-slate-900 ${
-                                      isCreditLeg ? 'border-amber-400' : 'border-teal-300'
-                                    }`}
-                                  />
+                                  {sp.paymentMethod === 'Pago Móvil' && (
+                                    <div className="grid grid-cols-3 gap-1">
+                                      {(
+                                        [
+                                          { id: 'BANESCO_PERSONAL', label: 'Banesco Pers.' },
+                                          { id: 'PROVINCIAL', label: 'Provincial' },
+                                          { id: 'BANESCO_SMCC', label: 'SMCC Banesco (4333)' },
+                                        ] as const
+                                      ).map((pmOpt) => (
+                                        <button
+                                          key={pmOpt.id}
+                                          type="button"
+                                          onClick={() => {
+                                            const matched = findMatchingTreasuryAccountId(
+                                              'Pago Móvil',
+                                              pmOpt.id
+                                            );
+                                            setEditSplits((prev) =>
+                                              prev.map((x) =>
+                                                x.id === sp.id
+                                                  ? {
+                                                      ...x,
+                                                      pagoMovilAccount: pmOpt.id,
+                                                      treasuryAccountId: matched,
+                                                    }
+                                                  : x
+                                              )
+                                            );
+                                            setEditPaymentTouched(true);
+                                          }}
+                                          className={`py-1 px-1.5 rounded-md border text-[10px] font-bold cursor-pointer transition-colors ${
+                                            sp.pagoMovilAccount === pmOpt.id
+                                              ? 'bg-slate-900 border-slate-900 text-white'
+                                              : 'bg-white border-sky-200 text-slate-700 hover:bg-sky-100/60'
+                                          }`}
+                                        >
+                                          {pmOpt.label}
+                                        </button>
+                                      ))}
+                                    </div>
+                                  )}
                                 </div>
+                              )}
+
+                              {/* Montos sincronizados en Bolívares (Bs.) y Dólares ($ USD) igual que en POS */}
+                              <div className="grid grid-cols-2 gap-2">
+                                {isBsLeg ? (
+                                  <>
+                                    <div>
+                                      <label className="block text-[9px] font-extrabold text-sky-800 uppercase mb-0.5">
+                                        Paga en Bs.
+                                      </label>
+                                      <input
+                                        type="number"
+                                        step="any"
+                                        min="0"
+                                        value={sp.amountBs}
+                                        onChange={(e) => updateEditMixtoLegBs(sp.id, e.target.value)}
+                                        placeholder="0.00"
+                                        className="w-full p-2 rounded-lg border-2 border-sky-400 bg-sky-50/40 font-mono font-extrabold text-sky-950 focus:outline-hidden focus:ring-2 focus:ring-sky-400/50"
+                                      />
+                                    </div>
+                                    <div>
+                                      <label className="block text-[9px] font-bold text-slate-500 uppercase mb-0.5">
+                                        Equiv. $ USD (BCV)
+                                      </label>
+                                      <input
+                                        type="number"
+                                        step="any"
+                                        min="0"
+                                        value={sp.amountUSD}
+                                        onChange={(e) => updateEditMixtoLegUSD(sp.id, e.target.value)}
+                                        placeholder="0.00"
+                                        className="w-full p-2 rounded-lg border border-slate-200 bg-slate-50 focus:bg-white font-mono font-semibold text-slate-700 focus:outline-hidden focus:ring-2 focus:ring-teal-400/40"
+                                      />
+                                    </div>
+                                  </>
+                                ) : (
+                                  <>
+                                    <div>
+                                      <label className="block text-[9px] font-extrabold text-emerald-800 uppercase mb-0.5">
+                                        {isCreditLeg ? 'Crédito en $ USD' : 'Paga en Divisas ($)'}
+                                      </label>
+                                      <input
+                                        type="number"
+                                        step="any"
+                                        min="0"
+                                        value={sp.amountUSD}
+                                        onChange={(e) => updateEditMixtoLegUSD(sp.id, e.target.value)}
+                                        placeholder="0.00"
+                                        className={`w-full p-2 rounded-lg border-2 font-mono font-extrabold text-slate-950 focus:outline-hidden focus:ring-2 ${
+                                          isCreditLeg
+                                            ? 'border-amber-400 bg-amber-50/40 focus:ring-amber-400/50'
+                                            : 'border-emerald-400 bg-emerald-50/40 focus:ring-emerald-400/50'
+                                        }`}
+                                      />
+                                    </div>
+                                    <div>
+                                      <label className="block text-[9px] font-bold text-slate-500 uppercase mb-0.5">
+                                        Equiv. Bs. (BCV)
+                                      </label>
+                                      <input
+                                        type="number"
+                                        step="any"
+                                        min="0"
+                                        value={sp.amountBs}
+                                        onChange={(e) => updateEditMixtoLegBs(sp.id, e.target.value)}
+                                        placeholder="0.00"
+                                        className="w-full p-2 rounded-lg border border-slate-200 bg-slate-50 focus:bg-white font-mono font-semibold text-slate-700 focus:outline-hidden focus:ring-2 focus:ring-teal-400/40"
+                                      />
+                                    </div>
+                                  </>
+                                )}
                               </div>
+
+                              {/* Franja resumen de equivalencia BCV en vivo por cada parte */}
+                              {(numUSD > 0 || numBs > 0) && (
+                                <div
+                                  className={`px-2 py-1 rounded-md border flex items-center justify-between gap-2 text-[10px] ${
+                                    isCreditLeg
+                                      ? 'bg-amber-100/70 border-amber-300 text-amber-950'
+                                      : isBsLeg
+                                        ? 'bg-sky-50 border-sky-200 text-sky-950'
+                                        : 'bg-emerald-50 border-emerald-200 text-emerald-950'
+                                  }`}
+                                >
+                                  <span className="font-bold flex items-center gap-1 min-w-0">
+                                    <ArrowLeftRight className="w-3 h-3 shrink-0 opacity-75" />
+                                    {isBsLeg ? (
+                                      <span className="truncate">
+                                        Paga: <span className="font-mono font-extrabold">{formatBs(numBs)}</span>
+                                      </span>
+                                    ) : (
+                                      <span className="truncate">
+                                        {isCreditLeg ? 'Crédito:' : 'Paga:'}{' '}
+                                        <span className="font-mono font-extrabold">{formatUSD(numUSD)}</span>
+                                      </span>
+                                    )}
+                                  </span>
+                                  <span className="font-mono font-bold shrink-0">
+                                    {isBsLeg
+                                      ? `⇄ ${formatUSD(numUSD)} BCV`
+                                      : `⇄ ${formatBs(numBs)} BCV`}
+                                  </span>
+                                </div>
+                              )}
 
                               {!isCreditLeg && (
                                 <div>
@@ -3135,20 +3432,21 @@ export const SalesDatabaseView: React.FC = () => {
                         })}
 
                         <div
-                          className={`px-3 py-2 rounded-lg border text-[11px] flex items-center justify-between font-bold ${
+                          className={`px-3 py-2 rounded-lg border text-[11px] flex flex-wrap items-center justify-between gap-1 font-bold ${
                             Math.abs(editRemainingUSD) <= 0.01
                               ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
                               : 'bg-amber-50 border-amber-200 text-amber-900'
                           }`}
                         >
                           <span>
-                            Asignado: {formatUSD(editAssignedUSD)} / {formatUSD(effectiveEditTotal)}
+                            Asignado: {formatUSD(editAssignedUSD)} / {formatUSD(effectiveEditTotal)} ·{' '}
+                            <span className="font-mono text-sky-900">{formatBs(editAssignedBs)}</span>
                           </span>
                           <span>
                             {Math.abs(editRemainingUSD) <= 0.01
                               ? '✓ Cuadrado · Tesorería y CxC se sincronizarán'
                               : editRemainingUSD > 0
-                                ? `Faltan ${formatUSD(editRemainingUSD)}`
+                                ? `Faltan ${formatUSD(editRemainingUSD)} (${formatBs(editRemainingUSD * editSaleRate)})`
                                 : `Excede por ${formatUSD(Math.abs(editRemainingUSD))}`}
                           </span>
                         </div>
@@ -3276,6 +3574,90 @@ export const SalesDatabaseView: React.FC = () => {
                       </select>
                     </div>
 
+                    {/* Monto Pagado en Bolívares (Bs.) — editable igual que en Punto de Venta */}
+                    {editSaleModal.paymentType !== 'CREDITO' &&
+                      editSaleModal.paymentType !== 'APARTADO' && (() => {
+                        const displayBsVal = editPaidBsTouched
+                          ? editPaidAmountBs
+                          : editItemsTouched
+                            ? computedBcvEditTotalBs.toFixed(2)
+                            : editPaidAmountBs;
+                        const numericBsVal = parseFloat(displayBsVal) || 0;
+                        const equivUSDFromBs =
+                          editSaleRate > 0 ? Math.round((numericBsVal / editSaleRate) * 100) / 100 : 0;
+                        const differsFromBcv =
+                          numericBsVal > 0 && Math.abs(numericBsVal - computedBcvEditTotalBs) > 0.05;
+
+                        return (
+                          <div className="p-3 rounded-xl bg-sky-50/75 border border-sky-200 space-y-2">
+                            <div className="flex items-center justify-between gap-2 flex-wrap">
+                              <label className="text-[11px] font-extrabold text-sky-950 uppercase tracking-wide flex items-center gap-1.5">
+                                <Banknote className="w-3.5 h-3.5 text-sky-700" />
+                                <span>Monto Pagado en Bolívares (Bs.)</span>
+                              </label>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setEditPaidAmountBs(computedBcvEditTotalBs.toFixed(2));
+                                  setEditPaidBsTouched(true);
+                                  setEditPaymentTouched(true);
+                                }}
+                                className="px-2 py-0.5 rounded-md bg-white border border-sky-300 hover:bg-sky-100 text-[10px] font-bold text-sky-900 cursor-pointer transition-colors"
+                                title="Calcular automáticamente multiplicando el total USD por la tasa BCV de esta factura"
+                              >
+                                Calcular por BCV ({formatBs(computedBcvEditTotalBs)})
+                              </button>
+                            </div>
+
+                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 items-end">
+                              <div>
+                                <span className="block text-[9px] font-extrabold text-sky-800 uppercase mb-0.5">
+                                  Pagó en Bs.
+                                </span>
+                                <div className="relative">
+                                  <span className="absolute left-2.5 top-1/2 -translate-y-1/2 text-xs font-extrabold text-sky-700">
+                                    Bs.
+                                  </span>
+                                  <input
+                                    type="number"
+                                    step="any"
+                                    min="0"
+                                    value={displayBsVal}
+                                    onChange={(e) => {
+                                      setEditPaidAmountBs(e.target.value);
+                                      setEditPaidBsTouched(true);
+                                      setEditPaymentTouched(true);
+                                    }}
+                                    placeholder="0.00"
+                                    className="w-full pl-9 pr-3 py-2 rounded-lg border-2 border-sky-400 bg-white font-mono font-extrabold text-sm text-sky-950 focus:outline-hidden focus:ring-2 focus:ring-sky-400/50"
+                                  />
+                                </div>
+                              </div>
+
+                              <div className="px-2.5 py-2 rounded-lg bg-white/90 border border-sky-200 flex flex-col justify-center">
+                                <span className="text-[9px] font-bold text-slate-500 uppercase">
+                                  Equiv. $ USD (BCV Bs. {editSaleRate.toFixed(2)})
+                                </span>
+                                <span className="font-mono font-extrabold text-sm text-slate-900">
+                                  {formatUSD(equivUSDFromBs)}
+                                </span>
+                              </div>
+                            </div>
+
+                            {differsFromBcv && (
+                              <p className="text-[10px] font-semibold text-sky-900 flex items-center gap-1">
+                                <ArrowLeftRight className="w-3 h-3 shrink-0 text-sky-600" />
+                                <span>
+                                  Se guardará el monto exacto de{' '}
+                                  <strong className="font-mono">{formatBs(numericBsVal)}</strong> en la
+                                  factura y en Tesorería.
+                                </span>
+                              </p>
+                            )}
+                          </div>
+                        );
+                      })()}
+
                     {/* Aviso en tiempo real del ajuste automático en Tesorería y Finanzas */}
                     {(() => {
                       const isVoided = Boolean(
@@ -3309,6 +3691,15 @@ export const SalesDatabaseView: React.FC = () => {
                         : isDeferred
                           ? Math.max(0, (editSaleModal.creditPaidAmount || 0) - subsequentSum)
                           : editSaleModal.total;
+                      const oldMovBs = linkedMov
+                        ? Number(linkedMov.amountBs) || Math.round(movUSD * editSaleRate * 100) / 100
+                        : Number(editSaleModal.totalBs) || Math.round(editSaleModal.total * editSaleRate * 100) / 100;
+                      const bsPaidChanged =
+                        !isDeferred &&
+                        editPaidBsTouched &&
+                        !Number.isNaN(parsedSinglePaidBs) &&
+                        parsedSinglePaidBs > 0 &&
+                        Math.abs(parsedSinglePaidBs - oldMovBs) > 0.005;
 
                       if (isVoided) {
                         return (
@@ -3321,20 +3712,28 @@ export const SalesDatabaseView: React.FC = () => {
                       if (editSaleModal.paymentType === 'MIXTO') {
                         return (
                           <div className="px-3 py-2 rounded-lg bg-emerald-50 border border-emerald-200 text-[11px] text-emerald-900">
-                            <strong>Cambio de Pago Mixto a Pago Único:</strong> se revertirán los ingresos divididos anteriores y se acreditará el total de{' '}
-                            <strong className="font-mono">{formatUSD(effectiveEditTotal)}</strong> en{' '}
-                            <strong>{newAccName}</strong>.
+                            <strong>Cambio de Pago Mixto a Pago Único:</strong> se revertirán los ingresos divididos anteriores y se acreditará{' '}
+                            <strong className="font-mono">
+                              {formatUSD(effectiveEditTotal)} ({formatBs(effectiveDisplayTotalBs)})
+                            </strong>{' '}
+                            en <strong>{newAccName}</strong>.
                           </div>
                         );
                       }
 
-                      if (Math.abs(editTotalDiff) > 0.005 && !isDeferred) {
+                      if ((Math.abs(editTotalDiff) > 0.005 || bsPaidChanged) && !isDeferred) {
                         return (
                           <div className="px-3 py-2 rounded-lg bg-emerald-50 border border-emerald-200 text-[11px] text-emerald-900">
                             <strong>Ajuste automático en Tesorería:</strong> el ingreso vinculado en{' '}
                             <strong>{newAccName}</strong> se actualizará de{' '}
-                            <strong className="font-mono">{formatUSD(editSaleModal.total)}</strong> a{' '}
-                            <strong className="font-mono">{formatUSD(effectiveEditTotal)}</strong>.
+                            <strong className="font-mono">
+                              {formatBs(oldMovBs)} ({formatUSD(editSaleModal.total)})
+                            </strong>{' '}
+                            a{' '}
+                            <strong className="font-mono">
+                              {formatBs(effectiveDisplayTotalBs)} ({formatUSD(effectiveEditTotal)})
+                            </strong>
+                            .
                           </div>
                         );
                       }

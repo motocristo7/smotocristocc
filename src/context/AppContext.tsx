@@ -7083,17 +7083,43 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
     const incomingSplitsRaw =
       saleUpdates.paymentSplits !== undefined ? saleUpdates.paymentSplits : existing.paymentSplits;
     const validIncomingSplits = Array.isArray(incomingSplitsRaw)
-      ? incomingSplitsRaw.filter((sp) => (Number(sp.amountUSD) || 0) > 0)
+      ? incomingSplitsRaw.filter((sp) => (Number(sp.amountUSD) || 0) > 0 || (Number(sp.amountBs) || 0) > 0)
       : [];
     const isNextMixto = nextPaymentType === 'MIXTO' && validIncomingSplits.length > 0;
     const wasMixto =
       existing.paymentType === 'MIXTO' ||
       (Array.isArray(existing.paymentSplits) && existing.paymentSplits.length > 0);
 
+    const existingTotalBs =
+      Math.round((Number(existing.totalBs) || existing.total * nextRate) * 100) / 100;
+    const hasExplicitTotalBs =
+      saleUpdates.totalBs !== undefined &&
+      !Number.isNaN(Number(saleUpdates.totalBs)) &&
+      Number(saleUpdates.totalBs) > 0;
+
+    let nextTotalBs: number;
+    if (hasExplicitTotalBs) {
+      nextTotalBs = Math.round(Number(saleUpdates.totalBs) * 100) / 100;
+    } else if (isNextMixto && validIncomingSplits.length > 0) {
+      nextTotalBs =
+        Math.round(
+          validIncomingSplits.reduce((sum, sp) => {
+            const spBs = Number(sp.amountBs);
+            return sum + (!Number.isNaN(spBs) && spBs > 0 ? spBs : (Number(sp.amountUSD) || 0) * nextRate);
+          }, 0) * 100
+        ) / 100;
+    } else if (totalChanged || saleUpdates.bcvRate !== undefined) {
+      nextTotalBs = Math.round(nextTotal * nextRate * 100) / 100;
+    } else {
+      nextTotalBs = existingTotalBs;
+    }
+
+    const totalBsChanged = Math.abs(nextTotalBs - existingTotalBs) > 0.005;
+
     const isNextDeferred = nextPaymentType === 'CREDITO' || nextPaymentType === 'APARTADO';
     const paymentChanged =
       Boolean(syncTreasuryPayment) ||
-      (totalChanged && !isNextDeferred) ||
+      ((totalChanged || totalBsChanged) && !isNextDeferred) ||
       (saleUpdates.paymentType !== undefined && saleUpdates.paymentType !== existing.paymentType) ||
       saleUpdates.paymentSplits !== undefined ||
       (saleUpdates.paymentMethod !== undefined && saleUpdates.paymentMethod !== existing.paymentMethod) ||
@@ -7342,6 +7368,7 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
               invoiceNumber: existing.invoiceNumber,
               customerName: nextName || existing.customerName,
               amountUSD: initialCollectedUSD,
+              amountBs: isDeferred ? undefined : nextTotalBs,
               bcvRate: nextRate,
               paymentMethod: nextPaymentMethod,
               pagoMovilAccount: nextPagoMovilAccount,
@@ -7378,10 +7405,13 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
             const desiredMovUSD = isDeferredSingle
               ? movAmountUSD
               : Math.max(0, Math.round((Number(nextTotal) || 0) * 100) / 100);
-            const desiredMovBs =
-              Math.abs(desiredMovUSD - movAmountUSD) < 0.005
-                ? movAmountBs
-                : Math.round(desiredMovUSD * movRate * 100) / 100;
+            const desiredMovBs = isDeferredSingle
+              ? movAmountBs
+              : hasExplicitTotalBs
+                ? nextTotalBs
+                : Math.abs(desiredMovUSD - movAmountUSD) < 0.005
+                  ? movAmountBs
+                  : Math.round(desiredMovUSD * movRate * 100) / 100;
 
             // 1. Revert income from previous Treasury account
             const oldAccount = treasuryAccountsRef.current.find(
@@ -7462,6 +7492,7 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
                 invoiceNumber: existing.invoiceNumber,
                 customerName: nextName || existing.customerName,
                 amountUSD: initialCollectedUSD,
+                amountBs: isDeferred ? undefined : nextTotalBs,
                 bcvRate: nextRate,
                 paymentMethod: nextPaymentMethod,
                 pagoMovilAccount: nextPagoMovilAccount,
@@ -7515,7 +7546,7 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
       subtotal: nextSubtotal,
       total: nextTotal,
       subtotalBs: Math.round(nextSubtotal * nextRate * 100) / 100,
-      totalBs: Math.round(nextTotal * nextRate * 100) / 100,
+      totalBs: nextTotalBs,
       paymentType: nextPaymentType,
       paymentMethod: nextPaymentMethod,
       pagoMovilAccount: nextPagoMovilAccount,

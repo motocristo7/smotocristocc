@@ -3890,7 +3890,12 @@ export const ServiceOrdersView: React.FC<ServiceOrdersViewProps> = ({ mode = 'AL
       entryType: order.entryType || 'MOTOCICLETA',
       customerId: matchedCustomer?.id || order.customerId || '',
       customerName: order.customerName,
-      customerPhone: order.customerPhone === 'N/A' ? '' : order.customerPhone,
+      customerPhone:
+        order.customerPhone && order.customerPhone !== 'N/A'
+          ? order.customerPhone
+          : matchedCustomer?.phone && matchedCustomer.phone !== 'N/A'
+            ? matchedCustomer.phone
+            : '',
       customerDocument: order.customerDocument || matchedCustomer?.documentId || '',
       customerCity: matchedCustomer?.city || '',
       customerAddress: matchedCustomer?.address || '',

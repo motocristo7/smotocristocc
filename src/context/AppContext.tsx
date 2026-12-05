@@ -2437,6 +2437,8 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
   const pendingSyncStaffUserIdsRef = useRef<Set<string>>(new Set());
   const pendingSyncStaffAttendanceIdsRef = useRef<Set<string>>(new Set());
   const pendingSyncStaffNotificationIdsRef = useRef<Set<string>>(new Set());
+  const pendingSyncCustomerIdsRef = useRef<Set<string>>(new Set());
+  const pendingSyncServiceOrderIdsRef = useRef<Set<string>>(new Set());
 
   // Live refs so concurrent callbacks never read stale closures
   const salesRef = useRef<Sale[]>(sales);
@@ -4198,25 +4200,52 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
             !DEMO_CUSTOMER_NAMES.has((c.name || '').trim().toLowerCase())
         );
 
+        const remoteById = new Map(cleanCusts.map((c) => [c.id, c]));
         const remoteIdSet = new Set(cleanCusts.map((c) => c.id));
         const prevSeen = seenFirestoreIdsRef.current.customers;
         const isServerConfirmed = !meta?.fromCache && !meta?.hasPendingWrites;
 
         setCustomers((prev) => {
-          const unsyncedLocal = prev.filter(
-            (c) =>
-              !DEMO_CUSTOMER_IDS.has(c.id) &&
-              !delSet.has(c.id) &&
-              !DEMO_CUSTOMER_NAMES.has((c.name || '').trim().toLowerCase()) &&
-              !remoteIdSet.has(c.id) &&
-              (!isServerConfirmed || !prevSeen.has(c.id))
-          );
-          if (unsyncedLocal.length > 0 && isServerConfirmed) {
+          const toUpload: Customer[] = [];
+          const mergedMap = new Map<string, Customer>();
+
+          for (const rc of cleanCusts) {
+            mergedMap.set(rc.id, rc);
+          }
+
+          for (const lc of prev) {
+            if (
+              DEMO_CUSTOMER_IDS.has(lc.id) ||
+              delSet.has(lc.id) ||
+              DEMO_CUSTOMER_NAMES.has((lc.name || '').trim().toLowerCase())
+            ) {
+              continue;
+            }
+            const rc = remoteById.get(lc.id);
+            const isPendingLocal = pendingSyncCustomerIdsRef.current.has(lc.id);
+            if (!rc) {
+              if (isPendingLocal || !isServerConfirmed || !prevSeen.has(lc.id)) {
+                mergedMap.set(lc.id, lc);
+                toUpload.push(lc);
+              }
+            } else if (isPendingLocal) {
+              mergedMap.set(lc.id, lc);
+              toUpload.push(lc);
+            }
+          }
+
+          if (toUpload.length > 0 && isServerConfirmed) {
             queueMicrotask(() => {
-              unsyncedLocal.forEach((c) => syncCustomerToFirestore(c).catch(() => {}));
+              toUpload.forEach((c) => {
+                pendingSyncCustomerIdsRef.current.add(c.id);
+                syncCustomerToFirestore(c)
+                  .then(() => pendingSyncCustomerIdsRef.current.delete(c.id))
+                  .catch(() => {});
+              });
             });
           }
-          const merged = [...cleanCusts, ...unsyncedLocal].sort((a, b) =>
+
+          const merged = Array.from(mergedMap.values()).sort((a, b) =>
             (b.createdAt || '').localeCompare(a.createdAt || '')
           );
           customersRef.current = merged;
@@ -4242,24 +4271,51 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
           (o) => !DEMO_SERVICE_ORDER_IDS.has(o.id) && !delSet.has(o.id)
         );
 
+        const remoteById = new Map(cleanOrders.map((o) => [o.id, o]));
         const remoteIdSet = new Set(cleanOrders.map((o) => o.id));
         const prevSeen = seenFirestoreIdsRef.current.serviceOrders;
         const isServerConfirmed = !meta?.fromCache && !meta?.hasPendingWrites;
 
         setServiceOrders((prev) => {
-          const unsyncedLocal = prev.filter(
-            (o) =>
-              !DEMO_SERVICE_ORDER_IDS.has(o.id) &&
-              !delSet.has(o.id) &&
-              !remoteIdSet.has(o.id) &&
-              (!isServerConfirmed || !prevSeen.has(o.id))
-          );
-          if (unsyncedLocal.length > 0 && isServerConfirmed) {
+          const toUpload: ServiceOrder[] = [];
+          const mergedMap = new Map<string, ServiceOrder>();
+
+          for (const ro of cleanOrders) {
+            mergedMap.set(ro.id, ro);
+          }
+
+          for (const lo of prev) {
+            if (DEMO_SERVICE_ORDER_IDS.has(lo.id) || delSet.has(lo.id)) continue;
+            const ro = remoteById.get(lo.id);
+            const isPendingLocal = pendingSyncServiceOrderIdsRef.current.has(lo.id);
+            const isNewerLocal =
+              Boolean(ro) &&
+              Boolean(lo.updatedAt) &&
+              (!ro?.updatedAt || lo.updatedAt > ro.updatedAt);
+
+            if (!ro) {
+              if (isPendingLocal || !isServerConfirmed || !prevSeen.has(lo.id)) {
+                mergedMap.set(lo.id, lo);
+                toUpload.push(lo);
+              }
+            } else if (isPendingLocal || isNewerLocal) {
+              mergedMap.set(lo.id, lo);
+              toUpload.push(lo);
+            }
+          }
+
+          if (toUpload.length > 0 && isServerConfirmed) {
             queueMicrotask(() => {
-              unsyncedLocal.forEach((o) => syncServiceOrderToFirestore(o).catch(() => {}));
+              toUpload.forEach((o) => {
+                pendingSyncServiceOrderIdsRef.current.add(o.id);
+                syncServiceOrderToFirestore(o)
+                  .then(() => pendingSyncServiceOrderIdsRef.current.delete(o.id))
+                  .catch(() => {});
+              });
             });
           }
-          const merged = [...cleanOrders, ...unsyncedLocal].sort((a, b) =>
+
+          const merged = Array.from(mergedMap.values()).sort((a, b) =>
             (b.createdAt || '').localeCompare(a.createdAt || '')
           );
           serviceOrdersRef.current = merged;
@@ -6298,18 +6354,118 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
   };
 
   const updateCustomer = (id: string, updates: Partial<Customer>) => {
-    setCustomers((prev) => {
-      const next = prev.map((c) => {
-        if (c.id !== id) return c;
-        const updated = { ...c, ...updates };
-        syncCustomerToFirestore(updated).catch((err) =>
-          console.warn('Firestore customer sync error:', err)
+    const prevCustomer = customersRef.current.find((c) => c.id === id);
+    if (!prevCustomer) return;
+
+    const cleanUpdates: Partial<Customer> = { ...updates };
+    if (cleanUpdates.name !== undefined) {
+      cleanUpdates.name = cleanUpdates.name.trim() || prevCustomer.name;
+    }
+    if (cleanUpdates.phone !== undefined) {
+      cleanUpdates.phone = cleanUpdates.phone.trim();
+    }
+    if (cleanUpdates.documentId !== undefined) {
+      cleanUpdates.documentId = cleanUpdates.documentId.trim().toUpperCase();
+    }
+
+    const updatedCustomer: Customer = {
+      ...prevCustomer,
+      ...cleanUpdates,
+    };
+
+    pendingSyncCustomerIdsRef.current.add(id);
+    const nextCustomers = customersRef.current.map((c) => (c.id === id ? updatedCustomer : c));
+    customersRef.current = nextCustomers;
+    setCustomers(nextCustomers);
+    safeSetStorageItem(STORAGE_KEYS.CUSTOMERS, JSON.stringify(nextCustomers));
+    syncCustomerToFirestore(updatedCustomer)
+      .then(() => pendingSyncCustomerIdsRef.current.delete(id))
+      .catch((err) => console.warn('Firestore customer sync error:', err));
+
+    // Propagar automáticamente cambios de teléfono, nombre o documento del cliente a sus órdenes de taller
+    const contactChanged =
+      cleanUpdates.phone !== undefined ||
+      cleanUpdates.name !== undefined ||
+      cleanUpdates.documentId !== undefined;
+
+    if (contactChanged && serviceOrdersRef.current.length > 0) {
+      const prevNormDoc = normalizeDocumentKey(prevCustomer.documentId);
+      const prevNormPhone = normalizePhoneKey(prevCustomer.phone);
+      const prevNormName = normalizeNameKey(prevCustomer.name);
+      const prevIsGeneric = isGenericWalkInName(prevCustomer.name);
+
+      const nextPhone = updatedCustomer.phone?.trim() || '';
+      const nextName = updatedCustomer.name?.trim() || prevCustomer.name;
+      const nextDoc = updatedCustomer.documentId?.trim() || '';
+      const nowIso = new Date().toISOString();
+
+      const touchedOrders: ServiceOrder[] = [];
+      const nextOrders = serviceOrdersRef.current.map((order) => {
+        const matchesById = Boolean(order.customerId && order.customerId === id);
+        const matchesByDoc = Boolean(
+          prevNormDoc && normalizeDocumentKey(order.customerDocument) === prevNormDoc
         );
-        return updated;
+        const matchesByPhone = Boolean(
+          prevNormPhone &&
+            normalizePhoneKey(order.customerPhone) === prevNormPhone &&
+            areNamesCompatible(prevCustomer.name, order.customerName)
+        );
+        const matchesByName = Boolean(
+          !prevIsGeneric &&
+            !order.customerId &&
+            prevNormName &&
+            normalizeNameKey(order.customerName) === prevNormName
+        );
+
+        if (!matchesById && !matchesByDoc && !matchesByPhone && !matchesByName) {
+          return order;
+        }
+
+        const desiredPhone =
+          cleanUpdates.phone !== undefined && nextPhone
+            ? nextPhone
+            : order.customerPhone;
+        const desiredName =
+          cleanUpdates.name !== undefined && nextName ? nextName : order.customerName;
+        const desiredDoc =
+          cleanUpdates.documentId !== undefined
+            ? nextDoc || undefined
+            : order.customerDocument;
+
+        const changed =
+          order.customerId !== id ||
+          order.customerPhone !== desiredPhone ||
+          order.customerName !== desiredName ||
+          (order.customerDocument || '') !== (desiredDoc || '');
+
+        if (!changed) return order;
+
+        const syncedOrder: ServiceOrder = {
+          ...order,
+          customerId: id,
+          customerName: desiredName,
+          customerPhone: desiredPhone,
+          customerDocument: desiredDoc,
+          updatedAt: nowIso,
+        };
+        touchedOrders.push(syncedOrder);
+        return syncedOrder;
       });
-      customersRef.current = next;
-      return next;
-    });
+
+      if (touchedOrders.length > 0) {
+        touchedOrders.forEach((o) => pendingSyncServiceOrderIdsRef.current.add(o.id));
+        serviceOrdersRef.current = nextOrders;
+        setServiceOrders(nextOrders);
+        try {
+          idbSet(IDB_CACHE_KEYS.SERVICE_ORDERS, nextOrders).catch(() => {});
+        } catch {}
+        touchedOrders.forEach((o) => {
+          syncServiceOrderToFirestore(o)
+            .then(() => pendingSyncServiceOrderIdsRef.current.delete(o.id))
+            .catch((err) => console.warn('Firestore service order phone propagation error:', err));
+        });
+      }
+    }
   };
 
   const deleteCustomer = (id: string) => {
@@ -8483,10 +8639,27 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
       updatedAt: new Date().toISOString(),
     };
 
-    setServiceOrders((prev) => [newOrder, ...prev]);
-    syncServiceOrderToFirestore(newOrder).catch((err) =>
-      console.warn('Firestore service order sync error:', err)
-    );
+    pendingSyncServiceOrderIdsRef.current.add(newOrder.id);
+    const nextOrdersList = [newOrder, ...serviceOrdersRef.current];
+    serviceOrdersRef.current = nextOrdersList;
+    setServiceOrders(nextOrdersList);
+    try {
+      idbSet(IDB_CACHE_KEYS.SERVICE_ORDERS, nextOrdersList).catch(() => {});
+    } catch {}
+    syncServiceOrderToFirestore(newOrder)
+      .then(() => pendingSyncServiceOrderIdsRef.current.delete(newOrder.id))
+      .catch((err) => console.warn('Firestore service order sync error:', err));
+
+    const enteredOrderPhone = serviceOrderFields.customerPhone.trim();
+    if (
+      !isGenericWalkInName(customer.name) &&
+      enteredOrderPhone &&
+      enteredOrderPhone !== 'N/A' &&
+      normalizePhoneKey(enteredOrderPhone) !== '' &&
+      normalizePhoneKey(enteredOrderPhone) !== normalizePhoneKey(customer.phone)
+    ) {
+      updateCustomer(customer.id, { phone: enteredOrderPhone });
+    }
 
     if (newOrder.status === 'CULMINADA' || newOrder.status === 'ENTREGADA') {
       queueMicrotask(() => {
@@ -8502,7 +8675,7 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
     newStatus: ServiceOrderStatus,
     notes?: string
   ): ServiceOrder | undefined => {
-    const existing = serviceOrders.find((o) => o.id === id);
+    const existing = serviceOrdersRef.current.find((o) => o.id === id);
     if (!existing) return undefined;
 
     const nextNotes = notes
@@ -8515,10 +8688,18 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
       ...(nextNotes !== undefined ? { notes: nextNotes } : {}),
     };
 
-    setServiceOrders((prev) =>
-      prev.map((order) => (order.id === id ? updatedOrder : order))
+    pendingSyncServiceOrderIdsRef.current.add(updatedOrder.id);
+    const nextList = serviceOrdersRef.current.map((order) =>
+      order.id === id ? updatedOrder : order
     );
-    syncServiceOrderToFirestore(updatedOrder).catch(() => {});
+    serviceOrdersRef.current = nextList;
+    setServiceOrders(nextList);
+    try {
+      idbSet(IDB_CACHE_KEYS.SERVICE_ORDERS, nextList).catch(() => {});
+    } catch {}
+    syncServiceOrderToFirestore(updatedOrder)
+      .then(() => pendingSyncServiceOrderIdsRef.current.delete(updatedOrder.id))
+      .catch(() => {});
 
     if (newStatus === 'CULMINADA' || newStatus === 'ENTREGADA') {
       queueMicrotask(() => {
@@ -8534,166 +8715,194 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
     updates: Partial<ServiceOrder> & { customerCity?: string; customerAddress?: string }
   ): ServiceOrder | undefined => {
     const { customerCity, customerAddress, ...cleanUpdates } = updates;
-    const existingOrder = serviceOrders.find((o) => o.id === id);
+    const existingOrder = serviceOrdersRef.current.find((o) => o.id === id);
+    if (!existingOrder) return undefined;
+
+    const incomingName =
+      cleanUpdates.customerName !== undefined ? cleanUpdates.customerName.trim() : undefined;
+    const incomingPhone =
+      cleanUpdates.customerPhone !== undefined ? cleanUpdates.customerPhone.trim() : undefined;
+    const incomingDoc =
+      cleanUpdates.customerDocument !== undefined
+        ? cleanUpdates.customerDocument.trim()
+        : undefined;
 
     let resolvedCustomer: Customer | undefined;
     if (
-      existingOrder &&
-      (cleanUpdates.customerName !== undefined ||
-        cleanUpdates.customerPhone !== undefined ||
-        cleanUpdates.customerDocument !== undefined ||
-        cleanUpdates.customerId !== undefined)
+      incomingName !== undefined ||
+      incomingPhone !== undefined ||
+      incomingDoc !== undefined ||
+      cleanUpdates.customerId !== undefined
     ) {
       resolvedCustomer = ensureCustomer(
-        cleanUpdates.customerName ?? existingOrder.customerName,
-        cleanUpdates.customerPhone ?? existingOrder.customerPhone,
-        cleanUpdates.customerDocument !== undefined
-          ? cleanUpdates.customerDocument
-          : existingOrder.customerDocument,
+        incomingName ?? existingOrder.customerName,
+        incomingPhone ?? existingOrder.customerPhone,
+        incomingDoc !== undefined ? incomingDoc : existingOrder.customerDocument,
         undefined,
         customerCity,
-        cleanUpdates.customerId !== undefined ? cleanUpdates.customerId : existingOrder.customerId,
+        cleanUpdates.customerId !== undefined && cleanUpdates.customerId !== ''
+          ? cleanUpdates.customerId
+          : existingOrder.customerId,
         customerAddress
       );
     }
 
-    let updatedOrder: ServiceOrder | undefined;
+    // Check if partsUsed changed to sync inventory stock
+    if (cleanUpdates.partsUsed) {
+      const oldParts = existingOrder.partsUsed || [];
+      const newParts = cleanUpdates.partsUsed || [];
 
-    setServiceOrders((prev) =>
-      prev.map((order) => {
-        if (order.id === id) {
-          // Check if partsUsed changed to sync inventory stock
-          if (cleanUpdates.partsUsed) {
-            const oldParts = order.partsUsed || [];
-            const newParts = cleanUpdates.partsUsed || [];
-
-            const oldQtyMap = new Map<string, number>();
-            oldParts.forEach((p) => {
-              if (p.productId) {
-                oldQtyMap.set(p.productId, (oldQtyMap.get(p.productId) || 0) + p.quantity);
-              }
-            });
-
-            const newQtyMap = new Map<string, number>();
-            newParts.forEach((p) => {
-              if (p.productId) {
-                newQtyMap.set(p.productId, (newQtyMap.get(p.productId) || 0) + p.quantity);
-              }
-            });
-
-            // Adjust stock for any difference
-            const allProductIds = new Set([...oldQtyMap.keys(), ...newQtyMap.keys()]);
-            allProductIds.forEach((prodId) => {
-              const oldQty = oldQtyMap.get(prodId) || 0;
-              const newQty = newQtyMap.get(prodId) || 0;
-              const delta = newQty - oldQty;
-              if (delta !== 0) {
-                adjustStock(prodId, -delta);
-              }
-            });
-          }
-
-          const currentRate = cleanUpdates.bcvRate || order.bcvRate || settings.bcvRate;
-          const currentTotal = cleanUpdates.totalCost !== undefined ? cleanUpdates.totalCost : order.totalCost;
-          const currentTotalBs = cleanUpdates.totalCostBs !== undefined ? cleanUpdates.totalCostBs : currentTotal * currentRate;
-
-          const mergedDraft: ServiceOrder = {
-            ...order,
-            ...cleanUpdates,
-            customerId: resolvedCustomer ? resolvedCustomer.id : (cleanUpdates.customerId ?? order.customerId),
-            customerName: resolvedCustomer ? resolvedCustomer.name : (cleanUpdates.customerName ?? order.customerName),
-            customerPhone:
-              cleanUpdates.customerPhone !== undefined
-                ? cleanUpdates.customerPhone.trim() || resolvedCustomer?.phone || order.customerPhone
-                : order.customerPhone,
-            customerDocument:
-              cleanUpdates.customerDocument !== undefined
-                ? cleanUpdates.customerDocument.trim() || resolvedCustomer?.documentId || undefined
-                : order.customerDocument,
-            bcvRate: currentRate,
-            totalCost: currentTotal,
-            totalCostBs: currentTotalBs,
-            updatedAt: new Date().toISOString(),
-          };
-
-          // Reconcile paymentStatus if totalCost changed and payments exist (unless explicitly set)
-          if (cleanUpdates.paymentStatus === undefined && (mergedDraft.payments?.length || (mergedDraft.paidAmountUSD || 0) > 0)) {
-            const summary = getServiceOrderPaymentSummary(mergedDraft, currentRate);
-            mergedDraft.paymentStatus = summary.paymentStatus;
-            mergedDraft.paidAmountUSD = summary.paidUSD;
-            mergedDraft.paidAmountBs = summary.paidBs;
-          }
-
-          // Sincronizar también datos actualizados de la motocicleta con la ficha del cliente
-          if (
-            mergedDraft.entryType !== 'ASIENTO' &&
-            mergedDraft.customerId &&
-            mergedDraft.motorcycle &&
-            isRealMotorcyclePlate(mergedDraft.motorcycle.plate)
-          ) {
-            const savedMoto = upsertCustomerMotorcycle(mergedDraft.customerId, {
-              id: mergedDraft.motorcycleId,
-              plate: mergedDraft.motorcycle.plate,
-              brand: mergedDraft.motorcycle.brand,
-              model: mergedDraft.motorcycle.model,
-              year: mergedDraft.motorcycle.year,
-              color: mergedDraft.motorcycle.color,
-              mileage: mergedDraft.motorcycle.mileage,
-              serialChassis: mergedDraft.motorcycle.serialChassis,
-              serialEngine: mergedDraft.motorcycle.serialEngine,
-            });
-            if (savedMoto) {
-              mergedDraft.motorcycleId = savedMoto.id;
-            }
-          }
-
-          updatedOrder = mergedDraft;
-          syncServiceOrderToFirestore(updatedOrder).catch(() => {});
-          return updatedOrder;
+      const oldQtyMap = new Map<string, number>();
+      oldParts.forEach((p) => {
+        if (p.productId) {
+          oldQtyMap.set(p.productId, (oldQtyMap.get(p.productId) || 0) + p.quantity);
         }
-        return order;
-      })
-    );
+      });
 
-    if (!updatedOrder && existingOrder) {
-      const currentRate = cleanUpdates.bcvRate || existingOrder.bcvRate || settings.bcvRate;
-      const currentTotal = cleanUpdates.totalCost !== undefined ? cleanUpdates.totalCost : existingOrder.totalCost;
-      const currentTotalBs = cleanUpdates.totalCostBs !== undefined ? cleanUpdates.totalCostBs : currentTotal * currentRate;
-      const mergedDraft: ServiceOrder = {
-        ...existingOrder,
-        ...cleanUpdates,
-        customerId: resolvedCustomer ? resolvedCustomer.id : (cleanUpdates.customerId ?? existingOrder.customerId),
-        customerName: resolvedCustomer ? resolvedCustomer.name : (cleanUpdates.customerName ?? existingOrder.customerName),
-        customerPhone:
-          cleanUpdates.customerPhone !== undefined
-            ? cleanUpdates.customerPhone.trim() || resolvedCustomer?.phone || existingOrder.customerPhone
-            : existingOrder.customerPhone,
-        customerDocument:
-          cleanUpdates.customerDocument !== undefined
-            ? cleanUpdates.customerDocument.trim() || resolvedCustomer?.documentId || undefined
-            : existingOrder.customerDocument,
-        bcvRate: currentRate,
-        totalCost: currentTotal,
-        totalCostBs: currentTotalBs,
-        updatedAt: new Date().toISOString(),
-      };
-      if (cleanUpdates.paymentStatus === undefined && (mergedDraft.payments?.length || (mergedDraft.paidAmountUSD || 0) > 0)) {
-        const summary = getServiceOrderPaymentSummary(mergedDraft, currentRate);
-        mergedDraft.paymentStatus = summary.paymentStatus;
-        mergedDraft.paidAmountUSD = summary.paidUSD;
-        mergedDraft.paidAmountBs = summary.paidBs;
-      }
-      updatedOrder = mergedDraft;
-    }
+      const newQtyMap = new Map<string, number>();
+      newParts.forEach((p) => {
+        if (p.productId) {
+          newQtyMap.set(p.productId, (newQtyMap.get(p.productId) || 0) + p.quantity);
+        }
+      });
 
-    if (updatedOrder && (updatedOrder.status === 'CULMINADA' || updatedOrder.status === 'ENTREGADA')) {
-      const finalOrd = updatedOrder;
-      queueMicrotask(() => {
-        autoSyncServiceOrderCommissionIfMatched(finalOrd);
+      const allProductIds = new Set([...oldQtyMap.keys(), ...newQtyMap.keys()]);
+      allProductIds.forEach((prodId) => {
+        const oldQty = oldQtyMap.get(prodId) || 0;
+        const newQty = newQtyMap.get(prodId) || 0;
+        const delta = newQty - oldQty;
+        if (delta !== 0) {
+          adjustStock(prodId, -delta);
+        }
       });
     }
 
-    return updatedOrder;
+    const currentRate = cleanUpdates.bcvRate || existingOrder.bcvRate || settingsRef.current.bcvRate;
+    const currentTotal =
+      cleanUpdates.totalCost !== undefined ? cleanUpdates.totalCost : existingOrder.totalCost;
+    const currentTotalBs =
+      cleanUpdates.totalCostBs !== undefined ? cleanUpdates.totalCostBs : currentTotal * currentRate;
+
+    const incomingPhoneValid =
+      incomingPhone !== undefined && incomingPhone !== '' && incomingPhone !== 'N/A';
+    const resolvedPhone =
+      incomingPhone !== undefined
+        ? incomingPhoneValid
+          ? incomingPhone
+          : resolvedCustomer?.phone && resolvedCustomer.phone !== 'N/A'
+            ? resolvedCustomer.phone
+            : existingOrder.customerPhone
+        : existingOrder.customerPhone;
+    const resolvedName =
+      incomingName && incomingName.length > 0
+        ? incomingName
+        : resolvedCustomer?.name || existingOrder.customerName;
+    const resolvedDoc =
+      incomingDoc !== undefined
+        ? incomingDoc || resolvedCustomer?.documentId || undefined
+        : existingOrder.customerDocument;
+
+    const mergedDraft: ServiceOrder = {
+      ...existingOrder,
+      ...cleanUpdates,
+      customerId: resolvedCustomer
+        ? resolvedCustomer.id
+        : cleanUpdates.customerId || existingOrder.customerId,
+      customerName: resolvedName,
+      customerPhone: resolvedPhone,
+      customerDocument: resolvedDoc,
+      bcvRate: currentRate,
+      totalCost: currentTotal,
+      totalCostBs: currentTotalBs,
+      updatedAt: new Date().toISOString(),
+    };
+
+    // Reconcile paymentStatus if totalCost changed and payments exist (unless explicitly set)
+    if (
+      cleanUpdates.paymentStatus === undefined &&
+      (mergedDraft.payments?.length || (mergedDraft.paidAmountUSD || 0) > 0)
+    ) {
+      const summary = getServiceOrderPaymentSummary(mergedDraft, currentRate);
+      mergedDraft.paymentStatus = summary.paymentStatus;
+      mergedDraft.paidAmountUSD = summary.paidUSD;
+      mergedDraft.paidAmountBs = summary.paidBs;
+    }
+
+    // Sincronizar también datos actualizados de la motocicleta con la ficha del cliente
+    if (
+      mergedDraft.entryType !== 'ASIENTO' &&
+      mergedDraft.customerId &&
+      mergedDraft.motorcycle &&
+      isRealMotorcyclePlate(mergedDraft.motorcycle.plate)
+    ) {
+      const savedMoto = upsertCustomerMotorcycle(mergedDraft.customerId, {
+        id: mergedDraft.motorcycleId,
+        plate: mergedDraft.motorcycle.plate,
+        brand: mergedDraft.motorcycle.brand,
+        model: mergedDraft.motorcycle.model,
+        year: mergedDraft.motorcycle.year,
+        color: mergedDraft.motorcycle.color,
+        mileage: mergedDraft.motorcycle.mileage,
+        serialChassis: mergedDraft.motorcycle.serialChassis,
+        serialEngine: mergedDraft.motorcycle.serialEngine,
+      });
+      if (savedMoto) {
+        mergedDraft.motorcycleId = savedMoto.id;
+      }
+    }
+
+    pendingSyncServiceOrderIdsRef.current.add(mergedDraft.id);
+    const nextOrdersList = serviceOrdersRef.current.map((order) =>
+      order.id === id ? mergedDraft : order
+    );
+    serviceOrdersRef.current = nextOrdersList;
+    setServiceOrders(nextOrdersList);
+    try {
+      idbSet(IDB_CACHE_KEYS.SERVICE_ORDERS, nextOrdersList).catch(() => {});
+    } catch {}
+    syncServiceOrderToFirestore(mergedDraft)
+      .then(() => pendingSyncServiceOrderIdsRef.current.delete(mergedDraft.id))
+      .catch((err) => console.warn('Firestore service order update sync error:', err));
+
+    // Si se editó el teléfono/documento/ciudad/dirección del cliente desde la orden, actualizar también su ficha de cliente (y sus demás órdenes)
+    if (resolvedCustomer && !isGenericWalkInName(resolvedCustomer.name)) {
+      const customerContactUpdates: Partial<Customer> = {};
+      if (
+        incomingPhone &&
+        normalizePhoneKey(incomingPhone) !== '' &&
+        normalizePhoneKey(incomingPhone) !== normalizePhoneKey(resolvedCustomer.phone)
+      ) {
+        customerContactUpdates.phone = incomingPhone;
+      }
+      if (
+        incomingDoc &&
+        normalizeDocumentKey(incomingDoc) !== '' &&
+        normalizeDocumentKey(incomingDoc) !== normalizeDocumentKey(resolvedCustomer.documentId)
+      ) {
+        customerContactUpdates.documentId = incomingDoc.toUpperCase();
+      }
+      if (customerCity && customerCity.trim() && customerCity.trim() !== (resolvedCustomer.city || '').trim()) {
+        customerContactUpdates.city = customerCity.trim();
+      }
+      if (
+        customerAddress &&
+        customerAddress.trim() &&
+        customerAddress.trim() !== (resolvedCustomer.address || '').trim()
+      ) {
+        customerContactUpdates.address = customerAddress.trim();
+      }
+      if (Object.keys(customerContactUpdates).length > 0) {
+        updateCustomer(resolvedCustomer.id, customerContactUpdates);
+      }
+    }
+
+    if (mergedDraft.status === 'CULMINADA' || mergedDraft.status === 'ENTREGADA') {
+      queueMicrotask(() => {
+        autoSyncServiceOrderCommissionIfMatched(mergedDraft);
+      });
+    }
+
+    return mergedDraft;
   };
 
   const recordServiceOrderPayment = (

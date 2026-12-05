@@ -110,6 +110,18 @@ export function normalizeImageUrl(url?: string): string {
     return LEGACY_ASSET_PATH_MAP[trimmed];
   }
 
+  // Map legacy Vite build-hashed preset filenames (e.g. /assets/brake_kit_part_1793482050634-DvKvCFva.jpg)
+  // back to the current build's bundled ES asset so old saved records never 404
+  if (trimmed.startsWith('/assets/')) {
+    const lowerPath = trimmed.toLowerCase();
+    if (lowerPath.includes('maleta_para_moto')) return maletaParaMotoImg;
+    if (lowerPath.includes('brake_kit_part')) return brakeKitImg;
+    if (lowerPath.includes('exhaust_system_part')) return exhaustImg;
+    if (lowerPath.includes('helmet_moto_part')) return helmetImg;
+    if (lowerPath.includes('moto_upholstery_seat')) return upholsterySeatImg;
+    if (lowerPath.includes('hero_moto_workshop')) return heroWorkshopImg;
+  }
+
   if (isGoogleDriveUrl(trimmed)) {
     const fileId = extractGoogleDriveId(trimmed);
     if (fileId) {
@@ -297,6 +309,18 @@ export function isFirebaseStorageImageUrl(url?: string): boolean {
     trimmed.startsWith('/uploads/') ||
     lower.includes('/uploads/')
   );
+}
+
+/**
+ * Returns true if the URL is a stale Vite build-hashed /assets/... path that does not match a current bundled asset.
+ */
+export function isStaleViteAssetUrl(url?: string): boolean {
+  if (!url) return false;
+  const trimmed = url.trim();
+  if (!trimmed.startsWith('/assets/')) return false;
+  const normalized = normalizeImageUrl(trimmed);
+  if (Object.values(PRESET_PRODUCT_IMAGES).includes(normalized)) return true;
+  return /\/assets\/.+-[A-Za-z0-9_-]{6,}\.(jpg|jpeg|png|webp|gif)$/i.test(trimmed);
 }
 
 /**

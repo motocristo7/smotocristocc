@@ -309,12 +309,31 @@ async function findOrCreateFolder(
   return createRes.id as string;
 }
 
+async function grantPublicReadPermission(fileOrFolderId: string, accessToken: string): Promise<void> {
+  await driveFetchJson(
+    `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileOrFolderId)}/permissions`,
+    accessToken,
+    {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        role: 'reader',
+        type: 'anyone',
+      }),
+    }
+  );
+}
+
 async function ensureTargetFolderId(
   accessToken: string,
   folder: StorageImageFolder
 ): Promise<string> {
   if (!cachedRootFolderId) {
     cachedRootFolderId = await findOrCreateFolder(accessToken, ROOT_DRIVE_FOLDER_NAME);
+    // Ensure root folder is publicly readable so all child photos inherit public access automatically
+    grantPublicReadPermission(cachedRootFolderId, accessToken).catch(() => {});
   }
 
   const subLabel = SUBFOLDER_LABELS[folder] || 'General';
@@ -323,8 +342,56 @@ async function ensureTargetFolderId(
   if (cachedSub) return cachedSub;
 
   const subId = await findOrCreateFolder(accessToken, subLabel, cachedRootFolderId);
+  grantPublicReadPermission(subId, accessToken).catch(() => {});
   cachedSubfolderIds.set(cacheKey, subId);
   return subId;
+}
+
+/**
+ * Fetches an image Blob directly from Google Drive API v3 using the active OAuth token (CORS-safe),
+ * allowing PDF generation to embed Drive photos even when the file has restricted sharing.
+ */
+export async function fetchGoogleDriveFileBlobAuthenticated(fileId: string): Promise<Blob | null> {
+  const token = getGoogleDriveAccessToken();
+  if (!token || !fileId) return null;
+  try {
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => controller.abort(), 12000);
+    try {
+      const res = await fetch(
+        `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}?alt=media`,
+        {
+          method: 'GET',
+          headers: {
+            Authorization: `Bearer ${token}`,
+          },
+          signal: controller.signal,
+        }
+      );
+      if (!res.ok) return null;
+      const blob = await res.blob();
+      if (!blob || blob.size === 0) return null;
+      return blob;
+    } finally {
+      window.clearTimeout(timer);
+    }
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Best-effort helper to make an app-accessible Google Drive file publicly viewable so future PDFs and storefront views load it without login.
+ */
+export async function tryMakeGoogleDriveFilePublic(fileId: string): Promise<boolean> {
+  const token = getGoogleDriveAccessToken();
+  if (!token || !fileId) return false;
+  try {
+    await grantPublicReadPermission(fileId, token);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 /**
@@ -377,21 +444,13 @@ export async function uploadBlobToGoogleDrive(
     throw new Error('Google Drive no devolvió el identificador de la imagen subida.');
   }
 
-  // Grant public read-only access to the newly uploaded product/workshop photo so it loads on all devices
-  await driveFetchJson(
-    `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}/permissions`,
-    accessToken,
-    {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({
-        role: 'reader',
-        type: 'anyone',
-      }),
-    }
-  );
+  // Grant public read-only access (with 1 automatic retry) so it loads on all devices and PDFs
+  try {
+    await grantPublicReadPermission(fileId, accessToken);
+  } catch {
+    await new Promise((r) => setTimeout(r, 400));
+    await grantPublicReadPermission(fileId, accessToken);
+  }
 
   return `https://lh3.googleusercontent.com/d/${fileId}`;
 }

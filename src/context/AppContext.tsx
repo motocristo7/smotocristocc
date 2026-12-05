@@ -90,7 +90,11 @@ import {
   isDirectBcvSource,
   BcvSyncResult,
 } from '../services/bcvService';
-import { normalizeImageUrl, PRESET_PRODUCT_IMAGES } from '../utils/imageUrl';
+import {
+  normalizeImageUrl,
+  PRESET_PRODUCT_IMAGES,
+  isPresetFallbackImageUrl,
+} from '../utils/imageUrl';
 import {
   calculateExchangeGap,
   ExchangeGapInfo,
@@ -6204,25 +6208,94 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
   };
 
   const updateProduct = (id: string, updates: Partial<Product>) => {
-    setProducts((prev) =>
-      prev.map((p) => {
-        if (p.id !== id) return p;
-        let img = updates.imageUrl !== undefined ? normalizeImageUrl(updates.imageUrl) : p.imageUrl;
-        if (!img && (updates.name || p.name).toLowerCase().includes('maleta')) {
-          img = PRESET_PRODUCT_IMAGES.maletaParaMoto;
-        }
-        const updated = {
-          ...p,
-          ...updates,
-          ...(updates.warehouseLocation !== undefined
-            ? { warehouseLocation: updates.warehouseLocation.trim() || undefined }
-            : {}),
-          imageUrl: img,
+    const existing = productsRef.current.find((p) => p.id === id);
+    if (!existing) return;
+
+    const imageChanged = updates.imageUrl !== undefined || updates.imageUrls !== undefined;
+    let img =
+      updates.imageUrl !== undefined ? normalizeImageUrl(updates.imageUrl) : existing.imageUrl;
+    if (!img && Array.isArray(updates.imageUrls) && updates.imageUrls.length > 0) {
+      img = normalizeImageUrl(updates.imageUrls[0]);
+    }
+    if (!img && (updates.name || existing.name).toLowerCase().includes('maleta')) {
+      img = PRESET_PRODUCT_IMAGES.maletaParaMoto;
+    }
+
+    const updated: Product = {
+      ...existing,
+      ...updates,
+      ...(updates.warehouseLocation !== undefined
+        ? { warehouseLocation: updates.warehouseLocation.trim() || undefined }
+        : {}),
+      imageUrl: img,
+    };
+
+    const nextProducts = productsRef.current.map((p) => (p.id === id ? updated : p));
+    productsRef.current = nextProducts;
+    setProducts(nextProducts);
+    syncProductToFirestore(updated).catch((err) => console.warn('Firestore sync error:', err));
+
+    const resolvedPrimaryImg = img || '';
+    const resolvedSku = (updated.sku || '').trim().toLowerCase();
+    const resolvedName = (updated.name || '').trim().toLowerCase();
+
+    // Propagate updated product photo to existing workshop service orders referencing this spare part
+    if (
+      imageChanged &&
+      resolvedPrimaryImg &&
+      !isPresetFallbackImageUrl(resolvedPrimaryImg) &&
+      serviceOrdersRef.current.length > 0
+    ) {
+      const touchedOrders: ServiceOrder[] = [];
+      const nowIso = new Date().toISOString();
+      const nextOrders = serviceOrdersRef.current.map((order) => {
+        if (!order.partsUsed || order.partsUsed.length === 0) return order;
+        let orderChanged = false;
+        const nextParts = order.partsUsed.map((part) => {
+          const matchesId = Boolean(part.productId && part.productId === id);
+          const matchesSku = Boolean(
+            resolvedSku && part.sku && part.sku.trim().toLowerCase() === resolvedSku
+          );
+          const matchesName = Boolean(
+            !part.productId &&
+              resolvedName &&
+              part.name &&
+              part.name.trim().toLowerCase() === resolvedName
+          );
+          if ((matchesId || matchesSku || matchesName) && part.imageUrl !== resolvedPrimaryImg) {
+            orderChanged = true;
+            return {
+              ...part,
+              productId: part.productId || id,
+              imageUrl: resolvedPrimaryImg,
+            };
+          }
+          return part;
+        });
+        if (!orderChanged) return order;
+        const syncedOrder: ServiceOrder = {
+          ...order,
+          partsUsed: nextParts,
+          updatedAt: nowIso,
         };
-        syncProductToFirestore(updated).catch((err) => console.warn('Firestore sync error:', err));
-        return updated;
-      })
-    );
+        touchedOrders.push(syncedOrder);
+        return syncedOrder;
+      });
+
+      if (touchedOrders.length > 0) {
+        touchedOrders.forEach((o) => pendingSyncServiceOrderIdsRef.current.add(o.id));
+        serviceOrdersRef.current = nextOrders;
+        setServiceOrders(nextOrders);
+        try {
+          idbSet(IDB_CACHE_KEYS.SERVICE_ORDERS, nextOrders).catch(() => {});
+        } catch {}
+        touchedOrders.forEach((o) => {
+          syncServiceOrderToFirestore(o)
+            .then(() => pendingSyncServiceOrderIdsRef.current.delete(o.id))
+            .catch((err) => console.warn('Firestore service order part image sync error:', err));
+        });
+      }
+    }
   };
 
   const deleteProduct = (id: string) => {

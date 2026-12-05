@@ -524,6 +524,22 @@ export const InventoryView: React.FC = () => {
       return { ...prev, imageUrls: next, imageUrl: next[0] || '' };
     });
     setNewPhotoUrlInput('');
+
+    // Verify public accessibility for manually pasted Google Drive links so PDFs never miss private photos
+    if (isGoogleDriveUrl(converted)) {
+      fetch(`/api/image-proxy?url=${encodeURIComponent(converted)}`)
+        .then(async (res) => {
+          if (res.status === 403) {
+            const errJson = await res.json().catch(() => null);
+            if (errJson?.requiresPublicAccess) {
+              setUploadError(
+                '⚠️ Ese enlace de Google Drive es privado y no saldrá en las facturas PDF. Compártelo como «Cualquier persona con el enlace» o sube la foto directamente con el botón de cámara.'
+              );
+            }
+          }
+        })
+        .catch(() => {});
+    }
   };
 
   const processSelectedModalFiles = async (files: FileList | File[]) => {

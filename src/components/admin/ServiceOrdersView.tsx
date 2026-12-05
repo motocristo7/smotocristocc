@@ -48,6 +48,9 @@ import {
   extractFirstHttpUrl,
   getDisplayImageUrl,
   getGoogleDriveFallbackCandidates,
+  getProductImages,
+  isPresetFallbackImageUrl,
+  isStaleViteAssetUrl,
 } from '../../utils/imageUrl';
 import {
   Wrench,
@@ -644,6 +647,32 @@ const ServiceCustomerSelector: React.FC<ServiceCustomerSelectorProps> = ({
   );
 };
 
+function getBestRealProductImage(prod?: Product | null): string {
+  if (!prod) return '';
+  const imgs = getProductImages(prod, false);
+  const real = imgs.find((u) => !isPresetFallbackImageUrl(u) && !isStaleViteAssetUrl(u));
+  return real || '';
+}
+
+function getBestPartDisplayImage(item: SaleItem, products: Product[]): string {
+  const byId = item.productId ? products.find((p) => p.id === item.productId) : undefined;
+  const bySku =
+    !byId && item.sku && !item.sku.toLowerCase().startsWith('rep-ext-')
+      ? products.find((p) => (p.sku || '').trim().toLowerCase() === item.sku!.trim().toLowerCase())
+      : undefined;
+  const byName =
+    !byId && !bySku && item.name
+      ? products.find((p) => normalizeText(p.name) === normalizeText(item.name))
+      : undefined;
+  const prod = byId || bySku || byName;
+  const prodImg = getBestRealProductImage(prod);
+  if (prodImg) return prodImg;
+  if (item.imageUrl && !isStaleViteAssetUrl(item.imageUrl) && !isPresetFallbackImageUrl(item.imageUrl)) {
+    return normalizeImageUrl(item.imageUrl);
+  }
+  return '';
+}
+
 interface ServicePartsPickerProps {
   products: Product[];
   selectedParts: SaleItem[];
@@ -653,7 +682,7 @@ interface ServicePartsPickerProps {
     name: string,
     unitPriceUSD: number,
     qty: number,
-    options?: { saveToInventory?: boolean; initialStock?: number }
+    options?: { saveToInventory?: boolean; initialStock?: number; imageUrl?: string }
   ) => void;
   validateStock?: boolean;
 }
@@ -674,6 +703,8 @@ const ServicePartsPicker: React.FC<ServicePartsPickerProps> = ({
   const [customQty, setCustomQty] = useState(1);
   const [customSaveToInventory, setCustomSaveToInventory] = useState(false);
   const [customInitialStock, setCustomInitialStock] = useState<string>('1');
+  const [customImageUrl, setCustomImageUrl] = useState('');
+  const [isUploadingCustomPhoto, setIsUploadingCustomPhoto] = useState(false);
   const [localError, setLocalError] = useState<string | null>(null);
 
   const selectedQtyMap = useMemo(() => {
@@ -742,6 +773,27 @@ const ServicePartsPicker: React.FC<ServicePartsPickerProps> = ({
     setQtyByProduct((prev) => ({ ...prev, [prod.id]: 1 }));
   };
 
+  const handleUploadCustomPartPhoto = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    if (!file.type.startsWith('image/')) {
+      setLocalError('Selecciona una imagen válida (JPG, PNG o WebP).');
+      return;
+    }
+    setLocalError(null);
+    setIsUploadingCustomPhoto(true);
+    try {
+      const prefix = customName.trim() || 'repuesto_taller';
+      const storageUrl = await uploadImageToGoogleDrive(file, 'products', prefix, 1080, 0.82);
+      setCustomImageUrl(storageUrl);
+    } catch (err: any) {
+      setLocalError(err?.message || 'No se pudo subir la foto del repuesto.');
+    } finally {
+      setIsUploadingCustomPhoto(false);
+    }
+  };
+
   const handleClickAddCustom = () => {
     setLocalError(null);
     const trimmedName = customName.trim();
@@ -761,12 +813,14 @@ const ServicePartsPicker: React.FC<ServicePartsPickerProps> = ({
     onAddCustomPart(trimmedName, price, qty, {
       saveToInventory: customSaveToInventory,
       initialStock: customSaveToInventory ? parsedStock : undefined,
+      imageUrl: customImageUrl || undefined,
     });
     setCustomName('');
     setCustomPrice('');
     setCustomQty(1);
     setCustomSaveToInventory(false);
     setCustomInitialStock('1');
+    setCustomImageUrl('');
   };
 
   return (
@@ -1027,15 +1081,58 @@ const ServicePartsPicker: React.FC<ServicePartsPickerProps> = ({
           </div>
 
           <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
-            <label className="inline-flex items-center gap-2 text-[11px] font-semibold text-slate-700 cursor-pointer">
-              <input
-                type="checkbox"
-                checked={customSaveToInventory}
-                onChange={(e) => setCustomSaveToInventory(e.target.checked)}
-                className="w-3.5 h-3.5 rounded accent-emerald-600 cursor-pointer"
-              />
-              <span>Guardar también en el inventario para futuras órdenes</span>
-            </label>
+            <div className="flex flex-wrap items-center gap-3">
+              <label className="inline-flex items-center gap-2 text-[11px] font-semibold text-slate-700 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={customSaveToInventory}
+                  onChange={(e) => setCustomSaveToInventory(e.target.checked)}
+                  className="w-3.5 h-3.5 rounded accent-emerald-600 cursor-pointer"
+                />
+                <span>Guardar también en el inventario para futuras órdenes</span>
+              </label>
+
+              <div className="inline-flex items-center gap-2">
+                {customImageUrl && (
+                  <div className="relative w-8 h-8 rounded-md overflow-hidden border border-slate-300 bg-white shrink-0">
+                    <img
+                      src={getDisplayImageUrl(customImageUrl)}
+                      alt="Vista previa repuesto"
+                      className="w-full h-full object-cover"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setCustomImageUrl('')}
+                      className="absolute -top-1 -right-1 w-4 h-4 rounded-full bg-rose-600 text-white flex items-center justify-center cursor-pointer"
+                      title="Quitar foto"
+                    >
+                      <X className="w-2.5 h-2.5" />
+                    </button>
+                  </div>
+                )}
+                <label className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-slate-300 bg-white hover:bg-slate-100 text-slate-700 font-semibold text-[11px] cursor-pointer transition-colors">
+                  {isUploadingCustomPhoto ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin text-amber-600" />
+                  ) : (
+                    <Camera className="w-3.5 h-3.5 text-amber-600" />
+                  )}
+                  <span>
+                    {isUploadingCustomPhoto
+                      ? 'Subiendo foto...'
+                      : customImageUrl
+                      ? 'Cambiar foto'
+                      : 'Foto del repuesto'}
+                  </span>
+                  <input
+                    type="file"
+                    accept="image/*"
+                    onChange={handleUploadCustomPartPhoto}
+                    disabled={isUploadingCustomPhoto}
+                    className="hidden"
+                  />
+                </label>
+              </div>
+            </div>
 
             {customSaveToInventory && (
               <div className="inline-flex items-center gap-1.5 text-[11px] text-emerald-800 bg-emerald-50 border border-emerald-200 px-2.5 py-1 rounded-lg">
@@ -1058,21 +1155,63 @@ const ServicePartsPicker: React.FC<ServicePartsPickerProps> = ({
 
 interface SelectedPartsTableProps {
   parts: SaleItem[];
+  products?: Product[];
   bcvRate: number;
   onUpdateQty: (index: number, newQty: number) => void;
   onUpdatePrice: (index: number, newPrice: number) => void;
+  onUpdatePhoto?: (index: number, imageUrl: string) => void;
   onRemove: (index: number) => void;
   emptyText?: string;
 }
 
 const SelectedPartsTable: React.FC<SelectedPartsTableProps> = ({
   parts,
+  products = [],
   bcvRate,
   onUpdateQty,
   onUpdatePrice,
+  onUpdatePhoto,
   onRemove,
   emptyText = 'No hay repuestos asignados a esta orden. Busca en el almacén o agrega repuestos externos arriba.',
 }) => {
+  const [uploadingIdx, setUploadingIdx] = useState<number | null>(null);
+  const [photoUploadError, setPhotoUploadError] = useState<string | null>(null);
+  const [privatePhotoUrls, setPrivatePhotoUrls] = useState<Record<string, boolean>>({});
+
+  const handleRowPhotoUpload = async (
+    index: number,
+    item: SaleItem,
+    e: React.ChangeEvent<HTMLInputElement>
+  ) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file || !onUpdatePhoto) return;
+    if (!file.type.startsWith('image/')) {
+      setPhotoUploadError('Selecciona una imagen válida (JPG, PNG o WebP).');
+      return;
+    }
+    setPhotoUploadError(null);
+    setUploadingIdx(index);
+    try {
+      const previousPhoto = getBestPartDisplayImage(item, products);
+      const prefix = item.sku || item.name || 'repuesto_taller';
+      const storageUrl = await uploadImageToGoogleDrive(file, 'products', prefix, 1080, 0.82);
+      if (previousPhoto) {
+        setPrivatePhotoUrls((prev) => {
+          if (!prev[previousPhoto]) return prev;
+          const next = { ...prev };
+          delete next[previousPhoto];
+          return next;
+        });
+      }
+      onUpdatePhoto(index, storageUrl);
+    } catch (err: any) {
+      setPhotoUploadError(err?.message || 'No se pudo subir la foto del repuesto.');
+    } finally {
+      setUploadingIdx((prev) => (prev === index ? null : prev));
+    }
+  };
+
   if (parts.length === 0) {
     return (
       <div className="p-4 bg-slate-50 border border-dashed border-slate-200 rounded-xl text-center text-slate-400 text-xs">
@@ -1082,98 +1221,188 @@ const SelectedPartsTable: React.FC<SelectedPartsTableProps> = ({
   }
 
   return (
-    <div className="border border-slate-200 rounded-xl overflow-hidden shadow-2xs bg-white">
-      <table className="w-full text-left border-collapse text-xs">
-        <thead className="bg-slate-100 text-slate-600 text-[10px] uppercase font-bold tracking-wider border-b border-slate-200">
-          <tr>
-            <th className="py-2 px-3">Repuesto / Pieza</th>
-            <th className="py-2 px-3 w-28 text-center">Cantidad</th>
-            <th className="py-2 px-3 w-28 text-right">Precio Unit ($)</th>
-            <th className="py-2 px-3 w-32 text-right">Total ($ / Bs)</th>
-            <th className="py-2 px-3 w-12 text-center">Acción</th>
-          </tr>
-        </thead>
-        <tbody className="divide-y divide-slate-100">
-          {parts.map((item, pIdx) => (
-            <tr key={`${item.productId || item.sku || item.name}-${pIdx}`} className="hover:bg-slate-50 transition-colors">
-              <td className="py-2 px-3">
-                <span className="font-semibold text-slate-900 block">{item.name}</span>
-                <div className="flex items-center gap-1.5 mt-0.5 flex-wrap">
-                  <span
-                    className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-semibold ${
-                      item.productId
-                        ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
-                        : 'bg-amber-50 text-amber-800 border border-amber-200'
-                    }`}
-                  >
-                    <Tag className="w-2.5 h-2.5" />
-                    <span>{item.productId ? 'Almacén' : 'No guardado / Externo'}</span>
-                  </span>
-                  {item.sku && (
-                    <span className="text-[10px] text-slate-400 font-mono">{item.sku}</span>
-                  )}
-                </div>
-              </td>
-
-              <td className="py-2 px-3 text-center">
-                <div className="inline-flex items-center gap-1 bg-white border border-slate-200 rounded-md p-0.5">
-                  <button
-                    type="button"
-                    onClick={() => onUpdateQty(pIdx, item.quantity - 1)}
-                    className="w-5 h-5 flex items-center justify-center text-slate-500 hover:bg-slate-100 rounded cursor-pointer font-bold"
-                  >
-                    -
-                  </button>
-                  <span className="font-mono font-bold w-6 text-center text-xs tabular-nums">
-                    {item.quantity}
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => onUpdateQty(pIdx, item.quantity + 1)}
-                    className="w-5 h-5 flex items-center justify-center text-slate-500 hover:bg-slate-100 rounded cursor-pointer font-bold"
-                  >
-                    +
-                  </button>
-                </div>
-              </td>
-
-              <td className="py-2 px-3 text-right">
-                <div className="inline-flex items-center gap-0.5">
-                  <span className="text-slate-400 font-mono text-[10px]">$</span>
-                  <input
-                    type="number"
-                    step="any"
-                    min="0"
-                    value={item.unitPrice}
-                    onChange={(e) => onUpdatePrice(pIdx, parseFloat(e.target.value) || 0)}
-                    className="w-16 p-1 text-right font-mono font-bold text-xs border border-slate-200 rounded bg-white tabular-nums"
-                  />
-                </div>
-              </td>
-
-              <td className="py-2 px-3 text-right">
-                <span className="font-mono font-bold text-slate-950 block tabular-nums">
-                  {formatUSD(item.total)}
-                </span>
-                <span className="font-mono text-[10px] text-emerald-700 block tabular-nums">
-                  {formatBs(item.total * bcvRate)}
-                </span>
-              </td>
-
-              <td className="py-2 px-3 text-center">
-                <button
-                  type="button"
-                  onClick={() => onRemove(pIdx)}
-                  className="p-1 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded cursor-pointer transition-colors"
-                  title="Eliminar repuesto"
-                >
-                  <Trash2 className="w-3.5 h-3.5" />
-                </button>
-              </td>
+    <div className="space-y-2">
+      {photoUploadError && (
+        <div className="px-3 py-2 rounded-lg bg-rose-50 border border-rose-200 text-rose-800 text-[11px] font-medium flex items-center justify-between gap-2">
+          <span>{photoUploadError}</span>
+          <button
+            type="button"
+            onClick={() => setPhotoUploadError(null)}
+            className="text-rose-500 hover:text-rose-700 cursor-pointer"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
+      <div className="border border-slate-200 rounded-xl overflow-hidden shadow-2xs bg-white">
+        <table className="w-full text-left border-collapse text-xs">
+          <thead className="bg-slate-100 text-slate-600 text-[10px] uppercase font-bold tracking-wider border-b border-slate-200">
+            <tr>
+              <th className="py-2 px-2.5 w-16 text-center">Foto</th>
+              <th className="py-2 px-3">Repuesto / Pieza</th>
+              <th className="py-2 px-3 w-28 text-center">Cantidad</th>
+              <th className="py-2 px-3 w-28 text-right">Precio Unit ($)</th>
+              <th className="py-2 px-3 w-32 text-right">Total ($ / Bs)</th>
+              <th className="py-2 px-3 w-12 text-center">Acción</th>
             </tr>
-          ))}
-        </tbody>
-      </table>
+          </thead>
+          <tbody className="divide-y divide-slate-100">
+            {parts.map((item, pIdx) => {
+              const resolvedPhoto = getBestPartDisplayImage(item, products);
+              const isUploading = uploadingIdx === pIdx;
+              const isPrivatePhoto = Boolean(resolvedPhoto && privatePhotoUrls[resolvedPhoto]);
+              return (
+                <tr key={`${item.productId || item.sku || item.name}-${pIdx}`} className="hover:bg-slate-50 transition-colors">
+                  <td className="py-2 px-2 text-center align-middle">
+                    <div className="flex flex-col items-center gap-1">
+                      <div
+                        className={`w-10 h-10 rounded-lg border overflow-hidden flex items-center justify-center shrink-0 ${
+                          isPrivatePhoto
+                            ? 'border-amber-400 bg-amber-50'
+                            : 'border-slate-200 bg-slate-50'
+                        }`}
+                      >
+                        {isUploading ? (
+                          <Loader2 className="w-4 h-4 animate-spin text-amber-600" />
+                        ) : resolvedPhoto ? (
+                          <img
+                            src={getDisplayImageUrl(resolvedPhoto)}
+                            alt={item.name}
+                            onError={(e) => {
+                              if (
+                                isGoogleDriveUrl(resolvedPhoto) &&
+                                !e.currentTarget.dataset.fallbackIdx
+                              ) {
+                                setPrivatePhotoUrls((prev) =>
+                                  prev[resolvedPhoto] ? prev : { ...prev, [resolvedPhoto]: true }
+                                );
+                              }
+                              handleServicePhotoImgError(e, resolvedPhoto);
+                            }}
+                            className="w-full h-full object-cover"
+                          />
+                        ) : (
+                          <ImageIcon className="w-4 h-4 text-slate-300" />
+                        )}
+                      </div>
+                      {onUpdatePhoto && (
+                        <label
+                          className={`inline-flex items-center gap-0.5 text-[10px] font-semibold cursor-pointer ${
+                            isPrivatePhoto
+                              ? 'text-rose-700 hover:text-rose-900'
+                              : 'text-amber-700 hover:text-amber-900'
+                          }`}
+                          title={
+                            isPrivatePhoto
+                              ? 'Esta foto está privada en Google Drive y puede no salir en el PDF. Haz clic para resubirla pública.'
+                              : resolvedPhoto
+                                ? 'Cambiar foto del repuesto'
+                                : 'Subir foto para que salga en el PDF'
+                          }
+                        >
+                          <Camera className="w-2.5 h-2.5" />
+                          <span>{isPrivatePhoto ? 'Resubir' : resolvedPhoto ? 'Cambiar' : 'Subir'}</span>
+                          <input
+                            type="file"
+                            accept="image/*"
+                            onChange={(e) => handleRowPhotoUpload(pIdx, item, e)}
+                            disabled={isUploading}
+                            className="hidden"
+                          />
+                        </label>
+                      )}
+                    </div>
+                  </td>
+
+                  <td className="py-2 px-3">
+                    <span className="font-semibold text-slate-900 block">{item.name}</span>
+                    <div className="flex items-center gap-1.5 mt-0.5 flex-wrap">
+                      <span
+                        className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-semibold ${
+                          item.productId
+                            ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                            : 'bg-amber-50 text-amber-800 border border-amber-200'
+                        }`}
+                      >
+                        <Tag className="w-2.5 h-2.5" />
+                        <span>{item.productId ? 'Almacén' : 'No guardado / Externo'}</span>
+                      </span>
+                      {isPrivatePhoto && (
+                        <span
+                          className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-semibold bg-rose-50 text-rose-700 border border-rose-200"
+                          title="Archivo privado en Google Drive. Resube la foto o compártela como pública para que aparezca en el PDF."
+                        >
+                          <AlertCircle className="w-2.5 h-2.5" />
+                          <span>Foto privada en Drive · Resubir</span>
+                        </span>
+                      )}
+                      {item.sku && (
+                        <span className="text-[10px] text-slate-400 font-mono">{item.sku}</span>
+                      )}
+                    </div>
+                  </td>
+
+                  <td className="py-2 px-3 text-center">
+                    <div className="inline-flex items-center gap-1 bg-white border border-slate-200 rounded-md p-0.5">
+                      <button
+                        type="button"
+                        onClick={() => onUpdateQty(pIdx, item.quantity - 1)}
+                        className="w-5 h-5 flex items-center justify-center text-slate-500 hover:bg-slate-100 rounded cursor-pointer font-bold"
+                      >
+                        -
+                      </button>
+                      <span className="font-mono font-bold w-6 text-center text-xs tabular-nums">
+                        {item.quantity}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => onUpdateQty(pIdx, item.quantity + 1)}
+                        className="w-5 h-5 flex items-center justify-center text-slate-500 hover:bg-slate-100 rounded cursor-pointer font-bold"
+                      >
+                        +
+                      </button>
+                    </div>
+                  </td>
+
+                  <td className="py-2 px-3 text-right">
+                    <div className="inline-flex items-center gap-0.5">
+                      <span className="text-slate-400 font-mono text-[10px]">$</span>
+                      <input
+                        type="number"
+                        step="any"
+                        min="0"
+                        value={item.unitPrice}
+                        onChange={(e) => onUpdatePrice(pIdx, parseFloat(e.target.value) || 0)}
+                        className="w-16 p-1 text-right font-mono font-bold text-xs border border-slate-200 rounded bg-white tabular-nums"
+                      />
+                    </div>
+                  </td>
+
+                  <td className="py-2 px-3 text-right">
+                    <span className="font-mono font-bold text-slate-950 block tabular-nums">
+                      {formatUSD(item.total)}
+                    </span>
+                    <span className="font-mono text-[10px] text-emerald-700 block tabular-nums">
+                      {formatBs(item.total * bcvRate)}
+                    </span>
+                  </td>
+
+                  <td className="py-2 px-3 text-center">
+                    <button
+                      type="button"
+                      onClick={() => onRemove(pIdx)}
+                      className="p-1 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded cursor-pointer transition-colors"
+                      title="Eliminar repuesto"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  </td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      </div>
     </div>
   );
 };
@@ -2191,6 +2420,7 @@ export const ServiceOrdersView: React.FC<ServiceOrdersViewProps> = ({ mode = 'AL
     deleteServiceOrder,
     products,
     addProduct,
+    updateProduct,
     customers,
     addCustomer,
     upsertCustomerMotorcycle,
@@ -3136,7 +3366,7 @@ export const ServiceOrdersView: React.FC<ServiceOrdersViewProps> = ({ mode = 'AL
         sku: prod.sku,
         name: prod.name,
         category: prod.category,
-        imageUrl: prod.imageUrl,
+        imageUrl: getBestRealProductImage(prod) || undefined,
         quantity: qty,
         unitPrice: prod.salePrice,
         total: prod.salePrice * qty,
@@ -3149,9 +3379,10 @@ export const ServiceOrdersView: React.FC<ServiceOrdersViewProps> = ({ mode = 'AL
     name: string,
     unitPriceUSD: number,
     qty: number,
-    options?: { saveToInventory?: boolean; initialStock?: number }
+    options?: { saveToInventory?: boolean; initialStock?: number; imageUrl?: string }
   ) => {
     setQuickOrderError(null);
+    const cleanPhoto = options?.imageUrl ? normalizeImageUrl(options.imageUrl) : '';
     let item: SaleItem;
     if (options?.saveToInventory) {
       const created = addProduct({
@@ -3165,13 +3396,15 @@ export const ServiceOrdersView: React.FC<ServiceOrdersViewProps> = ({ mode = 'AL
         minStock: 1,
         brand: 'Genérico',
         compatibility: quickOrderForm.motoRef.trim() || 'Universal',
-        imageUrl: '',
+        imageUrl: cleanPhoto,
+        ...(cleanPhoto ? { imageUrls: [cleanPhoto] } : {}),
       });
       item = {
         productId: created.id,
         sku: created.sku,
         name: created.name,
         category: created.category,
+        imageUrl: cleanPhoto || undefined,
         quantity: qty,
         unitPrice: unitPriceUSD,
         total: unitPriceUSD * qty,
@@ -3181,6 +3414,7 @@ export const ServiceOrdersView: React.FC<ServiceOrdersViewProps> = ({ mode = 'AL
         sku: `REP-EXT-${Date.now().toString().slice(-4)}`,
         name,
         category: 'Accesorios',
+        imageUrl: cleanPhoto || undefined,
         quantity: qty,
         unitPrice: unitPriceUSD,
         total: unitPriceUSD * qty,
@@ -3190,6 +3424,25 @@ export const ServiceOrdersView: React.FC<ServiceOrdersViewProps> = ({ mode = 'AL
       ...prev,
       selectedParts: [...prev.selectedParts, item],
     }));
+  };
+
+  const handleQuickUpdatePartPhoto = (index: number, imageUrl: string) => {
+    const cleanUrl = normalizeImageUrl(imageUrl);
+    if (!cleanUrl) return;
+    const target = quickOrderForm.selectedParts[index];
+    setQuickOrderForm((prev) => {
+      const nextParts = [...prev.selectedParts];
+      if (!nextParts[index]) return prev;
+      nextParts[index] = { ...nextParts[index], imageUrl: cleanUrl };
+      return { ...prev, selectedParts: nextParts };
+    });
+    if (target?.productId) {
+      const prod = products.find((p) => p.id === target.productId);
+      const existing = prod
+        ? getProductImages(prod, false).filter((u) => !isPresetFallbackImageUrl(u) && !isStaleViteAssetUrl(u) && u !== cleanUrl)
+        : [];
+      updateProduct(target.productId, { imageUrl: cleanUrl, imageUrls: [cleanUrl, ...existing].slice(0, 6) });
+    }
   };
 
   const handleQuickUpdatePartQty = (index: number, newQty: number) => {
@@ -3378,7 +3631,7 @@ export const ServiceOrdersView: React.FC<ServiceOrdersViewProps> = ({ mode = 'AL
         sku: prod.sku,
         name: prod.name,
         category: prod.category,
-        imageUrl: prod.imageUrl,
+        imageUrl: getBestRealProductImage(prod) || undefined,
         quantity: qty,
         unitPrice: prod.salePrice,
         total: prod.salePrice * qty,
@@ -3391,10 +3644,11 @@ export const ServiceOrdersView: React.FC<ServiceOrdersViewProps> = ({ mode = 'AL
     name: string,
     unitPriceUSD: number,
     qty: number,
-    options?: { saveToInventory?: boolean; initialStock?: number }
+    options?: { saveToInventory?: boolean; initialStock?: number; imageUrl?: string }
   ) => {
     setNewOrderError(null);
     const defaultCategory = orderForm.entryType === 'ASIENTO' ? 'Tapicería' : 'Accesorios';
+    const cleanPhoto = options?.imageUrl ? normalizeImageUrl(options.imageUrl) : '';
     let item: SaleItem;
 
     if (options?.saveToInventory) {
@@ -3412,13 +3666,15 @@ export const ServiceOrdersView: React.FC<ServiceOrdersViewProps> = ({ mode = 'AL
         minStock: 1,
         brand: 'Genérico',
         compatibility: orderForm.model.trim() || 'Universal',
-        imageUrl: '',
+        imageUrl: cleanPhoto,
+        ...(cleanPhoto ? { imageUrls: [cleanPhoto] } : {}),
       });
       item = {
         productId: created.id,
         sku: created.sku,
         name: created.name,
         category: created.category,
+        imageUrl: cleanPhoto || undefined,
         quantity: qty,
         unitPrice: unitPriceUSD,
         total: unitPriceUSD * qty,
@@ -3428,6 +3684,7 @@ export const ServiceOrdersView: React.FC<ServiceOrdersViewProps> = ({ mode = 'AL
         sku: `REP-EXT-${Date.now().toString().slice(-4)}`,
         name,
         category: defaultCategory,
+        imageUrl: cleanPhoto || undefined,
         quantity: qty,
         unitPrice: unitPriceUSD,
         total: unitPriceUSD * qty,
@@ -3438,6 +3695,25 @@ export const ServiceOrdersView: React.FC<ServiceOrdersViewProps> = ({ mode = 'AL
       ...prev,
       selectedParts: [...prev.selectedParts, item],
     }));
+  };
+
+  const handleUpdatePartPhotoInNewOrder = (index: number, imageUrl: string) => {
+    const cleanUrl = normalizeImageUrl(imageUrl);
+    if (!cleanUrl) return;
+    const target = orderForm.selectedParts[index];
+    setOrderForm((prev) => {
+      const nextParts = [...prev.selectedParts];
+      if (!nextParts[index]) return prev;
+      nextParts[index] = { ...nextParts[index], imageUrl: cleanUrl };
+      return { ...prev, selectedParts: nextParts };
+    });
+    if (target?.productId) {
+      const prod = products.find((p) => p.id === target.productId);
+      const existing = prod
+        ? getProductImages(prod, false).filter((u) => !isPresetFallbackImageUrl(u) && !isStaleViteAssetUrl(u) && u !== cleanUrl)
+        : [];
+      updateProduct(target.productId, { imageUrl: cleanUrl, imageUrls: [cleanUrl, ...existing].slice(0, 6) });
+    }
   };
 
   const handleUpdatePartQtyInNewOrder = (index: number, newQty: number) => {
@@ -3949,7 +4225,7 @@ export const ServiceOrdersView: React.FC<ServiceOrdersViewProps> = ({ mode = 'AL
         sku: prod.sku,
         name: prod.name,
         category: prod.category,
-        imageUrl: prod.imageUrl,
+        imageUrl: getBestRealProductImage(prod) || undefined,
         quantity: qty,
         unitPrice: prod.salePrice,
         total: prod.salePrice * qty,
@@ -3962,10 +4238,11 @@ export const ServiceOrdersView: React.FC<ServiceOrdersViewProps> = ({ mode = 'AL
     name: string,
     unitPriceUSD: number,
     qty: number,
-    options?: { saveToInventory?: boolean; initialStock?: number }
+    options?: { saveToInventory?: boolean; initialStock?: number; imageUrl?: string }
   ) => {
     setEditOrderError(null);
     const defaultCategory = editForm.entryType === 'ASIENTO' ? 'Tapicería' : 'Accesorios';
+    const cleanPhoto = options?.imageUrl ? normalizeImageUrl(options.imageUrl) : '';
     let item: SaleItem;
 
     if (options?.saveToInventory) {
@@ -3983,13 +4260,15 @@ export const ServiceOrdersView: React.FC<ServiceOrdersViewProps> = ({ mode = 'AL
         minStock: 1,
         brand: 'Genérico',
         compatibility: editForm.model.trim() || 'Universal',
-        imageUrl: '',
+        imageUrl: cleanPhoto,
+        ...(cleanPhoto ? { imageUrls: [cleanPhoto] } : {}),
       });
       item = {
         productId: created.id,
         sku: created.sku,
         name: created.name,
         category: created.category,
+        imageUrl: cleanPhoto || undefined,
         quantity: qty,
         unitPrice: unitPriceUSD,
         total: unitPriceUSD * qty,
@@ -3999,6 +4278,7 @@ export const ServiceOrdersView: React.FC<ServiceOrdersViewProps> = ({ mode = 'AL
         sku: `REP-EXT-${Date.now().toString().slice(-4)}`,
         name,
         category: defaultCategory,
+        imageUrl: cleanPhoto || undefined,
         quantity: qty,
         unitPrice: unitPriceUSD,
         total: unitPriceUSD * qty,
@@ -4009,6 +4289,25 @@ export const ServiceOrdersView: React.FC<ServiceOrdersViewProps> = ({ mode = 'AL
       ...prev,
       selectedParts: [...prev.selectedParts, item],
     }));
+  };
+
+  const handleUpdatePartPhotoInEdit = (index: number, imageUrl: string) => {
+    const cleanUrl = normalizeImageUrl(imageUrl);
+    if (!cleanUrl) return;
+    const target = editForm.selectedParts[index];
+    setEditForm((prev) => {
+      const parts = [...prev.selectedParts];
+      if (!parts[index]) return prev;
+      parts[index] = { ...parts[index], imageUrl: cleanUrl };
+      return { ...prev, selectedParts: parts };
+    });
+    if (target?.productId) {
+      const prod = products.find((p) => p.id === target.productId);
+      const existing = prod
+        ? getProductImages(prod, false).filter((u) => !isPresetFallbackImageUrl(u) && !isStaleViteAssetUrl(u) && u !== cleanUrl)
+        : [];
+      updateProduct(target.productId, { imageUrl: cleanUrl, imageUrls: [cleanUrl, ...existing].slice(0, 6) });
+    }
   };
 
   const handleUpdatePartQtyInEdit = (index: number, newQty: number) => {
@@ -5916,9 +6215,11 @@ export const ServiceOrdersView: React.FC<ServiceOrdersViewProps> = ({ mode = 'AL
 
                 <SelectedPartsTable
                   parts={orderForm.selectedParts}
+                  products={products}
                   bcvRate={rate}
                   onUpdateQty={handleUpdatePartQtyInNewOrder}
                   onUpdatePrice={handleUpdatePartPriceInNewOrder}
+                  onUpdatePhoto={handleUpdatePartPhotoInNewOrder}
                   onRemove={handleRemovePartFromOrder}
                 />
               </div>
@@ -6837,9 +7138,11 @@ export const ServiceOrdersView: React.FC<ServiceOrdersViewProps> = ({ mode = 'AL
                 {/* Table of Parts in Order */}
                 <SelectedPartsTable
                   parts={editForm.selectedParts}
+                  products={products}
                   bcvRate={rate}
                   onUpdateQty={handleUpdatePartQtyInEdit}
                   onUpdatePrice={handleUpdatePartPriceInEdit}
+                  onUpdatePhoto={handleUpdatePartPhotoInEdit}
                   onRemove={handleRemovePartFromEdit}
                 />
               </div>
@@ -8226,9 +8529,11 @@ export const ServiceOrdersView: React.FC<ServiceOrdersViewProps> = ({ mode = 'AL
                   {quickOrderForm.selectedParts.length > 0 && (
                     <SelectedPartsTable
                       parts={quickOrderForm.selectedParts}
+                      products={products}
                       bcvRate={rate}
                       onUpdateQty={handleQuickUpdatePartQty}
                       onUpdatePrice={handleQuickUpdatePartPrice}
+                      onUpdatePhoto={handleQuickUpdatePartPhoto}
                       onRemove={handleQuickRemovePart}
                     />
                   )}

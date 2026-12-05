@@ -7,8 +7,14 @@ import {
   isGoogleDriveUrl,
   extractGoogleDriveId,
   getGoogleDriveFallbackCandidates,
+  isPresetFallbackImageUrl,
+  isStaleViteAssetUrl,
 } from './imageUrl';
 import { getInMemoryProductsCatalog } from './indexedDbCache';
+import {
+  fetchGoogleDriveFileBlobAuthenticated,
+  tryMakeGoogleDriveFilePublic,
+} from '../services/googleDriveService';
 
 interface LoadedImageInfo {
   dataUrl: string;
@@ -21,33 +27,86 @@ function getCachedProductsCatalog(explicitProducts?: Product[]): Product[] {
   return getInMemoryProductsCatalog();
 }
 
-function resolveProductImageUrl(
-  item: { productId?: string; sku?: string; name?: string; imageUrl?: string },
+function normalizeLookupText(raw?: string): string {
+  return (raw || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function isRealCustomOrUploadedImage(rawUrl?: string): boolean {
+  if (!rawUrl || !rawUrl.trim()) return false;
+  if (isStaleViteAssetUrl(rawUrl)) return false;
+  const norm = normalizeImageUrl(rawUrl);
+  if (!norm) return false;
+  if (isPresetFallbackImageUrl(norm)) return false;
+  return true;
+}
+
+function findMatchingCatalogProduct(
+  item: { productId?: string; sku?: string; name?: string },
   catalog: Product[]
-): string {
-  if (item.imageUrl && item.imageUrl.trim()) {
-    return normalizeImageUrl(item.imageUrl);
-  }
-  if (catalog.length === 0) return '';
+): Product | undefined {
+  if (!catalog || catalog.length === 0) return undefined;
 
   if (item.productId) {
     const byId = catalog.find((p) => p.id === item.productId);
-    if (byId?.imageUrl) return normalizeImageUrl(byId.imageUrl);
+    if (byId) return byId;
   }
 
   const normSku = (item.sku || '').trim().toLowerCase();
-  if (normSku) {
+  if (normSku && !normSku.startsWith('rep-ext-')) {
     const bySku = catalog.find((p) => (p.sku || '').trim().toLowerCase() === normSku);
-    if (bySku?.imageUrl) return normalizeImageUrl(bySku.imageUrl);
+    if (bySku) return bySku;
   }
 
-  const normName = (item.name || '').trim().toLowerCase();
+  const normName = normalizeLookupText(item.name);
   if (normName) {
-    const byName = catalog.find((p) => (p.name || '').trim().toLowerCase() === normName);
-    if (byName?.imageUrl) return normalizeImageUrl(byName.imageUrl);
+    const byName = catalog.find((p) => normalizeLookupText(p.name) === normName);
+    if (byName) return byName;
   }
 
-  return '';
+  return undefined;
+}
+
+/**
+ * Resolves an ordered, deduplicated list of candidate image URLs for a part/product row.
+ * Strictly prioritizes real uploaded photos from the live catalog product (imageUrl + imageUrls)
+ * and the item's own uploaded photo over stale build-hashed fallback paths.
+ */
+function resolveProductImageCandidates(
+  item: { productId?: string; sku?: string; name?: string; imageUrl?: string },
+  catalog: Product[]
+): string[] {
+  const realCandidates: string[] = [];
+  const fallbackCandidates: string[] = [];
+  const seen = new Set<string>();
+
+  const pushCandidate = (raw?: string) => {
+    if (!raw || !raw.trim()) return;
+    const norm = normalizeImageUrl(raw);
+    if (!norm || seen.has(norm)) return;
+    seen.add(norm);
+    if (isRealCustomOrUploadedImage(raw)) {
+      realCandidates.push(norm);
+    } else {
+      fallbackCandidates.push(norm);
+    }
+  };
+
+  const matchedProduct = findMatchingCatalogProduct(item, catalog);
+  if (matchedProduct) {
+    pushCandidate(matchedProduct.imageUrl);
+    if (Array.isArray(matchedProduct.imageUrls)) {
+      matchedProduct.imageUrls.forEach((u) => pushCandidate(u));
+    }
+  }
+
+  pushCandidate(item.imageUrl);
+
+  return realCandidates.length > 0 ? realCandidates : fallbackCandidates;
 }
 
 function tryLoadImageToCanvas(
@@ -107,35 +166,58 @@ function tryLoadImageToCanvas(
   });
 }
 
+async function blobToLoadedImage(
+  blob: Blob,
+  maxDimension: number,
+  timeoutMs = 10000
+): Promise<LoadedImageInfo | null> {
+  if (typeof window === 'undefined' || !blob || blob.size === 0) return null;
+  let objectUrl: string | null = null;
+  try {
+    objectUrl = URL.createObjectURL(blob);
+    return await tryLoadImageToCanvas(objectUrl, maxDimension, timeoutMs);
+  } catch {
+    return null;
+  } finally {
+    if (objectUrl) {
+      try {
+        URL.revokeObjectURL(objectUrl);
+      } catch {}
+    }
+  }
+}
+
 async function fetchImageViaProxyToCanvas(
   targetUrl: string,
   maxDimension: number,
-  timeoutMs = 12000
-): Promise<LoadedImageInfo | null> {
-  if (typeof window === 'undefined' || !targetUrl) return null;
+  timeoutMs = 18000
+): Promise<{ image: LoadedImageInfo | null; requiresPublicAccess?: boolean }> {
+  if (typeof window === 'undefined' || !targetUrl) return { image: null };
   const controller = new AbortController();
   const timer = window.setTimeout(() => controller.abort(), timeoutMs);
-  let objectUrl: string | null = null;
   try {
     const proxyEndpoint = `/api/image-proxy?url=${encodeURIComponent(targetUrl)}`;
     const response = await fetch(proxyEndpoint, {
       method: 'GET',
       signal: controller.signal,
     });
-    if (!response.ok) return null;
+    if (!response.ok) {
+      if (response.status === 403) {
+        const errJson = await response.json().catch(() => null);
+        if (errJson?.requiresPublicAccess) {
+          return { image: null, requiresPublicAccess: true };
+        }
+      }
+      return { image: null };
+    }
     const blob = await response.blob();
-    if (!blob || blob.size === 0) return null;
-    objectUrl = URL.createObjectURL(blob);
-    return await tryLoadImageToCanvas(objectUrl, maxDimension, timeoutMs);
+    if (!blob || blob.size === 0) return { image: null };
+    const image = await blobToLoadedImage(blob, maxDimension, timeoutMs);
+    return { image };
   } catch {
-    return null;
+    return { image: null };
   } finally {
     window.clearTimeout(timer);
-    if (objectUrl) {
-      try {
-        URL.revokeObjectURL(objectUrl);
-      } catch {}
-    }
   }
 }
 
@@ -151,25 +233,41 @@ async function loadPdfImage(rawUrl?: string, maxDimension = 420): Promise<Loaded
   }
 
   // Google Drive links do not send CORS headers for canvas export; fetch via same-origin server proxy first
-  // (the server proxy automatically resolves thumbnail, lh3, drive.usercontent, and uc endpoints + resourcekey)
+  // (the server proxy automatically resolves lh3, thumbnail, and drive.usercontent endpoints + resourcekey)
   const driveId = extractGoogleDriveId(trimmed) || extractGoogleDriveId(normalized);
   if (driveId || isGoogleDriveUrl(trimmed) || isGoogleDriveUrl(normalized)) {
-    const proxiedPrimary = await fetchImageViaProxyToCanvas(trimmed, maxDimension, 15000);
-    if (proxiedPrimary) return proxiedPrimary;
+    const firstAttempt = await fetchImageViaProxyToCanvas(trimmed, maxDimension, 18000);
+    if (firstAttempt.image) return firstAttempt.image;
 
-    if (normalized !== trimmed) {
-      const proxiedNorm = await fetchImageViaProxyToCanvas(normalized, maxDimension, 12000);
-      if (proxiedNorm) return proxiedNorm;
+    // Retry once on transient network/429 failure (skip retry if server already confirmed file is private)
+    if (!firstAttempt.requiresPublicAccess) {
+      await new Promise((r) => setTimeout(r, 450));
+      const retryTarget = normalized !== trimmed ? normalized : trimmed;
+      const retryAttempt = await fetchImageViaProxyToCanvas(retryTarget, maxDimension, 18000);
+      if (retryAttempt.image) return retryAttempt.image;
     }
 
-    // Last-resort direct attempt (in case deployed without Express proxy)
-    const targetSize = Math.max(1200, maxDimension);
-    const directCandidates = driveId
-      ? getGoogleDriveFallbackCandidates(trimmed, targetSize)
-      : [normalized];
-    for (const candidate of directCandidates) {
-      const direct = await tryLoadImageToCanvas(candidate, maxDimension, 8000);
-      if (direct) return direct;
+    // Authenticated Google Drive API v3 fallback (if user has an active Drive session in memory)
+    if (driveId) {
+      const authBlob = await fetchGoogleDriveFileBlobAuthenticated(driveId);
+      if (authBlob) {
+        // Also repair public permission in background so future PDFs & customers load it directly
+        tryMakeGoogleDriveFilePublic(driveId).catch(() => {});
+        const authImg = await blobToLoadedImage(authBlob, maxDimension, 12000);
+        if (authImg) return authImg;
+      }
+    }
+
+    // Last-resort direct attempt (useful if deployed statically without Express proxy)
+    if (!firstAttempt.requiresPublicAccess) {
+      const targetSize = Math.max(1200, maxDimension);
+      const directCandidates = driveId
+        ? getGoogleDriveFallbackCandidates(trimmed, targetSize)
+        : [normalized];
+      for (const candidate of directCandidates) {
+        const direct = await tryLoadImageToCanvas(candidate, maxDimension, 8000);
+        if (direct) return direct;
+      }
     }
     return null;
   }
@@ -178,22 +276,56 @@ async function loadPdfImage(rawUrl?: string, maxDimension = 420): Promise<Loaded
   const primary = await tryLoadImageToCanvas(normalized, maxDimension, 10000);
   if (primary) return primary;
 
-  return fetchImageViaProxyToCanvas(normalized, maxDimension, 12000);
+  const proxied = await fetchImageViaProxyToCanvas(normalized, maxDimension, 15000);
+  if (proxied.image) return proxied.image;
+
+  await new Promise((r) => setTimeout(r, 400));
+  const proxiedRetry = await fetchImageViaProxyToCanvas(normalized, maxDimension, 15000);
+  return proxiedRetry.image;
 }
 
-async function preloadPdfImageMap(
-  urls: string[],
+/**
+ * Loads the first working image for each item in an array using bounded concurrency (3 workers)
+ * to prevent Google Drive rate-limiting while deduplicating repeated URLs across rows.
+ */
+async function preloadPartImagesByIndex(
+  items: Array<{ productId?: string; sku?: string; name?: string; imageUrl?: string }>,
+  catalog: Product[],
   maxDimension = 360
-): Promise<Map<string, LoadedImageInfo>> {
-  const uniqueUrls = Array.from(new Set(urls.filter((u) => Boolean(u && u.trim()))));
-  const loaded = await Promise.all(
-    uniqueUrls.map(async (url) => ({ url, img: await loadPdfImage(url, maxDimension) }))
-  );
-  const map = new Map<string, LoadedImageInfo>();
-  loaded.forEach(({ url, img }) => {
-    if (img) map.set(url, img);
-  });
-  return map;
+): Promise<Map<number, LoadedImageInfo>> {
+  const resultMap = new Map<number, LoadedImageInfo>();
+  if (!items || items.length === 0) return resultMap;
+
+  const urlPromiseCache = new Map<string, Promise<LoadedImageInfo | null>>();
+  const loadCachedUrl = (url: string): Promise<LoadedImageInfo | null> => {
+    let pending = urlPromiseCache.get(url);
+    if (!pending) {
+      pending = loadPdfImage(url, maxDimension);
+      urlPromiseCache.set(url, pending);
+    }
+    return pending;
+  };
+
+  let cursor = 0;
+  const concurrency = Math.min(3, items.length);
+
+  const worker = async () => {
+    while (cursor < items.length) {
+      const idx = cursor;
+      cursor += 1;
+      const candidates = resolveProductImageCandidates(items[idx], catalog);
+      for (const url of candidates) {
+        const loaded = await loadCachedUrl(url);
+        if (loaded) {
+          resultMap.set(idx, loaded);
+          break;
+        }
+      }
+    }
+  };
+
+  await Promise.all(Array.from({ length: concurrency }, () => worker()));
+  return resultMap;
 }
 
 function drawImageFitInBox(
@@ -304,8 +436,7 @@ export async function generateInvoicePDF(
 
   const catalog = getCachedProductsCatalog(products);
   const repuestosAll = sale.items.filter((item) => !item.isService && item.sku !== 'MAN-OBRA');
-  const repuestoUrlList = repuestosAll.map((item) => resolveProductImageUrl(item, catalog));
-  const repuestoImageMap = await preloadPdfImageMap(repuestoUrlList, 360);
+  const repuestoImageMap = await preloadPartImagesByIndex(repuestosAll, catalog, 360);
 
   const rate = sale.bcvRate || settings.bcvRate;
   const totalBs = sale.totalBs || sale.total * rate;
@@ -533,7 +664,7 @@ export async function generateInvoicePDF(
 
     let repuestosSubtotal = 0;
 
-    repuestos.forEach((item) => {
+    repuestos.forEach((item, repIdx) => {
       const rowHeight = 15;
       ensureSpace(rowHeight);
 
@@ -555,8 +686,7 @@ export async function generateInvoicePDF(
       const thumbSize = 12.5;
       const thumbX = colFotoX + (colFotoW - thumbSize) / 2;
       const thumbY = y + (rowHeight - thumbSize) / 2;
-      const resolvedUrl = resolveProductImageUrl(item, catalog);
-      const loadedImg = resolvedUrl ? repuestoImageMap.get(resolvedUrl) : undefined;
+      const loadedImg = repuestoImageMap.get(repIdx);
       if (!loadedImg || !drawImageFitInBox(doc, loadedImg, thumbX, thumbY, thumbSize, thumbSize, 0.5, 1)) {
         drawProductThumbnailPlaceholder(doc, thumbX, thumbY, thumbSize, false);
       }
@@ -1160,13 +1290,13 @@ export async function generateServiceOrderInvoicePDF(
   const qrContactUrl = `https://wa.me/${waPhone}`;
 
   const catalog = getCachedProductsCatalog(products);
-  const partUrlList = (order.partsUsed || []).map((part) => resolveProductImageUrl(part, catalog));
+  const partsList = order.partsUsed || [];
 
   // Preload official PagoMóvil QR image, part photos, and upholstery before/after seat photos in parallel
   const qrImageUrl = settings.bankDetails.pagoMovilQrUrl || '/assets/pagomovil_qr.jpeg';
   const [loadedQrImage, partImageMap, loadedSeatIntakePhoto, loadedSeatDeliveryPhoto] = await Promise.all([
     loadQrImage(qrImageUrl),
-    preloadPdfImageMap(partUrlList, 360),
+    preloadPartImagesByIndex(partsList, catalog, 360),
     order.seatIntakePhoto ? loadPdfImage(order.seatIntakePhoto, 960) : Promise.resolve(null),
     order.seatDeliveryPhoto ? loadPdfImage(order.seatDeliveryPhoto, 960) : Promise.resolve(null),
   ]);
@@ -1666,7 +1796,7 @@ export async function generateServiceOrderInvoicePDF(
     doc.text('Subtotal ($)', colPTotX + colPTotW - 2, y + 4, { align: 'right' });
     y += 6;
 
-    order.partsUsed.forEach((part) => {
+    order.partsUsed.forEach((part, partIdx) => {
       const rowH = 15;
       ensureSpace(rowH);
       const lineTotal = part.total ?? part.unitPrice * part.quantity;
@@ -1684,8 +1814,7 @@ export async function generateServiceOrderInvoicePDF(
       const thumbSize = 12.5;
       const thumbX = colPFotoX + (colPFotoW - thumbSize) / 2;
       const thumbY = y + (rowH - thumbSize) / 2;
-      const resolvedUrl = resolveProductImageUrl(part, catalog);
-      const loadedImg = resolvedUrl ? partImageMap.get(resolvedUrl) : undefined;
+      const loadedImg = partImageMap.get(partIdx);
       if (!loadedImg || !drawImageFitInBox(doc, loadedImg, thumbX, thumbY, thumbSize, thumbSize, 0.5, 1)) {
         drawProductThumbnailPlaceholder(doc, thumbX, thumbY, thumbSize, false);
       }
@@ -2414,8 +2543,7 @@ export async function generatePurchaseOrderPDF(
   });
 
   const catalog = getCachedProductsCatalog(products);
-  const poItemUrlList = (order.items || []).map((item) => resolveProductImageUrl(item, catalog));
-  const poImageMap = await preloadPdfImageMap(poItemUrlList, 360);
+  const poImageMap = await preloadPartImagesByIndex(order.items || [], catalog, 360);
 
   const totalUSD = Number(order.totalUSD || 0);
   const paidUSD = Number(order.paidAmountUSD || 0);
@@ -2631,8 +2759,7 @@ export async function generatePurchaseOrderPDF(
     const thumbSize = 12;
     const thumbX = cFotoX + (cFotoW - thumbSize) / 2;
     const thumbY = y + (rowH - thumbSize) / 2;
-    const resolvedUrl = resolveProductImageUrl(item, catalog);
-    const loadedImg = resolvedUrl ? poImageMap.get(resolvedUrl) : undefined;
+    const loadedImg = poImageMap.get(idx);
     if (!loadedImg || !drawImageFitInBox(doc, loadedImg, thumbX, thumbY, thumbSize, thumbSize, 0.5, 1)) {
       drawProductThumbnailPlaceholder(doc, thumbX, thumbY, thumbSize, false);
     }

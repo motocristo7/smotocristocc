@@ -2528,6 +2528,7 @@ function isAllowedImageProxyHost(rawHost: string): boolean {
 
   const allowedSuffixes = [
     '.googleusercontent.com',
+    '.usercontent.google.com',
     '.ggpht.com',
     '.ibb.co',
     '.cloudinary.com',
@@ -2573,6 +2574,51 @@ const SAFE_RASTER_IMAGE_MIMES = new Set([
   'image/avif',
 ]);
 
+class PrivateDriveImageError extends Error {
+  requiresPublicAccess = true;
+  constructor() {
+    super(
+      'Esta foto de Google Drive es privada (requiere iniciar sesión). Compártela como «Cualquier persona con el enlace» o súbela nuevamente desde la app.'
+    );
+    this.name = 'PrivateDriveImageError';
+  }
+}
+
+interface CachedProxyImage {
+  buffer: Buffer;
+  contentType: string;
+  cachedAt: number;
+}
+
+const IMAGE_PROXY_CACHE = new Map<string, CachedProxyImage>();
+const IMAGE_PROXY_CACHE_MAX_ENTRIES = 120;
+const IMAGE_PROXY_CACHE_TTL_MS = 15 * 60 * 1000;
+const IMAGE_PROXY_CACHE_MAX_ITEM_BYTES = 2 * 1024 * 1024;
+
+function getCachedProxyImage(key: string): CachedProxyImage | null {
+  const entry = IMAGE_PROXY_CACHE.get(key);
+  if (!entry) return null;
+  if (Date.now() - entry.cachedAt > IMAGE_PROXY_CACHE_TTL_MS) {
+    IMAGE_PROXY_CACHE.delete(key);
+    return null;
+  }
+  // Refresh LRU recency
+  IMAGE_PROXY_CACHE.delete(key);
+  IMAGE_PROXY_CACHE.set(key, entry);
+  return entry;
+}
+
+function setCachedProxyImage(key: string, buffer: Buffer, contentType: string): void {
+  if (!buffer || buffer.length === 0 || buffer.length > IMAGE_PROXY_CACHE_MAX_ITEM_BYTES) return;
+  if (IMAGE_PROXY_CACHE.size >= IMAGE_PROXY_CACHE_MAX_ENTRIES) {
+    const oldestKey = IMAGE_PROXY_CACHE.keys().next().value;
+    if (oldestKey !== undefined) {
+      IMAGE_PROXY_CACHE.delete(oldestKey);
+    }
+  }
+  IMAGE_PROXY_CACHE.set(key, { buffer, contentType, cachedAt: Date.now() });
+}
+
 function fetchRemoteImageBuffer(
   targetUrl: string,
   maxRedirects = 6,
@@ -2588,6 +2634,9 @@ function fetchRemoteImageBuffer(
     }
     if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
       return reject(new Error('Protocolo no permitido'));
+    }
+    if (parsed.hostname.toLowerCase() === 'accounts.google.com') {
+      return reject(new PrivateDriveImageError());
     }
     if (!isAllowedImageProxyHost(parsed.hostname)) {
       return reject(new Error('Dominio de imagen no permitido en el proxy'));
@@ -2614,8 +2663,11 @@ function fetchRemoteImageBuffer(
             return reject(new Error('Demasiadas redirecciones'));
           }
           try {
-            const nextUrl = new URL(location, parsed).toString();
-            fetchRemoteImageBuffer(nextUrl, maxRedirects - 1, timeoutMs, maxBytes)
+            const nextParsed = new URL(location, parsed);
+            if (nextParsed.hostname.toLowerCase() === 'accounts.google.com') {
+              return reject(new PrivateDriveImageError());
+            }
+            fetchRemoteImageBuffer(nextParsed.toString(), maxRedirects - 1, timeoutMs, maxBytes)
               .then(resolve)
               .catch(reject);
           } catch {
@@ -2671,11 +2723,20 @@ function buildGoogleDriveCandidateUrls(rawUrl: string): string[] {
   const resourceKey = extractDriveResourceKeyForServer(rawUrl);
   const rkParam = resourceKey ? `&resourcekey=${encodeURIComponent(resourceKey)}` : '';
 
+  if (resourceKey) {
+    return [
+      `https://drive.google.com/thumbnail?id=${encodeURIComponent(driveId)}&sz=w1200${rkParam}`,
+      `https://drive.usercontent.google.com/download?id=${encodeURIComponent(driveId)}&export=view&confirm=t${rkParam}`,
+      `https://drive.google.com/uc?export=view&id=${encodeURIComponent(driveId)}${rkParam}`,
+      `https://lh3.googleusercontent.com/d/${encodeURIComponent(driveId)}=w1200`,
+    ];
+  }
+
   return [
-    `https://drive.google.com/thumbnail?id=${encodeURIComponent(driveId)}&sz=w1600${rkParam}`,
-    `https://lh3.googleusercontent.com/d/${encodeURIComponent(driveId)}=w1600`,
-    `https://drive.usercontent.google.com/download?id=${encodeURIComponent(driveId)}&export=view&confirm=t${rkParam}`,
-    `https://drive.google.com/uc?export=view&id=${encodeURIComponent(driveId)}${rkParam}`,
+    `https://lh3.googleusercontent.com/d/${encodeURIComponent(driveId)}=w1200`,
+    `https://lh3.googleusercontent.com/d/${encodeURIComponent(driveId)}`,
+    `https://drive.google.com/thumbnail?id=${encodeURIComponent(driveId)}&sz=w1200`,
+    `https://drive.usercontent.google.com/download?id=${encodeURIComponent(driveId)}&export=view&confirm=t`,
   ];
 }
 
@@ -2689,11 +2750,19 @@ async function fetchGoogleDriveImageBuffer(
   }
   const candidates = buildGoogleDriveCandidateUrls(rawUrl);
   let lastError: unknown;
+  let privateHitCount = 0;
   for (const candidate of candidates) {
     try {
-      return await fetchRemoteImageBuffer(candidate, 6, 10000);
+      return await fetchRemoteImageBuffer(candidate, 6, 7000);
     } catch (err) {
       lastError = err;
+      if (err instanceof PrivateDriveImageError) {
+        privateHitCount += 1;
+        // If two distinct Drive endpoints redirect to Google Sign-In, the file is definitely private
+        if (privateHitCount >= 2) {
+          throw err;
+        }
+      }
     }
   }
   throw lastError instanceof Error
@@ -2709,15 +2778,34 @@ app.get('/api/image-proxy', async (req, res) => {
   if (!rawUrl) {
     return res.status(400).json({ error: 'Falta el parámetro url.' });
   }
+  const driveId = isDriveHostForServer(rawUrl) ? extractDriveIdForServer(rawUrl) : null;
+  const cacheKey = driveId
+    ? `gdrive:${driveId}:${extractDriveResourceKeyForServer(rawUrl) || ''}`
+    : rawUrl;
+  const cached = getCachedProxyImage(cacheKey);
+  if (cached) {
+    res.setHeader('Content-Type', cached.contentType);
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Cache-Control', 'public, max-age=3600');
+    return res.status(200).send(cached.buffer);
+  }
+
   try {
     const result = isDriveHostForServer(rawUrl)
       ? await fetchGoogleDriveImageBuffer(rawUrl)
       : await fetchRemoteImageBuffer(rawUrl);
+    setCachedProxyImage(cacheKey, result.buffer, result.contentType);
     res.setHeader('Content-Type', result.contentType);
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Cache-Control', 'public, max-age=3600');
     return res.status(200).send(result.buffer);
   } catch (err: any) {
+    if (err instanceof PrivateDriveImageError || err?.requiresPublicAccess) {
+      return res.status(403).json({
+        error: err?.message || 'La imagen de Google Drive es privada.',
+        requiresPublicAccess: true,
+      });
+    }
     return res.status(422).json({
       error: err?.message || 'No se pudo obtener la imagen desde el enlace proporcionado.',
     });

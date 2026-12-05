@@ -24,6 +24,7 @@ import {
 
 export const CustomerPortal: React.FC = () => {
   const {
+    products,
     sales,
     serviceOrders,
     customers,
@@ -530,7 +531,7 @@ export const CustomerPortal: React.FC = () => {
                             {(order.status === 'CULMINADA' || order.status === 'ENTREGADA') && (
                               <button
                                 onClick={() => {
-                                  downloadServiceOrderPDF(order, settings).catch((err) =>
+                                  downloadServiceOrderPDF(order, settings, products).catch((err) =>
                                     console.warn('Error descargando factura PDF:', err)
                                   );
                                 }}
@@ -610,7 +611,7 @@ export const CustomerPortal: React.FC = () => {
 
                           <div className="flex flex-wrap items-center gap-2">
                             <button
-                              onClick={() => downloadInvoicePDF(sale, settings)}
+                              onClick={() => downloadInvoicePDF(sale, settings, products)}
                               className="inline-flex items-center gap-1.5 px-3 py-2 bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-bold rounded-lg transition-colors cursor-pointer shadow-2xs"
                               title="Descargar documento PDF oficial"
                             >

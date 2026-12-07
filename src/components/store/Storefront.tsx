@@ -110,14 +110,9 @@ export const Storefront: React.FC<StorefrontProps> = ({ onOpenCart }) => {
   const [modalOrderQty, setModalOrderQty] = useState<number>(1);
   const [shoppingMode, setShoppingMode] = useState<'retail' | 'wholesale'>('retail');
   const [onlyWholesaleProducts, setOnlyWholesaleProducts] = useState<boolean>(false);
-  const [visibleCount, setVisibleCount] = useState<number>(24);
   const [pendingUrlProductRef, setPendingUrlProductRef] = useState<string | null>(() =>
     extractProductRefFromLocation()
   );
-
-  useEffect(() => {
-    setVisibleCount(24);
-  }, [searchTerm, selectedCategory, selectedModelCategory, shoppingMode, onlyWholesaleProducts]);
   const defaultTitleRef = useRef<string>(
     typeof document !== 'undefined' ? document.title : ''
   );
@@ -972,7 +967,7 @@ export const Storefront: React.FC<StorefrontProps> = ({ onOpenCart }) => {
         ) : (
           <>
           <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 gap-2.5 sm:gap-3.5">
-            {filteredProducts.slice(0, visibleCount).map((product) => {
+            {filteredProducts.map((product) => {
               const priceBs = product.salePrice * settings.bcvRate;
               const unitInfo = getProductUnitInfo(product);
               const productImages = getProductImages(product, true);
@@ -992,7 +987,7 @@ export const Storefront: React.FC<StorefrontProps> = ({ onOpenCart }) => {
               return (
                 <article
                   key={product.id}
-                  className={`group bg-white rounded-xl border overflow-hidden flex flex-col hover:shadow-md hover:-translate-y-0.5 transition-all duration-150 ${
+                  className={`group bg-white rounded-xl border overflow-hidden flex flex-col hover:shadow-md hover:-translate-y-0.5 transition-all duration-150 [content-visibility:auto] [contain-intrinsic-size:280px_360px] ${
                     wholesaleDisplay.hasWholesale
                       ? 'border-emerald-300/80 hover:border-emerald-400'
                       : 'border-slate-200 hover:border-slate-300'
@@ -1314,25 +1309,6 @@ export const Storefront: React.FC<StorefrontProps> = ({ onOpenCart }) => {
               );
             })}
           </div>
-
-          {visibleCount < filteredProducts.length && (
-            <div className="mt-6 flex flex-col sm:flex-row items-center justify-center gap-2.5">
-              <button
-                type="button"
-                onClick={() => setVisibleCount((prev) => prev + 24)}
-                className="px-5 py-2.5 bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold rounded-xl shadow-xs transition-colors cursor-pointer"
-              >
-                Mostrar más repuestos ({filteredProducts.length - visibleCount} restantes)
-              </button>
-              <button
-                type="button"
-                onClick={() => setVisibleCount(filteredProducts.length)}
-                className="px-4 py-2.5 bg-white hover:bg-slate-50 text-slate-700 border border-slate-300 text-xs font-semibold rounded-xl transition-colors cursor-pointer"
-              >
-                Ver todos ({filteredProducts.length})
-              </button>
-            </div>
-          )}
           </>
         )}
 

@@ -703,6 +703,45 @@ export interface OnlineOrder {
   notes?: string;
 }
 
+export type MercadoLibreThermometerLevel = 1 | 2 | 3 | 4 | 5;
+
+export type MercadoLibreMedal =
+  | 'MERCADOLIDER_PLATINUM'
+  | 'MERCADOLIDER_GOLD'
+  | 'MERCADOLIDER'
+  | 'VERIFIED_SELLER';
+
+export interface MercadoLibreReputationConfig {
+  enabled: boolean;
+  profileUrl: string;
+  sellerId: string;
+  sellerName: string;
+  medal: MercadoLibreMedal;
+  thermometerLevel: MercadoLibreThermometerLevel;
+  salesCountLabel: string; // Opcional, ej: "+500" o "+1.000"
+  positiveRatingLabel: string; // Opcional, ej: "99%" o "100%"
+  yearsSellingLabel: string; // Opcional, ej: "+5 años"
+  goodAttention: boolean;
+  onTimeDelivery: boolean;
+  highlightNote?: string;
+}
+
+export const DEFAULT_MERCADOLIBRE_REPUTATION: MercadoLibreReputationConfig = {
+  enabled: true,
+  profileUrl:
+    'https://listado.mercadolibre.com.ve/_CustId_192645971?item_id=MLV579655777&category_id=MLV430629&seller_id=192645971&client=recoview-selleritems&recos_listing=true#origin=vip&component=sellerData&typeSeller=classic',
+  sellerId: '192645971',
+  sellerName: 'Servimotos Cristo Centro',
+  medal: 'VERIFIED_SELLER',
+  thermometerLevel: 5,
+  salesCountLabel: '',
+  positiveRatingLabel: '',
+  yearsSellingLabel: '',
+  goodAttention: true,
+  onTimeDelivery: true,
+  highlightNote: 'Consulta nuestras ventas y calificaciones reales directamente en MercadoLibre Venezuela.',
+};
+
 export interface BusinessSettings {
   name: string;
   commercialName: string;
@@ -755,6 +794,7 @@ export interface BusinessSettings {
   cloudinaryUploadPreset?: string;
   customExpensePosBanks?: string[];
   customWorkshopServicePresets?: WorkshopServicePreset[];
+  mercadoLibreReputation?: MercadoLibreReputationConfig;
 }
 
 export interface Technician {

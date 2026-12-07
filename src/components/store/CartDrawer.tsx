@@ -39,6 +39,7 @@ import {
   getFallbackProductImage,
   handleProductImageError,
 } from '../../utils/imageUrl';
+import { MercadoLibreTrustBadge } from './MercadoLibreTrustBadge';
 
 interface CartDrawerProps {
   isOpen: boolean;
@@ -804,6 +805,9 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({ isOpen, onClose, initial
                   </div>
                 </div>
               )}
+
+              {/* MercadoLibre Reputation Trust Strip before Payment */}
+              <MercadoLibreTrustBadge settings={settings} variant="checkout" />
 
               {/* Payment Methods Venezuela */}
               <div className="bg-white p-4 rounded-xl border border-slate-200 shadow-2xs space-y-3">

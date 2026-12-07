@@ -64,6 +64,7 @@ import {
   extractProductRefFromLocation,
   findProductByUrlRef,
 } from '../../utils/productLinks';
+import { MercadoLibreTrustBadge } from './MercadoLibreTrustBadge';
 const CustomerPendingAccountsModal = lazy(() =>
   import('../modals/CustomerPendingAccountsModal').then((m) => ({
     default: m.CustomerPendingAccountsModal,
@@ -428,94 +429,106 @@ export const Storefront: React.FC<StorefrontProps> = ({ onOpenCart }) => {
         </div>
 
         <div className="relative z-10 max-w-[1440px] mx-auto px-4 sm:px-6 lg:px-8 py-8 sm:py-12">
-          <div className="max-w-2xl">
-            <div className="flex flex-wrap items-center gap-2 text-xs font-semibold text-amber-400 tracking-wider uppercase mb-2.5">
-              <span>Tienda Oficial Online</span>
-              <span aria-hidden="true">·</span>
-              <span>Servimotos Cristo Centro</span>
-              <span aria-hidden="true">·</span>
-              <span>Mérida, Venezuela</span>
-            </div>
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 lg:gap-8 items-center">
+            <div className="lg:col-span-7 xl:col-span-8">
+              <div className="flex flex-wrap items-center gap-2 text-xs font-semibold text-amber-400 tracking-wider uppercase mb-2.5">
+                <span>Tienda Oficial Online</span>
+                <span aria-hidden="true">·</span>
+                <span>Servimotos Cristo Centro</span>
+                <span aria-hidden="true">·</span>
+                <span>Mérida, Venezuela</span>
+              </div>
 
-            <h1 className="text-3xl sm:text-4xl font-extrabold tracking-tight font-display text-white leading-tight text-balance">
-              {storeName}
-              <span className="block text-lg sm:text-xl text-amber-400 font-semibold mt-1">
-                Repuestos, Accesorios y Tapicería para Motos
-              </span>
-            </h1>
-
-            <p className="mt-3 text-sm sm:text-base text-slate-300 leading-relaxed">
-              Catálogo sincronizado en tiempo real con inventario físico en Mérida. Precios en <strong>Dólares ($ USD)</strong> y facturados en <strong>Bolívares (Bs.) a la tasa oficial del BCV</strong>. Envíos nacionales por MRW, Zoom y Tealca o retiro en taller.
-            </p>
-
-            <div className="mt-6 flex flex-wrap items-center gap-3">
-              <a
-                href="#catalogo"
-                onClick={() => setShoppingMode('retail')}
-                className="px-5 py-2.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-sm transition-colors shadow-lg shadow-amber-500/20 cursor-pointer whitespace-nowrap shrink-0"
-              >
-                Explorar Catálogo Online
-              </a>
-              <a
-                href="#catalogo"
-                onClick={() => setShoppingMode('wholesale')}
-                className="px-4 py-2.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-sm transition-colors shadow-lg shadow-emerald-600/20 flex items-center gap-2 cursor-pointer whitespace-nowrap shrink-0"
-              >
-                <Layers className="w-4 h-4 shrink-0" />
-                <span>
-                  Comprar al Mayor
-                  {maxStoreWholesalePct > 0 ? ` (hasta -${maxStoreWholesalePct}%)` : ''}
+              <h1 className="text-3xl sm:text-4xl font-extrabold tracking-tight font-display text-white leading-tight text-balance">
+                {storeName}
+                <span className="block text-lg sm:text-xl text-amber-400 font-semibold mt-1">
+                  Repuestos, Accesorios y Tapicería para Motos
                 </span>
-              </a>
-              <button
-                type="button"
-                onClick={() => setIsPendingAccountsOpen(true)}
-                className="px-4 py-2.5 rounded-lg bg-slate-800/90 hover:bg-slate-700 text-white border border-amber-500/40 font-semibold text-sm transition-colors backdrop-blur-xs flex items-center gap-2 cursor-pointer whitespace-nowrap shrink-0"
-              >
-                <CreditCard className="w-4 h-4 text-amber-400 shrink-0" />
-                <span>Cuentas Pendientes por Pagar</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setCurrentView('consulta_cliente')}
-                className="px-4 py-2.5 rounded-lg bg-slate-800/80 hover:bg-slate-700 text-white border border-slate-700 font-semibold text-sm transition-colors backdrop-blur-xs cursor-pointer whitespace-nowrap shrink-0"
-              >
-                Consultar Estado de mi Moto
-              </button>
-              <button
-                type="button"
-                onClick={handleCopyStoreLink}
-                className="px-4 py-2.5 rounded-lg bg-slate-900/90 hover:bg-slate-800 text-slate-300 hover:text-white border border-slate-700/80 font-medium text-xs transition-colors flex items-center gap-2 cursor-pointer whitespace-nowrap shrink-0"
-                title={`Copiar enlace de la tienda (${publicStoreUrl}) para compartir`}
-              >
-                {copiedStoreLink ? (
-                  <>
-                    <Check className="w-4 h-4 text-emerald-400" />
-                    <span className="text-emerald-400 font-bold">¡Link Copiado!</span>
-                  </>
-                ) : (
-                  <>
-                    <Share2 className="w-4 h-4 text-amber-400" />
-                    <span>Compartir Web</span>
-                  </>
-                )}
-              </button>
+              </h1>
+
+              <p className="mt-3 text-sm sm:text-base text-slate-300 leading-relaxed max-w-2xl">
+                Catálogo sincronizado en tiempo real con inventario físico en Mérida. Precios en <strong>Dólares ($ USD)</strong> y facturados en <strong>Bolívares (Bs.) a la tasa oficial del BCV</strong>. Envíos nacionales por MRW, Zoom y Tealca o retiro en taller.
+              </p>
+
+              <div className="mt-6 flex flex-wrap items-center gap-3">
+                <a
+                  href="#catalogo"
+                  onClick={() => setShoppingMode('retail')}
+                  className="px-5 py-2.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-sm transition-colors shadow-lg shadow-amber-500/20 cursor-pointer whitespace-nowrap shrink-0"
+                >
+                  Explorar Catálogo Online
+                </a>
+                <a
+                  href="#catalogo"
+                  onClick={() => setShoppingMode('wholesale')}
+                  className="px-4 py-2.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-sm transition-colors shadow-lg shadow-emerald-600/20 flex items-center gap-2 cursor-pointer whitespace-nowrap shrink-0"
+                >
+                  <Layers className="w-4 h-4 shrink-0" />
+                  <span>
+                    Comprar al Mayor
+                    {maxStoreWholesalePct > 0 ? ` (hasta -${maxStoreWholesalePct}%)` : ''}
+                  </span>
+                </a>
+                <button
+                  type="button"
+                  onClick={() => setIsPendingAccountsOpen(true)}
+                  className="px-4 py-2.5 rounded-lg bg-slate-800/90 hover:bg-slate-700 text-white border border-amber-500/40 font-semibold text-sm transition-colors backdrop-blur-xs flex items-center gap-2 cursor-pointer whitespace-nowrap shrink-0"
+                >
+                  <CreditCard className="w-4 h-4 text-amber-400 shrink-0" />
+                  <span>Cuentas Pendientes por Pagar</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setCurrentView('consulta_cliente')}
+                  className="px-4 py-2.5 rounded-lg bg-slate-800/80 hover:bg-slate-700 text-white border border-slate-700 font-semibold text-sm transition-colors backdrop-blur-xs cursor-pointer whitespace-nowrap shrink-0"
+                >
+                  Consultar Estado de mi Moto
+                </button>
+                <button
+                  type="button"
+                  onClick={handleCopyStoreLink}
+                  className="px-4 py-2.5 rounded-lg bg-slate-900/90 hover:bg-slate-800 text-slate-300 hover:text-white border border-slate-700/80 font-medium text-xs transition-colors flex items-center gap-2 cursor-pointer whitespace-nowrap shrink-0"
+                  title={`Copiar enlace de la tienda (${publicStoreUrl}) para compartir`}
+                >
+                  {copiedStoreLink ? (
+                    <>
+                      <Check className="w-4 h-4 text-emerald-400" />
+                      <span className="text-emerald-400 font-bold">¡Link Copiado!</span>
+                    </>
+                  ) : (
+                    <>
+                      <Share2 className="w-4 h-4 text-amber-400" />
+                      <span>Compartir Web</span>
+                    </>
+                  )}
+                </button>
+              </div>
+
+              {/* Quick Trust badges */}
+              <div className="mt-6 pt-4 border-t border-slate-800/80 grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs text-slate-300">
+                <div className="flex items-center gap-2">
+                  <TrendingUp className="w-4 h-4 text-emerald-400 shrink-0" />
+                  <span>Tasa BCV oficial: Bs. {settings.bcvRate.toFixed(2)}</span>
+                </div>
+                <div className="flex items-center gap-2">
+                  <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+                  <span>Pago Móvil & Efectivo $</span>
+                </div>
+                <div className="flex items-center gap-2">
+                  <Phone className="w-4 h-4 text-emerald-400 shrink-0" />
+                  <span>Factura al WhatsApp</span>
+                </div>
+              </div>
             </div>
 
-            {/* Quick Trust badges */}
-            <div className="mt-6 pt-4 border-t border-slate-800/80 grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs text-slate-300">
-              <div className="flex items-center gap-2">
-                <TrendingUp className="w-4 h-4 text-emerald-400 shrink-0" />
-                <span>Tasa BCV oficial: Bs. {settings.bcvRate.toFixed(2)}</span>
-              </div>
-              <div className="flex items-center gap-2">
-                <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
-                <span>Pago Móvil & Efectivo $</span>
-              </div>
-              <div className="flex items-center gap-2">
-                <Phone className="w-4 h-4 text-emerald-400 shrink-0" />
-                <span>Factura al WhatsApp</span>
-              </div>
+            {/* MercadoLibre Reputation Trust Card (Hero Right Column) */}
+            <div className="lg:col-span-5 xl:col-span-4">
+              <MercadoLibreTrustBadge
+                settings={settings}
+                variant="hero"
+                isAdmin={isAdmin}
+                onEditClick={() => setCurrentView('admin_ajustes')}
+              />
             </div>
           </div>
         </div>
@@ -1312,8 +1325,18 @@ export const Storefront: React.FC<StorefrontProps> = ({ onOpenCart }) => {
           </>
         )}
 
+        {/* MercadoLibre Reputation Verification Banner (Above Payment Info) */}
+        <section className="mt-14">
+          <MercadoLibreTrustBadge
+            settings={settings}
+            variant="section"
+            isAdmin={isAdmin}
+            onEditClick={() => setCurrentView('admin_ajustes')}
+          />
+        </section>
+
         {/* Business Payment Information Section (Venezuela: Pago Móvil, Bancos, Zelle) */}
-        <section className="mt-16 bg-white rounded-2xl border border-slate-200 p-6 sm:p-10 shadow-xs">
+        <section className="mt-8 bg-white rounded-2xl border border-slate-200 p-6 sm:p-10 shadow-xs">
           <div className="max-w-3xl">
             <div className="flex items-center gap-2 text-xs font-bold text-amber-600 uppercase tracking-wider mb-2">
               <CreditCard className="w-4 h-4" />
@@ -1846,6 +1869,7 @@ export const Storefront: React.FC<StorefrontProps> = ({ onOpenCart }) => {
                       </div>
 
                       <div className="mt-5 pt-4 border-t border-slate-200 flex flex-col gap-2.5">
+                        <MercadoLibreTrustBadge settings={settings} variant="compact" />
                         {(!productTracksInventory(selectedProduct) || selectedProduct.stock > 0) && (
                           <>
                             {/* Quantity Selector */}

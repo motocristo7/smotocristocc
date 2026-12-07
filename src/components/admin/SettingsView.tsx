@@ -27,6 +27,7 @@ import {
   Lock,
   Percent,
   UploadCloud,
+  Award,
 } from 'lucide-react';
 import { productHasWholesaleTiers } from '../../utils/wholesalePricing';
 import { GoogleDriveConnectCard } from './GoogleDriveConnectCard';
@@ -34,6 +35,16 @@ import {
   getGoogleDriveAuthState,
   subscribeGoogleDriveAuth,
 } from '../../services/googleDriveService';
+import {
+  MercadoLibreMedal,
+  MercadoLibreThermometerLevel,
+} from '../../types';
+import {
+  MercadoLibreTrustBadge,
+  MERCADOLIBRE_MEDAL_META,
+  resolveMercadoLibreReputation,
+  THERMOMETER_LEVEL_LABELS,
+} from '../store/MercadoLibreTrustBadge';
 
 export const SettingsView: React.FC = () => {
   const {
@@ -942,6 +953,176 @@ export const SettingsView: React.FC = () => {
             </div>
           </div>
         </div>
+
+        {/* MercadoLibre Reputation in Online Store */}
+        {(() => {
+          const mlRep = resolveMercadoLibreReputation(formData);
+          const updateMlRep = (patch: Partial<typeof mlRep>) =>
+            setFormData((prev) => ({
+              ...prev,
+              mercadoLibreReputation: {
+                ...resolveMercadoLibreReputation(prev),
+                ...patch,
+              },
+            }));
+          return (
+            <div className="bg-white rounded-xl border border-yellow-300 p-6 shadow-2xs space-y-4">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div>
+                  <h3 className="text-sm font-bold text-slate-900 uppercase tracking-wider flex items-center gap-2">
+                    <Award className="w-4 h-4 text-amber-500" />
+                    <span>Reputación de MercadoLibre en Tienda Online</span>
+                  </h3>
+                  <p className="text-xs text-slate-500 mt-0.5">
+                    Muestra tu reputación verificada y enlace directo a tu cuenta de MercadoLibre Venezuela en la portada, ficha de cada repuesto, cuentas de pago y checkout.
+                  </p>
+                </div>
+                <label className="inline-flex items-center gap-2 text-xs font-bold text-slate-800 cursor-pointer shrink-0">
+                  <input
+                    type="checkbox"
+                    checked={mlRep.enabled}
+                    onChange={(e) => updateMlRep({ enabled: e.target.checked })}
+                    className="w-4 h-4 rounded border-slate-300 text-amber-600 focus:ring-amber-500 cursor-pointer"
+                  />
+                  <span>Mostrar en la tienda</span>
+                </label>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-xs">
+                <div className="sm:col-span-2">
+                  <label className="block font-semibold text-slate-700 mb-1">
+                    Enlace de tu perfil / reputación en MercadoLibre
+                  </label>
+                  <div className="flex gap-2">
+                    <input
+                      type="url"
+                      value={mlRep.profileUrl}
+                      onChange={(e) => updateMlRep({ profileUrl: e.target.value })}
+                      placeholder="https://listado.mercadolibre.com.ve/_CustId_192645971"
+                      className="flex-1 p-2.5 rounded-lg border border-slate-200 bg-slate-50 font-mono text-[11px]"
+                    />
+                    <a
+                      href={mlRep.profileUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="px-3 py-2 rounded-lg bg-[#FFE600] hover:bg-yellow-300 text-slate-950 border border-yellow-400 font-bold inline-flex items-center gap-1 shrink-0"
+                    >
+                      <span>Abrir</span>
+                      <ExternalLink className="w-3.5 h-3.5" />
+                    </a>
+                  </div>
+                </div>
+
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">
+                    Nivel / Medalla en MercadoLibre
+                  </label>
+                  <select
+                    value={mlRep.medal}
+                    onChange={(e) => updateMlRep({ medal: e.target.value as MercadoLibreMedal })}
+                    className="w-full p-2.5 rounded-lg border border-slate-200 bg-slate-50 font-semibold text-slate-900"
+                  >
+                    {(Object.keys(MERCADOLIBRE_MEDAL_META) as MercadoLibreMedal[]).map((m) => (
+                      <option key={m} value={m}>
+                        {MERCADOLIBRE_MEDAL_META[m].title}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">
+                    Color del Termómetro de Reputación
+                  </label>
+                  <select
+                    value={mlRep.thermometerLevel}
+                    onChange={(e) =>
+                      updateMlRep({
+                        thermometerLevel: Number(e.target.value) as MercadoLibreThermometerLevel,
+                      })
+                    }
+                    className="w-full p-2.5 rounded-lg border border-slate-200 bg-slate-50 font-semibold text-slate-900"
+                  >
+                    {([5, 4, 3, 2, 1] as MercadoLibreThermometerLevel[]).map((lvl) => (
+                      <option key={lvl} value={lvl}>
+                        {lvl}/5 — {THERMOMETER_LEVEL_LABELS[lvl]}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">
+                    Ventas concretadas (opcional, tal como aparece en ML)
+                  </label>
+                  <input
+                    type="text"
+                    value={mlRep.salesCountLabel}
+                    onChange={(e) => updateMlRep({ salesCountLabel: e.target.value })}
+                    placeholder="Ej. +500 o +1.000"
+                    className="w-full p-2.5 rounded-lg border border-slate-200 bg-slate-50 font-mono"
+                  />
+                </div>
+
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">
+                    Calificaciones positivas (opcional)
+                  </label>
+                  <input
+                    type="text"
+                    value={mlRep.positiveRatingLabel}
+                    onChange={(e) => updateMlRep({ positiveRatingLabel: e.target.value })}
+                    placeholder="Ej. 100% o 99%"
+                    className="w-full p-2.5 rounded-lg border border-slate-200 bg-slate-50 font-mono"
+                  />
+                </div>
+
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">
+                    Tiempo vendiendo en MercadoLibre (opcional)
+                  </label>
+                  <input
+                    type="text"
+                    value={mlRep.yearsSellingLabel}
+                    onChange={(e) => updateMlRep({ yearsSellingLabel: e.target.value })}
+                    placeholder="Ej. +6 años"
+                    className="w-full p-2.5 rounded-lg border border-slate-200 bg-slate-50"
+                  />
+                </div>
+
+                <div className="flex flex-col justify-center gap-2 pt-1">
+                  <label className="inline-flex items-center gap-2 font-semibold text-slate-700 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={mlRep.goodAttention}
+                      onChange={(e) => updateMlRep({ goodAttention: e.target.checked })}
+                      className="rounded border-slate-300 text-emerald-600 focus:ring-emerald-500 cursor-pointer"
+                    />
+                    <span>Mostrar «Brinda buena atención»</span>
+                  </label>
+                  <label className="inline-flex items-center gap-2 font-semibold text-slate-700 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={mlRep.onTimeDelivery}
+                      onChange={(e) => updateMlRep({ onTimeDelivery: e.target.checked })}
+                      className="rounded border-slate-300 text-emerald-600 focus:ring-emerald-500 cursor-pointer"
+                    />
+                    <span>Mostrar «Despacha sus productos a tiempo»</span>
+                  </label>
+                </div>
+              </div>
+
+              {mlRep.enabled && (
+                <div className="pt-2 space-y-1.5">
+                  <span className="text-[11px] font-bold uppercase tracking-wider text-slate-500 block">
+                    Vista previa en tu tienda:
+                  </span>
+                  <MercadoLibreTrustBadge settings={formData} variant="section" />
+                </div>
+              )}
+            </div>
+          );
+        })()}
 
         {/* Legal & Warranty */}
         <div className="bg-white rounded-xl border border-slate-200 p-6 shadow-2xs space-y-4">

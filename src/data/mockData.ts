@@ -1,4 +1,12 @@
-import { Product, Customer, Sale, ServiceOrder, BusinessSettings, OnlineOrder } from '../types';
+import {
+  Product,
+  Customer,
+  Sale,
+  ServiceOrder,
+  BusinessSettings,
+  OnlineOrder,
+  DEFAULT_MERCADOLIBRE_REPUTATION,
+} from '../types';
 
 export const INITIAL_SETTINGS: BusinessSettings = {
   name: 'Servimotos Cristo Centro C.A.',
@@ -35,7 +43,8 @@ export const INITIAL_SETTINGS: BusinessSettings = {
   warrantyPolicy: 'Los servicios de tapicería cuentan con 6 meses de garantía sobre costuras y materiales sintéticos impermeables de alta densidad.',
   bcvOfficialDate: 'Viernes, 06 Noviembre 2026',
   bcvSource: 'Banco Central de Venezuela (bcv.org.ve)',
-  bcvLastUpdated: '03:54 p. m.'
+  bcvLastUpdated: '03:54 p. m.',
+  mercadoLibreReputation: { ...DEFAULT_MERCADOLIBRE_REPUTATION },
 };
 
 export const INITIAL_PRODUCTS: Product[] = [

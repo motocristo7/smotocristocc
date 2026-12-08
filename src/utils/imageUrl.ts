@@ -137,6 +137,77 @@ export function normalizeImageUrl(url?: string): string {
 }
 
 /**
+ * Returns true if the URL represents a PDF document (either a direct .pdf URL, a Drive PDF tagged #pdf, or data:application/pdf).
+ */
+export function isPdfAttachmentUrl(url?: string): boolean {
+  if (!url) return false;
+  const trimmed = url.trim().toLowerCase();
+  if (!trimmed) return false;
+  if (trimmed.startsWith('data:application/pdf')) return true;
+  if (trimmed.includes('#pdf') || /[?&](type|format)=pdf(&|#|$)/i.test(trimmed)) return true;
+  const withoutHash = trimmed.split('#')[0];
+  const withoutQuery = withoutHash.split('?')[0];
+  return withoutQuery.endsWith('.pdf');
+}
+
+/**
+ * Normalizes a shipping guide attachment URL (preserving PDF URLs instead of converting them to lh3 image URLs).
+ */
+export function normalizeGuideAttachmentUrl(url?: string): string {
+  if (!url) return '';
+  const trimmed = extractFirstHttpUrl(url);
+  if (!trimmed) return '';
+
+  if (isPdfAttachmentUrl(trimmed)) {
+    if (isGoogleDriveUrl(trimmed)) {
+      const fileId = extractGoogleDriveId(trimmed);
+      if (fileId) {
+        const resourceKey = extractGoogleDriveResourceKey(trimmed);
+        const rk = resourceKey ? `&resourcekey=${encodeURIComponent(resourceKey)}` : '';
+        return `https://drive.google.com/file/d/${fileId}/view?usp=sharing${rk}#pdf`;
+      }
+    }
+    return trimmed;
+  }
+
+  return normalizeImageUrl(trimmed);
+}
+
+/**
+ * Returns an iframe-embeddable preview URL for a PDF attachment.
+ */
+export function getGuidePdfPreviewUrl(url?: string): string {
+  if (!url) return '';
+  const trimmed = url.trim();
+  if (isGoogleDriveUrl(trimmed)) {
+    const fileId = extractGoogleDriveId(trimmed);
+    if (fileId) {
+      const resourceKey = extractGoogleDriveResourceKey(trimmed);
+      const rk = resourceKey ? `?resourcekey=${encodeURIComponent(resourceKey)}` : '';
+      return `https://drive.google.com/file/d/${fileId}/preview${rk}`;
+    }
+  }
+  return trimmed;
+}
+
+/**
+ * Returns a direct view/download URL suitable for opening a PDF or image guide in a new browser tab.
+ */
+export function getGuideDownloadOrViewUrl(url?: string): string {
+  if (!url) return '';
+  const trimmed = url.trim();
+  if (isGoogleDriveUrl(trimmed)) {
+    const fileId = extractGoogleDriveId(trimmed);
+    if (fileId) {
+      const resourceKey = extractGoogleDriveResourceKey(trimmed);
+      const rk = resourceKey ? `&resourcekey=${encodeURIComponent(resourceKey)}` : '';
+      return `https://drive.google.com/file/d/${fileId}/view?usp=sharing${rk}`;
+    }
+  }
+  return trimmed;
+}
+
+/**
  * Alternative Google Drive thumbnail endpoint in case the primary CDN encounters CORS/cookie issues
  */
 export function getGoogleDriveThumbnailUrl(fileId: string, size = 1200, resourceKey?: string | null): string {

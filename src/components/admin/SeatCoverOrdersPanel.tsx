@@ -12,10 +12,16 @@ import {
   mapSeatCoverStageToOrderStatus,
 } from '../../types';
 import { formatUSD, formatBs, sanitizePhone } from '../../utils/whatsapp';
-import { uploadImageToGoogleDrive } from '../../services/storageService';
+import {
+  uploadImageOrPdfToGoogleDrive,
+  isPdfFile,
+} from '../../services/storageService';
 import {
   getDisplayImageUrl,
-  normalizeImageUrl,
+  normalizeGuideAttachmentUrl,
+  isPdfAttachmentUrl,
+  getGuidePdfPreviewUrl,
+  getGuideDownloadOrViewUrl,
   extractFirstHttpUrl,
   isGoogleDriveFolderUrl,
 } from '../../utils/imageUrl';
@@ -44,6 +50,7 @@ import {
   PackageCheck,
   Sparkles,
   Image as ImageIcon,
+  FileText,
   Eye,
   Save,
   MapPin,
@@ -181,8 +188,13 @@ export const SeatCoverOrdersPanel: React.FC<SeatCoverOrdersPanelProps> = ({
   const [quickTrackingUrl, setQuickTrackingUrl] = useState('');
   const [quickUploadingOrderId, setQuickUploadingOrderId] = useState<string | null>(null);
 
-  // Photo Lightbox & Delete confirmation
-  const [lightboxPhoto, setLightboxPhoto] = useState<{ src: string; title: string } | null>(null);
+  // Photo / PDF Lightbox & Delete confirmation
+  const [lightboxPhoto, setLightboxPhoto] = useState<{
+    src: string;
+    rawUrl: string;
+    isPdf: boolean;
+    title: string;
+  } | null>(null);
   const [confirmDeleteOrderId, setConfirmDeleteOrderId] = useState<string | null>(null);
 
   const activeTechnicians = useMemo(
@@ -300,11 +312,15 @@ export const SeatCoverOrdersPanel: React.FC<SeatCoverOrdersPanelProps> = ({
   };
 
   const handleModalUploadGuidePhoto = async (file?: File) => {
-    if (!file || !file.type.startsWith('image/')) return;
+    if (!file) return;
+    if (!file.type.startsWith('image/') && !isPdfFile(file)) {
+      setFormError('Selecciona una imagen (JPG, PNG, WebP) o un archivo PDF de la guía.');
+      return;
+    }
     setIsUploadingGuidePhoto(true);
     setFormError(null);
     try {
-      const url = await uploadImageToGoogleDrive(
+      const url = await uploadImageOrPdfToGoogleDrive(
         file,
         'service-orders',
         `forro_guia_${Date.now()}`,
@@ -316,7 +332,7 @@ export const SeatCoverOrdersPanel: React.FC<SeatCoverOrdersPanelProps> = ({
     } catch (err: any) {
       setFormError(
         err?.message ||
-          'No se pudo subir la foto a Google Drive. Puedes pegar el enlace directo de la imagen.'
+          'No se pudo subir la guía a Google Drive. Puedes pegar el enlace directo de la imagen o PDF.'
       );
     } finally {
       setIsUploadingGuidePhoto(false);
@@ -326,14 +342,14 @@ export const SeatCoverOrdersPanel: React.FC<SeatCoverOrdersPanelProps> = ({
   const handleApplyGuidePhotoUrl = () => {
     const raw = extractFirstHttpUrl(shippingGuidePhotoUrlInput);
     if (!raw || !/^https?:\/\//i.test(raw)) {
-      setFormError('Ingresa un enlace válido (https://...) para la foto de la guía.');
+      setFormError('Ingresa un enlace válido (https://...) para la foto o PDF de la guía.');
       return;
     }
     if (isGoogleDriveFolderUrl(raw)) {
-      setFormError('Ese enlace es de una carpeta de Drive. Abre la foto y copia su enlace.');
+      setFormError('Ese enlace es de una carpeta de Drive. Abre la foto o PDF y copia su enlace.');
       return;
     }
-    setShippingGuidePhoto(normalizeImageUrl(raw));
+    setShippingGuidePhoto(normalizeGuideAttachmentUrl(raw));
     setShowGuidePhotoUrlInput(false);
     setFormError(null);
   };
@@ -389,7 +405,7 @@ export const SeatCoverOrdersPanel: React.FC<SeatCoverOrdersPanelProps> = ({
         deliveryMode === 'ENVIO' ? shippingGuideNumber.trim() || undefined : undefined,
       shippingGuidePhoto:
         deliveryMode === 'ENVIO' && shippingGuidePhoto.trim()
-          ? normalizeImageUrl(shippingGuidePhoto.trim())
+          ? normalizeGuideAttachmentUrl(shippingGuidePhoto.trim())
           : undefined,
       shippingTrackingUrl:
         deliveryMode === 'ENVIO' && shippingTrackingUrl.trim()
@@ -576,10 +592,15 @@ export const SeatCoverOrdersPanel: React.FC<SeatCoverOrdersPanelProps> = ({
   };
 
   const handleQuickUploadGuidePhoto = async (order: ServiceOrder, file?: File) => {
-    if (!file || !file.type.startsWith('image/')) return;
+    if (!file) return;
+    if (!file.type.startsWith('image/') && !isPdfFile(file)) {
+      showToast('Solo se aceptan imágenes (JPG, PNG, WebP) o archivos PDF.');
+      return;
+    }
+    const uploadingPdf = isPdfFile(file);
     setQuickUploadingOrderId(order.id);
     try {
-      const url = await uploadImageToGoogleDrive(
+      const url = await uploadImageOrPdfToGoogleDrive(
         file,
         'service-orders',
         `forro_${order.orderNumber || order.id}_guia`,
@@ -600,10 +621,15 @@ export const SeatCoverOrdersPanel: React.FC<SeatCoverOrdersPanelProps> = ({
         shippingGuidePhoto: url,
       };
       updateServiceOrder(order.id, { coverProduction: updatedCp });
-      showToast(`✓ Foto de guía guardada para la orden #${order.orderNumber}`);
+      showToast(
+        uploadingPdf
+          ? `✓ Guía PDF guardada para la orden #${order.orderNumber}`
+          : `✓ Foto de guía guardada para la orden #${order.orderNumber}`
+      );
     } catch (err: any) {
       showToast(
-        err?.message || 'Error subiendo foto a Drive. Puedes pegar el enlace directo de la foto.'
+        err?.message ||
+          'Error subiendo guía a Drive. Puedes pegar el enlace directo de la foto o PDF.'
       );
     } finally {
       setQuickUploadingOrderId(null);
@@ -624,7 +650,7 @@ export const SeatCoverOrdersPanel: React.FC<SeatCoverOrdersPanelProps> = ({
       shippingCityState: quickCityState.trim() || undefined,
       shippingGuideNumber: quickGuideNumber.trim() || undefined,
       shippingGuidePhoto: quickGuidePhoto.trim()
-        ? normalizeImageUrl(quickGuidePhoto.trim())
+        ? normalizeGuideAttachmentUrl(quickGuidePhoto.trim())
         : undefined,
       shippingTrackingUrl: quickTrackingUrl.trim()
         ? normalizeTrackingUrl(quickTrackingUrl)
@@ -1302,11 +1328,11 @@ export const SeatCoverOrdersPanel: React.FC<SeatCoverOrdersPanelProps> = ({
                               <Camera className="w-3.5 h-3.5 text-sky-600" />
                             )}
                             <span>
-                              {cp.shippingGuidePhoto ? 'Cambiar Foto Guía' : 'Subir Foto Guía'}
+                              {cp.shippingGuidePhoto ? 'Cambiar Guía (Foto/PDF)' : 'Subir Guía (Foto/PDF)'}
                             </span>
                             <input
                               type="file"
-                              accept="image/*"
+                              accept="image/*,application/pdf,.pdf"
                               className="hidden"
                               disabled={quickUploadingOrderId === order.id}
                               onChange={(e) => {
@@ -1334,49 +1360,82 @@ export const SeatCoverOrdersPanel: React.FC<SeatCoverOrdersPanelProps> = ({
                         </div>
                       </div>
 
-                      {/* Preview of Guide Photo & Tracking Link */}
+                      {/* Preview of Guide Photo / PDF & Tracking Link */}
                       {(cp.shippingGuidePhoto || cp.shippingTrackingUrl) && !isQuickOpen && (
                         <div className="flex flex-col sm:flex-row sm:items-center gap-3 pt-2 border-t border-sky-200/80">
-                          {cp.shippingGuidePhoto && (
-                            <button
-                              type="button"
-                              onClick={() =>
-                                setLightboxPhoto({
-                                  src: getDisplayImageUrl(cp.shippingGuidePhoto!),
-                                  title: `Guía de envío · ${order.orderNumber} (${order.customerName})`,
-                                })
-                              }
-                              className="group relative w-24 h-16 rounded-lg overflow-hidden border border-sky-300 bg-white shrink-0 cursor-pointer"
-                              title="Ver foto de guía en grande"
-                            >
-                              <img
-                                src={getDisplayImageUrl(cp.shippingGuidePhoto)}
-                                alt={`Guía ${order.orderNumber}`}
-                                className="w-full h-full object-cover group-hover:scale-105 transition-transform"
-                                referrerPolicy="no-referrer"
-                              />
-                              <span className="absolute inset-0 bg-slate-950/40 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center text-white">
-                                <Eye className="w-4 h-4" />
-                              </span>
-                            </button>
-                          )}
-
-                          <div className="flex-1 min-w-0 flex flex-wrap items-center gap-2">
-                            {cp.shippingGuidePhoto && (
+                          {cp.shippingGuidePhoto && (() => {
+                            const guideIsPdf = isPdfAttachmentUrl(cp.shippingGuidePhoto);
+                            return (
                               <button
                                 type="button"
                                 onClick={() =>
                                   setLightboxPhoto({
-                                    src: getDisplayImageUrl(cp.shippingGuidePhoto!),
-                                    title: `Guía de envío · ${order.orderNumber} (${order.customerName})`,
+                                    src: guideIsPdf
+                                      ? getGuidePdfPreviewUrl(cp.shippingGuidePhoto!)
+                                      : getDisplayImageUrl(cp.shippingGuidePhoto!),
+                                    rawUrl: cp.shippingGuidePhoto!,
+                                    isPdf: guideIsPdf,
+                                    title: `Guía de envío${guideIsPdf ? ' (PDF)' : ''} · ${order.orderNumber} (${order.customerName})`,
                                   })
                                 }
-                                className="px-3 py-1.5 bg-white hover:bg-slate-50 text-slate-800 border border-slate-200 rounded-lg text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                                className={`group relative w-24 h-16 rounded-lg overflow-hidden border shrink-0 cursor-pointer ${
+                                  guideIsPdf
+                                    ? 'border-rose-300 bg-rose-50 hover:bg-rose-100 flex flex-col items-center justify-center gap-0.5 text-rose-700'
+                                    : 'border-sky-300 bg-white'
+                                }`}
+                                title={guideIsPdf ? 'Ver guía PDF' : 'Ver foto de guía en grande'}
                               >
-                                <ImageIcon className="w-3.5 h-3.5 text-sky-600" />
-                                <span>Ver Foto de la Guía</span>
+                                {guideIsPdf ? (
+                                  <>
+                                    <FileText className="w-6 h-6 text-rose-600" />
+                                    <span className="text-[10px] font-extrabold uppercase tracking-wider">
+                                      Guía PDF
+                                    </span>
+                                  </>
+                                ) : (
+                                  <>
+                                    <img
+                                      src={getDisplayImageUrl(cp.shippingGuidePhoto)}
+                                      alt={`Guía ${order.orderNumber}`}
+                                      className="w-full h-full object-cover group-hover:scale-105 transition-transform"
+                                      referrerPolicy="no-referrer"
+                                    />
+                                    <span className="absolute inset-0 bg-slate-950/40 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center text-white">
+                                      <Eye className="w-4 h-4" />
+                                    </span>
+                                  </>
+                                )}
                               </button>
-                            )}
+                            );
+                          })()}
+
+                          <div className="flex-1 min-w-0 flex flex-wrap items-center gap-2">
+                            {cp.shippingGuidePhoto && (() => {
+                              const guideIsPdf = isPdfAttachmentUrl(cp.shippingGuidePhoto);
+                              return (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setLightboxPhoto({
+                                      src: guideIsPdf
+                                        ? getGuidePdfPreviewUrl(cp.shippingGuidePhoto!)
+                                        : getDisplayImageUrl(cp.shippingGuidePhoto!),
+                                      rawUrl: cp.shippingGuidePhoto!,
+                                      isPdf: guideIsPdf,
+                                      title: `Guía de envío${guideIsPdf ? ' (PDF)' : ''} · ${order.orderNumber} (${order.customerName})`,
+                                    })
+                                  }
+                                  className="px-3 py-1.5 bg-white hover:bg-slate-50 text-slate-800 border border-slate-200 rounded-lg text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                                >
+                                  {guideIsPdf ? (
+                                    <FileText className="w-3.5 h-3.5 text-rose-600" />
+                                  ) : (
+                                    <ImageIcon className="w-3.5 h-3.5 text-sky-600" />
+                                  )}
+                                  <span>{guideIsPdf ? 'Ver Guía PDF' : 'Ver Foto de la Guía'}</span>
+                                </button>
+                              );
+                            })()}
                             {cp.shippingTrackingUrl && (
                               <a
                                 href={cp.shippingTrackingUrl}
@@ -1466,13 +1525,13 @@ export const SeatCoverOrdersPanel: React.FC<SeatCoverOrdersPanelProps> = ({
                             </div>
                             <div>
                               <label className="block font-bold text-slate-700 mb-1">
-                                Enlace de Foto de Guía (o sube arriba)
+                                Enlace de Guía — Foto o PDF (o sube arriba)
                               </label>
                               <input
                                 type="url"
                                 value={quickGuidePhoto}
                                 onChange={(e) => setQuickGuidePhoto(e.target.value)}
-                                placeholder="https://... (se llena automático al subir foto)"
+                                placeholder="https://... (se llena automático al subir foto o PDF)"
                                 className="w-full p-2 rounded-lg border border-slate-200 bg-slate-50 font-mono text-[11px]"
                               />
                             </div>
@@ -1987,10 +2046,10 @@ export const SeatCoverOrdersPanel: React.FC<SeatCoverOrdersPanelProps> = ({
                     </div>
                   </div>
 
-                  {/* Foto de la Guía */}
+                  {/* Foto o PDF de la Guía */}
                   <div className="space-y-2">
                     <label className="block font-semibold text-slate-700">
-                      Foto de la Guía de Envíos
+                      Guía de Envíos (Foto o PDF)
                     </label>
                     <div className="flex flex-wrap items-center gap-2">
                       <label className="px-3 py-2 bg-sky-700 hover:bg-sky-800 text-white rounded-lg font-bold inline-flex items-center gap-1.5 cursor-pointer">
@@ -2000,11 +2059,11 @@ export const SeatCoverOrdersPanel: React.FC<SeatCoverOrdersPanelProps> = ({
                           <Upload className="w-3.5 h-3.5" />
                         )}
                         <span>
-                          {isUploadingGuidePhoto ? 'Subiendo foto...' : 'Subir Foto de Guía'}
+                          {isUploadingGuidePhoto ? 'Subiendo guía...' : 'Subir Guía (Foto / PDF)'}
                         </span>
                         <input
                           type="file"
-                          accept="image/*"
+                          accept="image/*,application/pdf,.pdf"
                           className="hidden"
                           disabled={isUploadingGuidePhoto}
                           onChange={(e) => {
@@ -2021,7 +2080,7 @@ export const SeatCoverOrdersPanel: React.FC<SeatCoverOrdersPanelProps> = ({
                         className="px-3 py-2 bg-white hover:bg-slate-100 text-slate-700 border border-slate-200 rounded-lg font-semibold inline-flex items-center gap-1.5 cursor-pointer"
                       >
                         <Link2 className="w-3.5 h-3.5" />
-                        <span>Pegar enlace de foto</span>
+                        <span>Pegar enlace (Foto o PDF)</span>
                       </button>
 
                       {shippingGuidePhoto && (
@@ -2033,7 +2092,7 @@ export const SeatCoverOrdersPanel: React.FC<SeatCoverOrdersPanelProps> = ({
                           }}
                           className="px-2.5 py-2 text-rose-700 hover:bg-rose-50 rounded-lg font-semibold cursor-pointer"
                         >
-                          Quitar foto
+                          Quitar guía
                         </button>
                       )}
                     </div>
@@ -2044,7 +2103,7 @@ export const SeatCoverOrdersPanel: React.FC<SeatCoverOrdersPanelProps> = ({
                           type="url"
                           value={shippingGuidePhotoUrlInput}
                           onChange={(e) => setShippingGuidePhotoUrlInput(e.target.value)}
-                          placeholder="Pega el enlace de Google Drive o URL de la foto de la guía..."
+                          placeholder="Pega el enlace de Google Drive o URL de la foto o PDF de la guía..."
                           className="flex-1 p-2 rounded-lg border border-slate-200 bg-white font-mono text-[11px]"
                         />
                         <button
@@ -2057,28 +2116,55 @@ export const SeatCoverOrdersPanel: React.FC<SeatCoverOrdersPanelProps> = ({
                       </div>
                     )}
 
-                    {shippingGuidePhoto && (
-                      <div className="flex items-center gap-3 p-2 rounded-xl bg-white border border-sky-200">
-                        <img
-                          src={getDisplayImageUrl(shippingGuidePhoto)}
-                          alt="Vista previa guía de envío"
-                          className="w-20 h-16 object-cover rounded-lg border border-slate-200 cursor-pointer"
-                          referrerPolicy="no-referrer"
-                          onClick={() =>
-                            setLightboxPhoto({
-                              src: getDisplayImageUrl(shippingGuidePhoto),
-                              title: 'Vista previa de Foto de Guía',
-                            })
-                          }
-                        />
-                        <div className="text-[11px] text-slate-600">
-                          <span className="font-bold text-emerald-700 block">
-                            ✓ Foto de guía cargada
-                          </span>
-                          <span>Haz clic en la miniatura para verla en grande.</span>
+                    {shippingGuidePhoto && (() => {
+                      const guideIsPdf = isPdfAttachmentUrl(shippingGuidePhoto);
+                      return (
+                        <div className="flex items-center gap-3 p-2 rounded-xl bg-white border border-sky-200">
+                          {guideIsPdf ? (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setLightboxPhoto({
+                                  src: getGuidePdfPreviewUrl(shippingGuidePhoto),
+                                  rawUrl: shippingGuidePhoto,
+                                  isPdf: true,
+                                  title: 'Vista previa de Guía de Envío (PDF)',
+                                })
+                              }
+                              className="w-20 h-16 rounded-lg border border-rose-200 bg-rose-50 hover:bg-rose-100 flex flex-col items-center justify-center gap-0.5 text-rose-700 cursor-pointer shrink-0"
+                            >
+                              <FileText className="w-6 h-6 text-rose-600" />
+                              <span className="text-[10px] font-extrabold uppercase">PDF</span>
+                            </button>
+                          ) : (
+                            <img
+                              src={getDisplayImageUrl(shippingGuidePhoto)}
+                              alt="Vista previa guía de envío"
+                              className="w-20 h-16 object-cover rounded-lg border border-slate-200 cursor-pointer"
+                              referrerPolicy="no-referrer"
+                              onClick={() =>
+                                setLightboxPhoto({
+                                  src: getDisplayImageUrl(shippingGuidePhoto),
+                                  rawUrl: shippingGuidePhoto,
+                                  isPdf: false,
+                                  title: 'Vista previa de Foto de Guía',
+                                })
+                              }
+                            />
+                          )}
+                          <div className="text-[11px] text-slate-600">
+                            <span className="font-bold text-emerald-700 block">
+                              {guideIsPdf ? '✓ Guía PDF cargada' : '✓ Foto de guía cargada'}
+                            </span>
+                            <span>
+                              {guideIsPdf
+                                ? 'Haz clic en el recuadro PDF para visualizar el documento.'
+                                : 'Haz clic en la miniatura para verla en grande.'}
+                            </span>
+                          </div>
                         </div>
-                      </div>
-                    )}
+                      );
+                    })()}
                   </div>
                 </div>
               )}
@@ -2108,33 +2194,54 @@ export const SeatCoverOrdersPanel: React.FC<SeatCoverOrdersPanelProps> = ({
         </div>
       )}
 
-      {/* Photo Lightbox */}
+      {/* Photo / PDF Lightbox */}
       {lightboxPhoto && (
         <div
           className="fixed inset-0 bg-slate-950/85 backdrop-blur-xs z-[70] flex items-center justify-center p-4"
           onClick={() => setLightboxPhoto(null)}
         >
           <div
-            className="bg-white rounded-2xl max-w-3xl w-full overflow-hidden shadow-2xl border border-slate-200"
+            className={`bg-white rounded-2xl w-full overflow-hidden shadow-2xl border border-slate-200 ${
+              lightboxPhoto.isPdf ? 'max-w-4xl' : 'max-w-3xl'
+            }`}
             onClick={(e) => e.stopPropagation()}
           >
             <div className="px-4 py-3 bg-slate-900 text-white flex items-center justify-between gap-2">
               <span className="text-xs font-bold truncate">{lightboxPhoto.title}</span>
-              <button
-                type="button"
-                onClick={() => setLightboxPhoto(null)}
-                className="p-1 text-slate-300 hover:text-white rounded-lg cursor-pointer"
-              >
-                <X className="w-5 h-5" />
-              </button>
+              <div className="flex items-center gap-2 shrink-0">
+                <a
+                  href={getGuideDownloadOrViewUrl(lightboxPhoto.rawUrl)}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="px-2.5 py-1 bg-sky-600 hover:bg-sky-500 text-white rounded-lg text-[11px] font-bold inline-flex items-center gap-1"
+                >
+                  <ExternalLink className="w-3.5 h-3.5" />
+                  <span>{lightboxPhoto.isPdf ? 'Abrir / Descargar PDF' : 'Abrir original'}</span>
+                </a>
+                <button
+                  type="button"
+                  onClick={() => setLightboxPhoto(null)}
+                  className="p-1 text-slate-300 hover:text-white rounded-lg cursor-pointer"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
             </div>
-            <div className="p-4 bg-slate-100 flex items-center justify-center max-h-[80vh] overflow-auto">
-              <img
-                src={lightboxPhoto.src}
-                alt={lightboxPhoto.title}
-                className="max-w-full max-h-[72vh] object-contain rounded-lg shadow-sm"
-                referrerPolicy="no-referrer"
-              />
+            <div className="p-4 bg-slate-100 flex items-center justify-center max-h-[82vh] overflow-auto">
+              {lightboxPhoto.isPdf ? (
+                <iframe
+                  src={lightboxPhoto.src}
+                  title={lightboxPhoto.title}
+                  className="w-full h-[74vh] rounded-lg border border-slate-200 bg-white"
+                />
+              ) : (
+                <img
+                  src={lightboxPhoto.src}
+                  alt={lightboxPhoto.title}
+                  className="max-w-full max-h-[72vh] object-contain rounded-lg shadow-sm"
+                  referrerPolicy="no-referrer"
+                />
+              )}
             </div>
           </div>
         </div>

@@ -407,10 +407,12 @@ export async function uploadBlobToGoogleDrive(
   const accessToken = await ensureGoogleDriveAccessToken();
   const targetFolderId = await ensureTargetFolderId(accessToken, folder);
 
-  const fileName = `${filenameBase}.jpg`;
+  const isPdf = blob.type === 'application/pdf';
+  const mimeType = isPdf ? 'application/pdf' : blob.type || 'image/jpeg';
+  const fileName = isPdf ? `${filenameBase}.pdf` : `${filenameBase}.jpg`;
   const metadata = {
     name: fileName,
-    mimeType: blob.type || 'image/jpeg',
+    mimeType,
     parents: [targetFolderId],
   };
 
@@ -420,7 +422,7 @@ export async function uploadBlobToGoogleDrive(
     `Content-Type: application/json; charset=UTF-8\r\n\r\n` +
     `${JSON.stringify(metadata)}\r\n` +
     `--${boundary}\r\n` +
-    `Content-Type: ${blob.type || 'image/jpeg'}\r\n\r\n`;
+    `Content-Type: ${mimeType}\r\n\r\n`;
   const closingPart = `\r\n--${boundary}--`;
 
   const multipartBody = new Blob([metadataPart, blob, closingPart], {
@@ -441,7 +443,11 @@ export async function uploadBlobToGoogleDrive(
 
   const fileId = typeof uploaded?.id === 'string' ? uploaded.id.trim() : '';
   if (!fileId) {
-    throw new Error('Google Drive no devolvió el identificador de la imagen subida.');
+    throw new Error(
+      isPdf
+        ? 'Google Drive no devolvió el identificador del PDF subido.'
+        : 'Google Drive no devolvió el identificador de la imagen subida.'
+    );
   }
 
   // Grant public read-only access (with 1 automatic retry) so it loads on all devices and PDFs
@@ -450,6 +456,10 @@ export async function uploadBlobToGoogleDrive(
   } catch {
     await new Promise((r) => setTimeout(r, 400));
     await grantPublicReadPermission(fileId, accessToken);
+  }
+
+  if (isPdf) {
+    return `https://drive.google.com/file/d/${fileId}/view?usp=sharing#pdf`;
   }
 
   return `https://lh3.googleusercontent.com/d/${fileId}`;

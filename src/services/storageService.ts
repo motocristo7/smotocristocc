@@ -215,6 +215,49 @@ export async function uploadImageToGoogleDrive(
   return uploadBlobToGoogleDrive(blob, folder, filenameBase);
 }
 
+export function isPdfFile(file?: File | null): boolean {
+  if (!file) return false;
+  return (
+    file.type === 'application/pdf' ||
+    file.name.toLowerCase().trim().endsWith('.pdf')
+  );
+}
+
+/**
+ * Uploads either an image (compressed to JPEG) or a PDF document (uploaded directly as application/pdf)
+ * to Google Drive inside "Servimotos Fotos/<folder>".
+ */
+export async function uploadImageOrPdfToGoogleDrive(
+  file: File,
+  folder: StorageImageFolder,
+  filenamePrefix?: string,
+  maxDimension = 1280,
+  quality = 0.84
+): Promise<string> {
+  if (!file) {
+    throw new Error('Selecciona una imagen (JPG, PNG, WebP) o un archivo PDF.');
+  }
+
+  if (isPdfFile(file)) {
+    const maxPdfBytes = 20 * 1024 * 1024; // 20 MB
+    if (file.size > maxPdfBytes) {
+      throw new Error('El archivo PDF supera el límite de 20 MB. Comprímelo e intenta de nuevo.');
+    }
+    await ensureGoogleDriveAccessToken();
+    const pdfBlob = new Blob([file], { type: 'application/pdf' });
+    const safePrefix = sanitizeStoragePrefix(filenamePrefix);
+    const randomSuffix = Math.random().toString(36).slice(2, 7);
+    const filenameBase = `${safePrefix}_${Date.now()}_${randomSuffix}`;
+    return uploadBlobToGoogleDrive(pdfBlob, folder, filenameBase);
+  }
+
+  if (file.type.startsWith('image/')) {
+    return uploadImageToGoogleDrive(file, folder, filenamePrefix, maxDimension, quality);
+  }
+
+  throw new Error('Formato no soportado. Selecciona una imagen (JPG, PNG, WebP) o un PDF.');
+}
+
 /**
  * Converts a legacy base64 Data URL to a Blob and uploads it to Google Drive,
  * returning its permanent HTTPS direct URL.

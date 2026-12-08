@@ -431,6 +431,9 @@ interface AppContextType {
   } | null;
   deleteSale: (saleId: string, restoreStock?: boolean) => Promise<boolean>;
   voidSale: (saleId: string, reason?: string, restoreStock?: boolean) => Promise<boolean>;
+  restoreVoidedSaleStock: (
+    saleId: string
+  ) => Promise<{ success: boolean; restoredUnits: number; touchedProducts: number; alreadyRestored?: boolean }>;
   reactivateSale: (saleId: string) => Promise<boolean>;
   deleteCustomerCreditSales: (customerIdOrPhoneOrIds: string | string[], restoreStock?: boolean) => Promise<number>;
   voidCustomerCreditSales: (customerIdOrPhoneOrIds: string | string[], reason?: string, restoreStock?: boolean) => Promise<number>;
@@ -8050,7 +8053,90 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
     return { updatedSale, paymentRecord, totalCustomerDebtAfterUSD };
   };
 
-  const deleteSale = async (saleId: string, restoreStock: boolean = false): Promise<boolean> => {
+  const resolveProductIdForSaleItemGlobal = (
+    item: SaleItem,
+    catalog: Product[]
+  ): string | null => {
+    if (!item || item.isService) return null;
+    if (item.productId) {
+      const byId = catalog.find((p) => p.id === item.productId);
+      if (byId) return byId.id;
+    }
+    const normSku = (item.sku || '').trim().toLowerCase();
+    if (normSku) {
+      const bySku = catalog.find((p) => (p.sku || '').trim().toLowerCase() === normSku);
+      if (bySku) return bySku.id;
+    }
+    const normName = (item.name || '').trim().toLowerCase();
+    if (normName) {
+      const byName = catalog.filter((p) => (p.name || '').trim().toLowerCase() === normName);
+      if (byName.length === 1) return byName[0].id;
+    }
+    return null;
+  };
+
+  const adjustInventoryForSales = async (
+    salesList: Sale[],
+    direction: 'RESTORE' | 'DEDUCT'
+  ): Promise<{ restoredUnits: number; touchedProducts: number }> => {
+    const currentCatalog = productsRef.current;
+    const qtyByProdId = new Map<string, number>();
+
+    salesList.forEach((sale) => {
+      (sale.items || []).forEach((item) => {
+        if (!item || item.isService) return;
+        const pid = resolveProductIdForSaleItemGlobal(item, currentCatalog);
+        if (!pid) return;
+        const qty = Math.max(0, Number(item.quantity) || 0);
+        if (qty <= 0) return;
+        qtyByProdId.set(pid, (qtyByProdId.get(pid) || 0) + qty);
+      });
+    });
+
+    if (qtyByProdId.size === 0) {
+      return { restoredUnits: 0, touchedProducts: 0 };
+    }
+
+    const touched: Product[] = [];
+    let totalUnits = 0;
+
+    const nextProducts = currentCatalog.map((prod) => {
+      if (!productTracksInventory(prod)) return prod;
+      const qty = qtyByProdId.get(prod.id);
+      if (!qty || qty <= 0) return prod;
+      const currentStock = Number(prod.stock) || 0;
+      const nextStock =
+        direction === 'RESTORE'
+          ? currentStock + qty
+          : Math.max(0, currentStock - qty);
+      totalUnits += qty;
+      const updatedProd: Product = { ...prod, stock: nextStock };
+      touched.push(updatedProd);
+      return updatedProd;
+    });
+
+    if (touched.length === 0) {
+      return { restoredUnits: 0, touchedProducts: 0 };
+    }
+
+    productsRef.current = nextProducts;
+    setProducts(nextProducts);
+    try {
+      idbSet(IDB_CACHE_KEYS.PRODUCTS, nextProducts).catch(() => {});
+    } catch {}
+
+    await Promise.all(
+      touched.map((p) =>
+        syncProductToFirestore(p).catch((err) =>
+          console.warn('Firestore sync error al actualizar inventario de venta:', err)
+        )
+      )
+    );
+
+    return { restoredUnits: totalUnits, touchedProducts: touched.length };
+  };
+
+  const deleteSale = async (saleId: string, restoreStock: boolean = true): Promise<boolean> => {
     const saleToDelete = salesRef.current.find((s) => s.id === saleId);
     clearSalePendingSync(saleId);
     recordDeleted('sales', [saleId]);
@@ -8069,25 +8155,13 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
     );
     linkedMovements.forEach((m) => deleteTreasuryMovement(m.id, true));
 
-    if (restoreStock && saleToDelete && Array.isArray(saleToDelete.items)) {
-      setProducts((prev) => {
-        const touched: Product[] = [];
-        const next = prev.map((prod) => {
-          if (!productTracksInventory(prod)) return prod;
-          const item = saleToDelete.items.find((it) => it.productId === prod.id || it.sku === prod.sku);
-          if (item && !item.isService) {
-            const updatedProd = { ...prod, stock: prod.stock + (item.quantity || 1) };
-            touched.push(updatedProd);
-            return updatedProd;
-          }
-          return prod;
-        });
-        productsRef.current = next;
-        queueMicrotask(() => {
-          touched.forEach((p) => syncProductToFirestore(p).catch(() => {}));
-        });
-        return next;
-      });
+    if (
+      restoreStock &&
+      saleToDelete &&
+      !saleToDelete.stockRestoredOnVoid &&
+      Array.isArray(saleToDelete.items)
+    ) {
+      await adjustInventoryForSales([saleToDelete], 'RESTORE');
     }
 
     setSales((prev) => {
@@ -8117,30 +8191,19 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
   const voidSale = async (
     saleId: string,
     reason: string = 'Anulada por administración / cuenta no reconocida',
-    restoreStock: boolean = false
+    restoreStock: boolean = true
   ): Promise<boolean> => {
     const saleToVoid = salesRef.current.find((s) => s.id === saleId);
     if (!saleToVoid) return false;
+    if (saleToVoid.isVoided || saleToVoid.creditStatus === 'ANULADO') {
+      return false;
+    }
 
-    if (restoreStock && Array.isArray(saleToVoid.items)) {
-      setProducts((prev) => {
-        const touched: Product[] = [];
-        const next = prev.map((prod) => {
-          if (!productTracksInventory(prod)) return prod;
-          const item = saleToVoid.items.find((it) => it.productId === prod.id || it.sku === prod.sku);
-          if (item && !item.isService) {
-            const updatedProd = { ...prod, stock: prod.stock + (item.quantity || 1) };
-            touched.push(updatedProd);
-            return updatedProd;
-          }
-          return prod;
-        });
-        productsRef.current = next;
-        queueMicrotask(() => {
-          touched.forEach((p) => syncProductToFirestore(p).catch(() => {}));
-        });
-        return next;
-      });
+    const now = new Date().toISOString();
+    const shouldRestoreNow = Boolean(restoreStock) && !saleToVoid.stockRestoredOnVoid;
+
+    if (shouldRestoreNow && Array.isArray(saleToVoid.items)) {
+      await adjustInventoryForSales([saleToVoid], 'RESTORE');
     }
 
     // Revertir ingresos automáticos vinculados en Tesorería al anular la venta (incluye Pago Mixto)
@@ -8157,13 +8220,14 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
     );
     linkedMovements.forEach((m) => deleteTreasuryMovement(m.id, true));
 
-    const now = new Date().toISOString();
     const updatedTargetSale: Sale = {
       ...saleToVoid,
       creditStatus: 'ANULADO' as SaleCreditStatus,
       isVoided: true,
       voidedAt: now,
       voidReason: reason,
+      stockRestoredOnVoid: Boolean(saleToVoid.stockRestoredOnVoid || shouldRestoreNow),
+      stockRestoredAt: shouldRestoreNow ? now : saleToVoid.stockRestoredAt,
       treasuryMovementId: undefined,
       paymentSplits: saleToVoid.paymentSplits
         ? saleToVoid.paymentSplits.map((sp) => ({ ...sp, treasuryMovementId: undefined }))
@@ -8185,7 +8249,7 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
       await fetch(`/api/sales/void/${saleId}`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ reason, restoreStock }),
+        body: JSON.stringify({ reason, restoreStock: shouldRestoreNow }),
         keepalive: true,
       });
     } catch (err) {
@@ -8194,9 +8258,55 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
     return true;
   };
 
+  const restoreVoidedSaleStock = async (
+    saleId: string
+  ): Promise<{ success: boolean; restoredUnits: number; touchedProducts: number; alreadyRestored?: boolean }> => {
+    const sale = salesRef.current.find((s) => s.id === saleId);
+    if (!sale || (!sale.isVoided && sale.creditStatus !== 'ANULADO')) {
+      return { success: false, restoredUnits: 0, touchedProducts: 0 };
+    }
+    if (sale.stockRestoredOnVoid) {
+      return { success: true, restoredUnits: 0, touchedProducts: 0, alreadyRestored: true };
+    }
+
+    const { restoredUnits, touchedProducts } = await adjustInventoryForSales([sale], 'RESTORE');
+    const now = new Date().toISOString();
+    const updatedTargetSale: Sale = {
+      ...sale,
+      stockRestoredOnVoid: true,
+      stockRestoredAt: now,
+    };
+
+    setSales((prev) => {
+      const next = prev.map((s) => (s.id === saleId ? updatedTargetSale : s));
+      salesRef.current = next;
+      try {
+        idbSet(IDB_CACHE_KEYS.SALES, next).catch(() => {});
+      } catch {}
+      return next;
+    });
+
+    syncSaleWithRetry(updatedTargetSale);
+
+    try {
+      await fetch(`/api/sales/restore-stock/${saleId}`, {
+        method: 'POST',
+        keepalive: true,
+      });
+    } catch (err) {
+      console.warn('Error reponiendo stock de venta anulada en servidor:', err);
+    }
+
+    return { success: true, restoredUnits, touchedProducts };
+  };
+
   const reactivateSale = async (saleId: string): Promise<boolean> => {
     const sale = salesRef.current.find((s) => s.id === saleId);
     if (!sale) return false;
+
+    if (sale.stockRestoredOnVoid) {
+      await adjustInventoryForSales([sale], 'DEDUCT');
+    }
 
     const isDeferred = isSaleWithCredit(sale);
     const isPaid =
@@ -8207,6 +8317,8 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
       isVoided: false,
       voidedAt: undefined,
       voidReason: undefined,
+      stockRestoredOnVoid: false,
+      stockRestoredAt: undefined,
     };
 
     setSales((prev) => {
@@ -8233,7 +8345,7 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
 
   const deleteCustomerCreditSales = async (
     customerIdOrPhoneOrIds: string | string[],
-    restoreStock: boolean = false
+    restoreStock: boolean = true
   ): Promise<number> => {
     const currentSales = salesRef.current;
     let targetSales: Sale[] = [];
@@ -8254,27 +8366,10 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
     if (targetSales.length === 0) return 0;
 
     if (restoreStock) {
-      setProducts((prev) => {
-        const touched: Product[] = [];
-        const next = prev.map((prod) => {
-          if (!productTracksInventory(prod)) return prod;
-          const totalRestored = targetSales.reduce((acc, s) => {
-            const it = (s.items || []).find((i) => i.productId === prod.id || i.sku === prod.sku);
-            return it && !it.isService ? acc + (it.quantity || 1) : acc;
-          }, 0);
-          if (totalRestored > 0) {
-            const updatedProd = { ...prod, stock: prod.stock + totalRestored };
-            touched.push(updatedProd);
-            return updatedProd;
-          }
-          return prod;
-        });
-        productsRef.current = next;
-        queueMicrotask(() => {
-          touched.forEach((p) => syncProductToFirestore(p).catch(() => {}));
-        });
-        return next;
-      });
+      const salesToRestore = targetSales.filter((s) => !s.stockRestoredOnVoid);
+      if (salesToRestore.length > 0) {
+        await adjustInventoryForSales(salesToRestore, 'RESTORE');
+      }
     }
 
     const idsArray = targetSales.map((s) => s.id);
@@ -8297,7 +8392,7 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
       await fetch('/api/sales/clear-credit-sales', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ saleIds: idsArray, action: 'DELETE' }),
+        body: JSON.stringify({ saleIds: idsArray, action: 'DELETE', restoreStock }),
         keepalive: true,
       });
     } catch (err) {
@@ -8309,7 +8404,7 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
   const voidCustomerCreditSales = async (
     customerIdOrPhoneOrIds: string | string[],
     reason: string = 'Anulada por usuario / cuenta no reconocida',
-    restoreStock: boolean = false
+    restoreStock: boolean = true
   ): Promise<number> => {
     const currentSales = salesRef.current;
     let targetSales: Sale[] = [];
@@ -8319,6 +8414,7 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
         (s) =>
           isSaleWithCredit(s) &&
           !s.isVoided &&
+          s.creditStatus !== 'ANULADO' &&
           explicitIds.has(s.id)
       );
     } else {
@@ -8327,6 +8423,7 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
         (s) =>
           isSaleWithCredit(s) &&
           !s.isVoided &&
+          s.creditStatus !== 'ANULADO' &&
           (s.customerId === customerIdOrPhoneOrIds ||
             (normSearchPhone !== '' && normalizePhoneKey(s.customerPhone) === normSearchPhone))
       );
@@ -8334,42 +8431,48 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
     if (targetSales.length === 0) return 0;
 
     if (restoreStock) {
-      setProducts((prev) => {
-        const touched: Product[] = [];
-        const next = prev.map((prod) => {
-          if (!productTracksInventory(prod)) return prod;
-          const totalRestored = targetSales.reduce((acc, s) => {
-            const it = (s.items || []).find((i) => i.productId === prod.id || i.sku === prod.sku);
-            return it && !it.isService ? acc + (it.quantity || 1) : acc;
-          }, 0);
-          if (totalRestored > 0) {
-            const updatedProd = { ...prod, stock: prod.stock + totalRestored };
-            touched.push(updatedProd);
-            return updatedProd;
-          }
-          return prod;
-        });
-        productsRef.current = next;
-        queueMicrotask(() => {
-          touched.forEach((p) => syncProductToFirestore(p).catch(() => {}));
-        });
-        return next;
-      });
+      const salesToRestore = targetSales.filter((s) => !s.stockRestoredOnVoid);
+      if (salesToRestore.length > 0) {
+        await adjustInventoryForSales(salesToRestore, 'RESTORE');
+      }
     }
 
     const targetIds = new Set(targetSales.map((s) => s.id));
+    // Revertir movimientos de tesorería vinculados a estas ventas
+    targetSales.forEach((saleToVoid) => {
+      const splitMovIds = new Set(
+        (saleToVoid.paymentSplits || [])
+          .map((sp) => sp.treasuryMovementId)
+          .filter(Boolean) as string[]
+      );
+      const linkedMovements = treasuryMovementsRef.current.filter(
+        (m) =>
+          m.saleId === saleToVoid.id ||
+          (saleToVoid.treasuryMovementId && m.id === saleToVoid.treasuryMovementId) ||
+          splitMovIds.has(m.id)
+      );
+      linkedMovements.forEach((m) => deleteTreasuryMovement(m.id, true));
+    });
+
     const now = new Date().toISOString();
     const voidedCopies: Sale[] = [];
 
     setSales((prev) => {
       const next = prev.map((s) => {
         if (targetIds.has(s.id)) {
+          const restoredNow = Boolean(restoreStock) && !s.stockRestoredOnVoid;
           const voidedSale: Sale = {
             ...s,
             creditStatus: 'ANULADO' as SaleCreditStatus,
             isVoided: true,
             voidedAt: now,
             voidReason: reason,
+            stockRestoredOnVoid: Boolean(s.stockRestoredOnVoid || restoredNow),
+            stockRestoredAt: restoredNow ? now : s.stockRestoredAt,
+            treasuryMovementId: undefined,
+            paymentSplits: s.paymentSplits
+              ? s.paymentSplits.map((sp) => ({ ...sp, treasuryMovementId: undefined }))
+              : undefined,
           };
           voidedCopies.push(voidedSale);
           return voidedSale;
@@ -8389,7 +8492,7 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
       await fetch('/api/sales/clear-credit-sales', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ saleIds: Array.from(targetIds), action: 'VOID' }),
+        body: JSON.stringify({ saleIds: Array.from(targetIds), action: 'VOID', restoreStock }),
         keepalive: true,
       });
     } catch (err) {
@@ -16630,6 +16733,7 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
         recordCreditPayment,
         deleteSale,
         voidSale,
+        restoreVoidedSaleStock,
         reactivateSale,
         deleteCustomerCreditSales,
         voidCustomerCreditSales,

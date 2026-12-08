@@ -38,6 +38,8 @@ import {
   AlertOctagon,
   Sparkles,
   Edit2,
+  Package,
+  PackagePlus,
 } from 'lucide-react';
 
 export const AccountsReceivableView: React.FC = () => {
@@ -48,6 +50,7 @@ export const AccountsReceivableView: React.FC = () => {
     updateSale,
     deleteSale,
     voidSale,
+    restoreVoidedSaleStock,
     reactivateSale,
     deleteCustomerCreditSales,
     voidCustomerCreditSales,
@@ -69,12 +72,13 @@ export const AccountsReceivableView: React.FC = () => {
   // Modal para ANULAR cuenta por cobrar
   const [voidModalSale, setVoidModalSale] = useState<Sale | null>(null);
   const [voidReason, setVoidReason] = useState('Cuenta de prueba / no creada por mí');
-  const [voidRestoreStock, setVoidRestoreStock] = useState(false);
+  const [voidRestoreStock, setVoidRestoreStock] = useState(true);
   const [isVoiding, setIsVoiding] = useState(false);
+  const [restoringStockSaleId, setRestoringStockSaleId] = useState<string | null>(null);
 
   // Modal para ELIMINAR definitivamente cuenta por cobrar
   const [deleteModalSale, setDeleteModalSale] = useState<Sale | null>(null);
-  const [deleteRestoreStock, setDeleteRestoreStock] = useState(false);
+  const [deleteRestoreStock, setDeleteRestoreStock] = useState(true);
   const [isDeleting, setIsDeleting] = useState(false);
 
   // Modal para REACTIVAR cuenta anulada
@@ -419,7 +423,7 @@ export const AccountsReceivableView: React.FC = () => {
     if (e) e.stopPropagation();
     setVoidModalSale(sale);
     setVoidReason('Cuenta de prueba / no creada por mí');
-    setVoidRestoreStock(false);
+    setVoidRestoreStock(true);
   };
 
   const handleConfirmVoid = async () => {
@@ -428,7 +432,11 @@ export const AccountsReceivableView: React.FC = () => {
     try {
       const invoiceNum = voidModalSale.invoiceNumber;
       await voidSale(voidModalSale.id, voidReason, voidRestoreStock);
-      showToast(`Factura ${invoiceNum} anulada correctamente`);
+      showToast(
+        voidRestoreStock
+          ? `Factura ${invoiceNum} anulada y repuestos devueltos al inventario`
+          : `Factura ${invoiceNum} anulada correctamente`
+      );
       setVoidModalSale(null);
     } catch {
       showToast('Error al anular la factura. Inténtalo de nuevo.', 'error');
@@ -437,20 +445,47 @@ export const AccountsReceivableView: React.FC = () => {
     }
   };
 
+  const handleRestoreVoidedStock = async (sale: Sale, e?: React.MouseEvent) => {
+    if (e) e.stopPropagation();
+    if (restoringStockSaleId || sale.stockRestoredOnVoid) return;
+    setRestoringStockSaleId(sale.id);
+    try {
+      const result = await restoreVoidedSaleStock(sale.id);
+      if (result.success) {
+        if (result.alreadyRestored) {
+          showToast(`El stock de la factura ${sale.invoiceNumber} ya había sido repuesto.`);
+        } else if (result.restoredUnits > 0) {
+          showToast(
+            `Stock repuesto: +${result.restoredUnits} unidad(es) devueltas al inventario (${sale.invoiceNumber})`
+          );
+        } else {
+          showToast(`Factura ${sale.invoiceNumber} verificada (sin repuestos de inventario físico).`);
+        }
+      }
+    } finally {
+      setRestoringStockSaleId(null);
+    }
+  };
+
   // Delete single sale handler
   const handleOpenDeleteModal = (sale: Sale, e?: React.MouseEvent) => {
     if (e) e.stopPropagation();
     setDeleteModalSale(sale);
-    setDeleteRestoreStock(false);
+    setDeleteRestoreStock(!sale.stockRestoredOnVoid);
   };
 
   const handleConfirmDelete = async () => {
     if (!deleteModalSale) return;
+    const shouldRestore = deleteRestoreStock && !deleteModalSale.stockRestoredOnVoid;
     setIsDeleting(true);
     try {
       const invoiceNum = deleteModalSale.invoiceNumber;
-      await deleteSale(deleteModalSale.id, deleteRestoreStock);
-      showToast(`Factura ${invoiceNum} eliminada permanentemente`);
+      await deleteSale(deleteModalSale.id, shouldRestore);
+      showToast(
+        shouldRestore
+          ? `Factura ${invoiceNum} eliminada y repuestos devueltos al inventario`
+          : `Factura ${invoiceNum} eliminada permanentemente`
+      );
       setDeleteModalSale(null);
     } catch {
       showToast('Error al eliminar la factura. Inténtalo de nuevo.', 'error');
@@ -471,7 +506,11 @@ export const AccountsReceivableView: React.FC = () => {
     setIsReactivating(true);
     try {
       await reactivateSale(target.id);
-      showToast(`Factura ${target.invoiceNumber} reactivada como cuenta por cobrar activa`);
+      showToast(
+        target.stockRestoredOnVoid
+          ? `Factura ${target.invoiceNumber} reactivada y repuestos descontados nuevamente del inventario`
+          : `Factura ${target.invoiceNumber} reactivada como cuenta por cobrar activa`
+      );
       setReactivateModalSale(null);
     } finally {
       setIsReactivating(false);
@@ -486,11 +525,14 @@ export const AccountsReceivableView: React.FC = () => {
       if (customerBatchModal.action === 'VOID') {
         const count = await voidCustomerCreditSales(
           customerBatchModal.saleIds,
-          'Anulada en lote por usuario / cuenta no reconocida'
+          'Anulada en lote por usuario / cuenta no reconocida',
+          true
         );
-        showToast(`${count} factura(s) de ${customerBatchModal.customerName} fueron anuladas con éxito.`);
+        showToast(
+          `${count} factura(s) de ${customerBatchModal.customerName} fueron anuladas y sus repuestos devueltos al inventario.`
+        );
       } else {
-        const count = await deleteCustomerCreditSales(customerBatchModal.saleIds);
+        const count = await deleteCustomerCreditSales(customerBatchModal.saleIds, true);
         showToast(`${count} factura(s) de ${customerBatchModal.customerName} fueron eliminadas definitivamente.`);
       }
       setCustomerBatchModal(null);
@@ -1033,6 +1075,16 @@ export const AccountsReceivableView: React.FC = () => {
                         <Ban className="w-3 h-3" />
                         ANULADA
                       </span>
+                      {sale.stockRestoredOnVoid ? (
+                        <span className="bg-emerald-50 text-emerald-700 border border-emerald-200 text-[10px] font-bold px-2 py-0.5 rounded flex items-center gap-1">
+                          <Package className="w-3 h-3" />
+                          Stock repuesto
+                        </span>
+                      ) : (sale.items || []).some((it) => !it.isService) ? (
+                        <span className="bg-amber-50 text-amber-800 border border-amber-200 text-[10px] font-bold px-2 py-0.5 rounded">
+                          Stock sin reponer
+                        </span>
+                      ) : null}
                       <span className="text-xs text-slate-700 font-semibold">
                         Cliente: <strong>{sale.customerName}</strong>
                       </span>
@@ -1057,7 +1109,22 @@ export const AccountsReceivableView: React.FC = () => {
                     )}
                   </div>
 
-                  <div className="flex items-center gap-2 shrink-0">
+                  <div className="flex items-center gap-2 shrink-0 flex-wrap">
+                    {!sale.stockRestoredOnVoid &&
+                      (sale.items || []).some((it) => !it.isService) && (
+                        <button
+                          type="button"
+                          disabled={restoringStockSaleId === sale.id}
+                          onClick={(e) => handleRestoreVoidedStock(sale, e)}
+                          className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold transition-all flex items-center gap-1.5 cursor-pointer shadow-xs disabled:opacity-60"
+                          title="Devolver los repuestos de esta venta anulada al inventario físico"
+                        >
+                          <PackagePlus className="w-3.5 h-3.5" />
+                          <span>
+                            {restoringStockSaleId === sale.id ? 'Reponiendo...' : 'Reponer Stock'}
+                          </span>
+                        </button>
+                      )}
                     <button
                       type="button"
                       onClick={(e) => handleReactivateSale(sale, e)}
@@ -1622,18 +1689,48 @@ export const AccountsReceivableView: React.FC = () => {
                 />
               </div>
 
-              <div className="flex items-center gap-2 p-2.5 bg-slate-50 rounded-xl border border-slate-200">
+              <label
+                htmlFor="voidRestoreStock"
+                className={`flex items-start gap-2.5 p-3 rounded-xl border cursor-pointer transition-colors ${
+                  voidRestoreStock
+                    ? 'bg-emerald-50 border-emerald-300'
+                    : 'bg-slate-50 border-slate-200'
+                }`}
+              >
                 <input
                   type="checkbox"
                   id="voidRestoreStock"
                   checked={voidRestoreStock}
                   onChange={(e) => setVoidRestoreStock(e.target.checked)}
-                  className="rounded border-slate-300 text-amber-600 focus:ring-amber-500 cursor-pointer"
+                  className="mt-0.5 rounded border-slate-300 text-emerald-600 focus:ring-emerald-500 cursor-pointer"
                 />
-                <label htmlFor="voidRestoreStock" className="text-xs text-slate-700 cursor-pointer">
-                  Restaurar repuestos vendidos al inventario físico
-                </label>
-              </div>
+                <div className="flex-1 min-w-0">
+                  <span className="font-bold text-slate-900 block">
+                    Devolver repuestos vendidos al inventario físico (Activado)
+                  </span>
+                  <span className="text-[11px] text-slate-600 block">
+                    Al anular, estas cantidades se repondrán automáticamente en tu stock.
+                  </span>
+                  {voidRestoreStock &&
+                    (voidModalSale.items || []).filter((it) => !it.isService).length > 0 && (
+                      <div className="mt-2 pt-2 border-t border-emerald-200 space-y-1 max-h-24 overflow-y-auto">
+                        {(voidModalSale.items || [])
+                          .filter((it) => !it.isService)
+                          .map((it, idx) => (
+                            <div
+                              key={`${it.productId || it.sku || it.name}-${idx}`}
+                              className="flex items-center justify-between gap-2 text-[11px] text-emerald-950"
+                            >
+                              <span className="truncate">{it.name}</span>
+                              <span className="font-mono font-bold text-emerald-700 shrink-0">
+                                +{it.quantity || 1}
+                              </span>
+                            </div>
+                          ))}
+                      </div>
+                    )}
+                </div>
+              </label>
 
               <div className="pt-2 flex items-center justify-end gap-2 border-t border-slate-200">
                 <button
@@ -1700,18 +1797,27 @@ export const AccountsReceivableView: React.FC = () => {
                 </div>
               </div>
 
-              <div className="flex items-center gap-2 p-2.5 bg-slate-50 rounded-xl border border-slate-200">
-                <input
-                  type="checkbox"
-                  id="deleteRestoreStock"
-                  checked={deleteRestoreStock}
-                  onChange={(e) => setDeleteRestoreStock(e.target.checked)}
-                  className="rounded border-slate-300 text-rose-600 focus:ring-rose-500 cursor-pointer"
-                />
-                <label htmlFor="deleteRestoreStock" className="text-xs text-slate-700 cursor-pointer">
-                  Restaurar repuestos al stock del inventario
-                </label>
-              </div>
+              {deleteModalSale.stockRestoredOnVoid ? (
+                <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-900 text-[11px] flex items-center gap-2">
+                  <Package className="w-4 h-4 text-emerald-600 shrink-0" />
+                  <span>
+                    El inventario de esta factura <strong>ya fue repuesto al anularla</strong>, por lo que no se duplicará al eliminarla.
+                  </span>
+                </div>
+              ) : (
+                <div className="flex items-center gap-2 p-2.5 bg-slate-50 rounded-xl border border-slate-200">
+                  <input
+                    type="checkbox"
+                    id="deleteRestoreStock"
+                    checked={deleteRestoreStock}
+                    onChange={(e) => setDeleteRestoreStock(e.target.checked)}
+                    className="rounded border-slate-300 text-rose-600 focus:ring-rose-500 cursor-pointer"
+                  />
+                  <label htmlFor="deleteRestoreStock" className="text-xs text-slate-700 cursor-pointer">
+                    Restaurar repuestos al stock del inventario
+                  </label>
+                </div>
+              )}
 
               <div className="pt-2 flex items-center justify-end gap-2 border-t border-slate-200">
                 <button

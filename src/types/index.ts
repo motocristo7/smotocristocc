@@ -479,6 +479,8 @@ export interface Sale {
   isVoided?: boolean; // Indica si la venta/factura fue anulada
   voidedAt?: string; // Fecha y hora de anulación
   voidReason?: string; // Motivo de la anulación (error, prueba, devolución, etc.)
+  stockRestoredOnVoid?: boolean; // Indica si los repuestos de esta venta ya fueron devueltos al inventario
+  stockRestoredAt?: string; // Fecha y hora en que se devolvió el stock al inventario
 
   // MercadoLibre Comisión y Deuda
   mercadolibreCommissionUSD?: number; // Comisión adeudada a MercadoLibre en USD

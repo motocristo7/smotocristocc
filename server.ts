@@ -2008,6 +2008,53 @@ app.delete('/api/sales/:id', (req, res) => {
   }
 });
 
+const applyServerSaleStockDelta = (
+  products: any[],
+  salesList: any[],
+  direction: 'RESTORE' | 'DEDUCT'
+) => {
+  const qtyByProdId = new Map<string, number>();
+  for (const sale of salesList) {
+    if (!sale || !Array.isArray(sale.items)) continue;
+    for (const item of sale.items) {
+      if (!item || item.isService) continue;
+      let matchedProd: any = null;
+      if (item.productId) {
+        matchedProd = products.find((p) => p.id === item.productId) || null;
+      }
+      if (!matchedProd && typeof item.sku === 'string' && item.sku.trim()) {
+        const normSku = item.sku.trim().toLowerCase();
+        matchedProd =
+          products.find(
+            (p) => typeof p.sku === 'string' && p.sku.trim().toLowerCase() === normSku
+          ) || null;
+      }
+      if (!matchedProd && typeof item.name === 'string' && item.name.trim()) {
+        const normName = item.name.trim().toLowerCase();
+        const nameMatches = products.filter(
+          (p) => typeof p.name === 'string' && p.name.trim().toLowerCase() === normName
+        );
+        if (nameMatches.length === 1) {
+          matchedProd = nameMatches[0];
+        }
+      }
+      if (!matchedProd || matchedProd.tracksInventory === false) continue;
+      const qty = Math.max(0, Number(item.quantity) || 0);
+      if (qty <= 0) continue;
+      qtyByProdId.set(matchedProd.id, (qtyByProdId.get(matchedProd.id) || 0) + qty);
+    }
+  }
+  if (qtyByProdId.size === 0) return products;
+  return products.map((p) => {
+    const qty = qtyByProdId.get(p.id);
+    if (!qty || qty <= 0 || p.tracksInventory === false) return p;
+    const currentStock = Number(p.stock) || 0;
+    const nextStock =
+      direction === 'RESTORE' ? currentStock + qty : Math.max(0, currentStock - qty);
+    return { ...p, stock: nextStock };
+  });
+};
+
 // Anular (Void) a sale / credit invoice without losing history
 app.post('/api/sales/void/:id', (req, res) => {
   try {
@@ -2018,39 +2065,73 @@ app.post('/api/sales/void/:id', (req, res) => {
         body = JSON.parse(body);
       } catch {}
     }
-    const { reason, restoreStock } = body;
+    const reason = body.reason;
+    const restoreStock = body.restoreStock !== false;
     const current = readDatabase();
     const existingIndex = current.sales.findIndex((s) => s.id === saleId);
     if (existingIndex < 0) {
       return res.status(404).json({ success: false, error: 'Venta no encontrada' });
     }
     const sale = current.sales[existingIndex];
+    const alreadyVoided = Boolean(sale.isVoided || sale.creditStatus === 'ANULADO');
+    const shouldRestoreNow = restoreStock && !sale.stockRestoredOnVoid;
+    const now = new Date().toISOString();
+
     const updatedSale = {
       ...sale,
       creditStatus: 'ANULADO',
       isVoided: true,
-      voidedAt: new Date().toISOString(),
-      voidReason: reason || 'Anulada por usuario / cuenta no reconocida',
+      voidedAt: alreadyVoided ? sale.voidedAt || now : now,
+      voidReason: reason || sale.voidReason || 'Anulada por usuario / cuenta no reconocida',
+      stockRestoredOnVoid: Boolean(sale.stockRestoredOnVoid || shouldRestoreNow),
+      stockRestoredAt: shouldRestoreNow ? now : sale.stockRestoredAt,
     };
     const updatedSales = current.sales.map((s, idx) => (idx === existingIndex ? updatedSale : s));
 
-    // Restore stock if requested
-    let updatedProducts = current.products;
-    if (restoreStock && Array.isArray(sale.items)) {
-      updatedProducts = current.products.map((p) => {
-        if (p.tracksInventory === false) return p;
-        const item = sale.items.find((it: any) => it.productId === p.id || it.sku === p.sku);
-        if (item && !item.isService) {
-          return { ...p, stock: p.stock + (item.quantity || 1) };
-        }
-        return p;
-      });
-    }
+    // Restore stock if requested and not already restored
+    const updatedProducts = shouldRestoreNow
+      ? applyServerSaleStockDelta(current.products, [sale], 'RESTORE')
+      : current.products;
 
     writeDatabase({ sales: updatedSales, products: updatedProducts });
     return res.json({
       success: true,
       message: 'Factura / cuenta anulada con éxito',
+      sale: updatedSale,
+    });
+  } catch (err: any) {
+    return res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+// Restore stock on an already-voided sale that had not yet restored its inventory
+app.post('/api/sales/restore-stock/:id', (req, res) => {
+  try {
+    const saleId = req.params.id;
+    const current = readDatabase();
+    const existingIndex = current.sales.findIndex((s) => s.id === saleId);
+    if (existingIndex < 0) {
+      return res.status(404).json({ success: false, error: 'Venta no encontrada' });
+    }
+    const sale = current.sales[existingIndex];
+    if (!sale.isVoided && sale.creditStatus !== 'ANULADO') {
+      return res.status(400).json({ success: false, error: 'La venta no está anulada' });
+    }
+    if (sale.stockRestoredOnVoid) {
+      return res.json({ success: true, alreadyRestored: true, sale });
+    }
+    const now = new Date().toISOString();
+    const updatedSale = {
+      ...sale,
+      stockRestoredOnVoid: true,
+      stockRestoredAt: now,
+    };
+    const updatedSales = current.sales.map((s, idx) => (idx === existingIndex ? updatedSale : s));
+    const updatedProducts = applyServerSaleStockDelta(current.products, [sale], 'RESTORE');
+    writeDatabase({ sales: updatedSales, products: updatedProducts });
+    return res.json({
+      success: true,
+      message: 'Inventario repuesto con éxito',
       sale: updatedSale,
     });
   } catch (err: any) {
@@ -2069,15 +2150,21 @@ app.post('/api/sales/reactivate/:id', (req, res) => {
     }
     const sale = current.sales[existingIndex];
     const isPaid = (sale.creditPaidAmount || 0) >= sale.total;
+    const shouldDeductBack = Boolean(sale.stockRestoredOnVoid);
     const updatedSale = {
       ...sale,
       creditStatus: isPaid ? 'PAGADO' : 'PENDIENTE',
       isVoided: false,
       voidedAt: undefined,
       voidReason: undefined,
+      stockRestoredOnVoid: false,
+      stockRestoredAt: undefined,
     };
     const updatedSales = current.sales.map((s, idx) => (idx === existingIndex ? updatedSale : s));
-    writeDatabase({ sales: updatedSales });
+    const updatedProducts = shouldDeductBack
+      ? applyServerSaleStockDelta(current.products, [sale], 'DEDUCT')
+      : current.products;
+    writeDatabase({ sales: updatedSales, products: updatedProducts });
     return res.json({
       success: true,
       message: 'Venta reactivada con éxito',
@@ -2098,21 +2185,32 @@ app.post('/api/sales/clear-credit-sales', (req, res) => {
       } catch {}
     }
     const { saleIds, action } = body;
+    const restoreStock = body.restoreStock !== false;
     const current = readDatabase();
     let updatedSales: any[];
+    let updatedProducts = current.products;
 
     const removedIds: string[] = [];
     if (Array.isArray(saleIds) && saleIds.length > 0) {
       const idSet = new Set(saleIds);
+      const salesToRestore = restoreStock
+        ? current.sales.filter((s) => idSet.has(s.id) && !s.stockRestoredOnVoid)
+        : [];
+      if (salesToRestore.length > 0) {
+        updatedProducts = applyServerSaleStockDelta(current.products, salesToRestore, 'RESTORE');
+      }
       if (action === 'VOID') {
+        const now = new Date().toISOString();
         updatedSales = current.sales.map((s) => {
           if (idSet.has(s.id)) {
             return {
               ...s,
               creditStatus: 'ANULADO',
               isVoided: true,
-              voidedAt: new Date().toISOString(),
-              voidReason: 'Anulada en lote por usuario',
+              voidedAt: s.voidedAt || now,
+              voidReason: s.voidReason || 'Anulada en lote por usuario',
+              stockRestoredOnVoid: Boolean(s.stockRestoredOnVoid || restoreStock),
+              stockRestoredAt: restoreStock && !s.stockRestoredOnVoid ? now : s.stockRestoredAt,
             };
           }
           return s;
@@ -2143,7 +2241,7 @@ app.post('/api/sales/clear-credit-sales', (req, res) => {
         ? mergeDeletedIds(current.deletedIds, { sales: removedIds })
         : current.deletedIds;
 
-    writeDatabase({ sales: updatedSales, deletedIds: updatedDeletedIds });
+    writeDatabase({ sales: updatedSales, products: updatedProducts, deletedIds: updatedDeletedIds });
     return res.json({
       success: true,
       message: 'Cuentas por cobrar procesadas con éxito',

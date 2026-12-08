@@ -5,6 +5,7 @@ import {
   productTracksInventory,
   DEFAULT_PRODUCTION_TIME_LABEL,
   getProductUnitInfo,
+  formatProductWeight,
   PaymentMethod,
   PagoMovilAccountOption,
   SaleItem,
@@ -63,6 +64,7 @@ import {
   ClipboardList,
   Wrench,
   Bike,
+  Scale,
   History,
   RefreshCw,
   Loader2,
@@ -2172,14 +2174,27 @@ export const PosView: React.FC = () => {
                       </p>
                     )}
                     <p className="text-[11px] text-slate-500 whitespace-normal break-words leading-snug mt-0.5">{product.compatibility}</p>
-                    {product.warehouseLocation && (
-                      <span
-                        className="mt-1 inline-flex items-center gap-1 text-[10px] font-mono font-semibold text-amber-900 bg-amber-50 border border-amber-200 px-1.5 py-0.5 rounded"
-                        title={`Ubicación en almacén: ${product.warehouseLocation}`}
-                      >
-                        <MapPin className="w-2.5 h-2.5 text-amber-600 shrink-0" />
-                        <span>{product.warehouseLocation}</span>
-                      </span>
+                    {(product.warehouseLocation || formatProductWeight(product)) && (
+                      <div className="mt-1 flex flex-wrap items-center gap-1">
+                        {product.warehouseLocation && (
+                          <span
+                            className="inline-flex items-center gap-1 text-[10px] font-mono font-semibold text-amber-900 bg-amber-50 border border-amber-200 px-1.5 py-0.5 rounded"
+                            title={`Ubicación en almacén: ${product.warehouseLocation}`}
+                          >
+                            <MapPin className="w-2.5 h-2.5 text-amber-600 shrink-0" />
+                            <span>{product.warehouseLocation}</span>
+                          </span>
+                        )}
+                        {formatProductWeight(product) && (
+                          <span
+                            className="inline-flex items-center gap-1 text-[10px] font-mono font-semibold text-sky-900 bg-sky-50 border border-sky-200 px-1.5 py-0.5 rounded"
+                            title={`Peso del artículo: ${formatProductWeight(product)}`}
+                          >
+                            <Scale className="w-2.5 h-2.5 text-sky-600 shrink-0" />
+                            <span>{formatProductWeight(product)}</span>
+                          </span>
+                        )}
+                      </div>
                     )}
                   </div>
 

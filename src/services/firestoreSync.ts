@@ -847,10 +847,27 @@ async function ensureServiceOrderHasNoBase64(order: ServiceOrder): Promise<Servi
   const prefix = order.orderNumber || order.id || 'orden';
   const intake = await sanitizeImageUrlField(order.seatIntakePhoto, 'service-orders', `${prefix}_ingreso`);
   const delivery = await sanitizeImageUrlField(order.seatDeliveryPhoto, 'service-orders', `${prefix}_entrega`);
+  const guidePhoto = order.coverProduction?.shippingGuidePhoto
+    ? await sanitizeImageUrlField(
+        order.coverProduction.shippingGuidePhoto,
+        'service-orders',
+        `${prefix}_guia_envio`
+      )
+    : order.coverProduction?.shippingGuidePhoto;
   return stripBase64ImagesDeep({
     ...order,
     ...(order.seatIntakePhoto !== undefined ? { seatIntakePhoto: intake || '' } : {}),
     ...(order.seatDeliveryPhoto !== undefined ? { seatDeliveryPhoto: delivery || '' } : {}),
+    ...(order.coverProduction
+      ? {
+          coverProduction: {
+            ...order.coverProduction,
+            ...(order.coverProduction.shippingGuidePhoto !== undefined
+              ? { shippingGuidePhoto: guidePhoto || '' }
+              : {}),
+          },
+        }
+      : {}),
   });
 }
 

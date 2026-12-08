@@ -249,6 +249,26 @@ export function getProductUnitInfo(
   };
 }
 
+export type ProductWeightUnit = 'g' | 'kg';
+
+export function formatProductWeight(
+  product?: Pick<Product, 'weight' | 'weightUnit'> | null,
+  quantity: number = 1
+): string | null {
+  if (!product) return null;
+  const rawWeight = Number(product.weight);
+  if (!Number.isFinite(rawWeight) || rawWeight <= 0) return null;
+  const safeQty = Math.max(1, Number(quantity) || 1);
+  const unit: ProductWeightUnit = product.weightUnit === 'g' ? 'g' : 'kg';
+  const total = rawWeight * safeQty;
+  if (unit === 'g' && safeQty > 1 && total >= 1000) {
+    const kgVal = Number((total / 1000).toFixed(2));
+    return `${kgVal.toLocaleString('es-VE', { maximumFractionDigits: 2 })} kg`;
+  }
+  const rounded = unit === 'g' ? Number(total.toFixed(1)) : Number(total.toFixed(3));
+  return `${rounded.toLocaleString('es-VE', { maximumFractionDigits: unit === 'g' ? 1 : 3 })} ${unit}`;
+}
+
 export interface Product {
   id: string;
   sku: string;
@@ -276,6 +296,8 @@ export interface Product {
   imageUrls?: string[]; // Galería de múltiples fotos del repuesto (la primera coincide con imageUrl)
   barcode?: string; // Código de barra / EAN / UPC
   warehouseLocation?: string; // Ubicación física en almacén (ej. Estante A-3, Pasillo 2)
+  weight?: number; // Peso del artículo (valor numérico positivo)
+  weightUnit?: ProductWeightUnit; // Unidad de peso ('kg' | 'g')
   featured?: boolean;
   wholesaleTiers?: WholesaleDiscountTier[]; // Escalas de precio al mayor específicas de este repuesto (cantidad -> % descuento)
 }
@@ -545,7 +567,44 @@ export interface WorkshopServicePreset {
 
 export type FuelLevel = 'Vacío' | '1/4' | '1/2' | '3/4' | 'Lleno';
 
-export type ServiceOrderEntryType = 'MOTOCICLETA' | 'ASIENTO';
+export type ServiceOrderEntryType = 'MOTOCICLETA' | 'ASIENTO' | 'FORRO';
+
+export type SeatCoverPurchaseChannel = 'MERCADOLIBRE' | 'TIENDA_FISICA' | 'TIENDA_ONLINE';
+export type SeatCoverDeliveryMode = 'ENVIO' | 'RETIRO_TIENDA';
+export type SeatCoverProductionStage =
+  | 'RECIBIDO'
+  | 'CORTADO'
+  | 'COSIDO'
+  | 'ENTREGADO_AGENCIA'
+  | 'ENTREGADO_CLIENTE';
+
+export const SEAT_COVER_CHANNEL_LABELS: Record<SeatCoverPurchaseChannel, string> = {
+  MERCADOLIBRE: 'MercadoLibre',
+  TIENDA_FISICA: 'Tienda Física',
+  TIENDA_ONLINE: 'Tienda Online',
+};
+
+export interface SeatCoverProductionData {
+  purchaseChannel: SeatCoverPurchaseChannel;
+  deliveryMode: SeatCoverDeliveryMode;
+  stage: SeatCoverProductionStage;
+  isCut?: boolean;
+  cutAt?: string;
+  isSewn?: boolean;
+  sewnAt?: string;
+  isDeliveredToAgency?: boolean;
+  deliveredToAgencyAt?: string;
+  isDeliveredToCustomer?: boolean;
+  deliveredToCustomerAt?: string;
+  coverModel?: string; // Ej. "Bera SBR 150", "Suzuki DR 650", "KLR 650"
+  coverColorMaterial?: string; // Ej. "Negro antideslizante costura roja"
+  quantity?: number;
+  shippingAgency?: string; // MRW, ZOOM, TEALCA, Domesa, etc.
+  shippingCityState?: string; // Destino (ej. Valencia, Carabobo)
+  shippingGuideNumber?: string; // Número de guía de envío
+  shippingGuidePhoto?: string; // Foto de la guía de envíos (Drive / URL)
+  shippingTrackingUrl?: string; // Link de rastreo del envío
+}
 
 export type ServiceOrderPaymentStatus = 'PENDIENTE' | 'ABONO' | 'PAGADO';
 
@@ -568,7 +627,7 @@ export interface ServiceOrderPaymentRecord {
 export interface ServiceOrder {
   id: string;
   orderNumber: string; // e.g., ORD-2026-0045
-  entryType?: ServiceOrderEntryType; // 'MOTOCICLETA' (por defecto) o 'ASIENTO' (solo ingreso de asiento)
+  entryType?: ServiceOrderEntryType; // 'MOTOCICLETA' (por defecto), 'ASIENTO' (solo asiento) o 'FORRO' (fabricación solo forro)
   isQuickOrder?: boolean; // true cuando es una orden rápida/express atendida fuera del taller sin ingreso formal
   customerId: string;
   customerName: string;
@@ -578,10 +637,11 @@ export interface ServiceOrder {
   motorcycle: Motorcycle;
   serviceType: WorkshopServiceType;
   fuelLevel: FuelLevel;
-  reportedIssue: string; // Motivo de ingreso / falla reportada / trabajo por hacerle al asiento
+  reportedIssue: string; // Motivo de ingreso / falla reportada / trabajo por hacerle al asiento o forro
   diagnosis?: string; // Diagnóstico técnico del mecánico/tapicero
   seatIntakePhoto?: string; // Foto obligatoria de cómo se recibió el asiento (Data URL comprimido)
   seatDeliveryPhoto?: string; // Foto de cómo se entregó el asiento (Data URL comprimido)
+  coverProduction?: SeatCoverProductionData; // Datos específicos de fabricación de Solo Forro y seguimiento de envío
   partsUsed: SaleItem[]; // Repuestos sacados de inventario o agregados (en USD)
   laborCost: number; // Costo total de mano de obra en USD
   servicesList?: ServiceItem[]; // Servicios adicionales y reparaciones detalladas
@@ -603,10 +663,57 @@ export interface ServiceOrder {
   notes?: string;
 }
 
-export function isSeatUpholsteryOrder(
-  order: Pick<ServiceOrder, 'entryType' | 'serviceType'>
+export function isSeatCoverOrder(
+  order: Pick<ServiceOrder, 'entryType' | 'coverProduction'> | null | undefined
 ): boolean {
-  return order.entryType === 'ASIENTO' || (!order.entryType && order.serviceType === 'Tapicería y Asientos');
+  if (!order) return false;
+  return order.entryType === 'FORRO' || Boolean(order.coverProduction);
+}
+
+export function deriveSeatCoverStage(
+  data?: Partial<SeatCoverProductionData> | null
+): SeatCoverProductionStage {
+  if (!data) return 'RECIBIDO';
+  if (data.deliveryMode === 'ENVIO' && data.isDeliveredToAgency) {
+    return 'ENTREGADO_AGENCIA';
+  }
+  if (data.isDeliveredToCustomer) {
+    return 'ENTREGADO_CLIENTE';
+  }
+  if (data.isSewn) {
+    return 'COSIDO';
+  }
+  if (data.isCut) {
+    return 'CORTADO';
+  }
+  return 'RECIBIDO';
+}
+
+export function mapSeatCoverStageToOrderStatus(
+  stage: SeatCoverProductionStage
+): ServiceOrderStatus {
+  switch (stage) {
+    case 'ENTREGADO_AGENCIA':
+    case 'ENTREGADO_CLIENTE':
+      return 'ENTREGADA';
+    case 'COSIDO':
+      return 'CULMINADA';
+    case 'CORTADO':
+      return 'EN_PROCESO';
+    default:
+      return 'CREADA';
+  }
+}
+
+export function isSeatUpholsteryOrder(
+  order: Pick<ServiceOrder, 'entryType' | 'serviceType' | 'coverProduction'>
+): boolean {
+  return (
+    order.entryType === 'ASIENTO' ||
+    order.entryType === 'FORRO' ||
+    Boolean(order.coverProduction) ||
+    (!order.entryType && order.serviceType === 'Tapicería y Asientos')
+  );
 }
 
 export function getServiceOrderPaymentSummary(

@@ -469,6 +469,8 @@ interface AppContextType {
 
   // Workshop Service Orders (Mecánica y Tapicería)
   serviceOrders: ServiceOrder[];
+  isWorkshopOrdersLoaded: boolean;
+  ensureWorkshopLookupLoaded: () => void;
   createServiceOrder: (
     orderData: Omit<ServiceOrder, 'id' | 'orderNumber' | 'createdAt' | 'updatedAt'> & {
       customerCity?: string;
@@ -2144,6 +2146,11 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
 
   // Service Orders (cached exclusively in IndexedDB, never localStorage)
   const [serviceOrders, setServiceOrders] = useState<ServiceOrder[]>(() => []);
+  const [workshopLookupRequested, setWorkshopLookupRequested] = useState<boolean>(false);
+  const [isWorkshopOrdersLoaded, setIsWorkshopOrdersLoaded] = useState<boolean>(false);
+  const ensureWorkshopLookupLoaded = () => {
+    setWorkshopLookupRequested(true);
+  };
 
   // Online Orders (cached exclusively in IndexedDB, never localStorage)
   const [onlineOrders, setOnlineOrders] = useState<OnlineOrder[]>(() => INITIAL_ONLINE_ORDERS);
@@ -4201,9 +4208,12 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
     };
   };
 
-  // On-demand customers & service orders listeners (only active for staff, customer portal, or pending-accounts lookup — skipped for public storefront visitors)
+  // On-demand customers & service orders listeners (only active for staff, customer portal, or storefront cédula lookup)
   const needsCustomerAndWorkshopSync =
-    isStaff || currentView === 'consulta_cliente' || salesHistoryRequested;
+    isStaff ||
+    currentView === 'consulta_cliente' ||
+    salesHistoryRequested ||
+    workshopLookupRequested;
 
   useEffect(() => {
     if (!needsCustomerAndWorkshopSync) return;
@@ -4351,6 +4361,7 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
           seenFirestoreIdsRef.current.serviceOrders = remoteIdSet;
           firestoreSyncedFlags.current.serviceOrders = true;
         }
+        setIsWorkshopOrdersLoaded(true);
         setFirebaseSyncStatus('synced');
       });
 
@@ -6211,10 +6222,17 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
     if (!cleanImage && productData.name.toLowerCase().includes('maleta')) {
       cleanImage = PRESET_PRODUCT_IMAGES.maletaParaMoto;
     }
+    const parsedAddWeight = Number(productData.weight);
+    const cleanAddWeight =
+      Number.isFinite(parsedAddWeight) && parsedAddWeight > 0
+        ? Math.round(parsedAddWeight * 1000) / 1000
+        : undefined;
     const newProduct: Product = {
       ...productData,
       sku: (productData.sku || '').trim(),
       warehouseLocation: productData.warehouseLocation?.trim() || undefined,
+      weight: cleanAddWeight,
+      weightUnit: cleanAddWeight !== undefined ? (productData.weightUnit === 'g' ? 'g' : 'kg') : undefined,
       imageUrl: cleanImage || productData.imageUrl || PRESET_PRODUCT_IMAGES.brakeKit,
       id: `prod-${Date.now()}`,
     };
@@ -6242,12 +6260,34 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
       img = PRESET_PRODUCT_IMAGES.maletaParaMoto;
     }
 
+    const weightUpdates: Partial<Product> = {};
+    if ('weight' in updates) {
+      const parsedW = Number(updates.weight);
+      if (Number.isFinite(parsedW) && parsedW > 0) {
+        weightUpdates.weight = Math.round(parsedW * 1000) / 1000;
+        weightUpdates.weightUnit =
+          updates.weightUnit === 'g'
+            ? 'g'
+            : updates.weightUnit === 'kg'
+            ? 'kg'
+            : existing.weightUnit === 'g'
+            ? 'g'
+            : 'kg';
+      } else {
+        weightUpdates.weight = undefined;
+        weightUpdates.weightUnit = undefined;
+      }
+    } else if (updates.weightUnit !== undefined && existing.weight && existing.weight > 0) {
+      weightUpdates.weightUnit = updates.weightUnit === 'g' ? 'g' : 'kg';
+    }
+
     const updated: Product = {
       ...existing,
       ...updates,
       ...(updates.warehouseLocation !== undefined
         ? { warehouseLocation: updates.warehouseLocation.trim() || undefined }
         : {}),
+      ...weightUpdates,
       imageUrl: img,
     };
 
@@ -6392,12 +6432,26 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
               item.warehouseLocation !== undefined
                 ? item.warehouseLocation?.trim() || undefined
                 : existing.warehouseLocation,
+            weight:
+              typeof item.weight === 'number' && Number.isFinite(item.weight) && item.weight > 0
+                ? Math.round(item.weight * 1000) / 1000
+                : existing.weight,
+            weightUnit:
+              typeof item.weight === 'number' && Number.isFinite(item.weight) && item.weight > 0
+                ? item.weightUnit === 'g'
+                  ? 'g'
+                  : 'kg'
+                : existing.weightUnit,
             featured: item.featured !== undefined ? item.featured : existing.featured,
           };
           updatedList[existingIndex] = updatedProd;
           changedProducts.push(updatedProd);
           updatedCount++;
         } else {
+          const parsedImportWeight =
+            typeof item.weight === 'number' && Number.isFinite(item.weight) && item.weight > 0
+              ? Math.round(item.weight * 1000) / 1000
+              : undefined;
           const newProd: Product = {
             id: item.id || `prod-bulk-${timestamp}-${index}`,
             sku: item.sku?.trim() || `SKU-${timestamp.toString().slice(-4)}${index}`,
@@ -6413,6 +6467,8 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
             imageUrl: cleanImage || PRESET_PRODUCT_IMAGES.brakeKit,
             barcode: item.barcode?.trim() || undefined,
             warehouseLocation: item.warehouseLocation?.trim() || undefined,
+            weight: parsedImportWeight,
+            weightUnit: parsedImportWeight !== undefined ? (item.weightUnit === 'g' ? 'g' : 'kg') : undefined,
             featured: item.featured ?? false,
           };
           updatedList.unshift(newProd);
@@ -8791,6 +8847,7 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
     let linkedMotorcycleId = serviceOrderFields.motorcycleId;
     if (
       serviceOrderFields.entryType !== 'ASIENTO' &&
+      serviceOrderFields.entryType !== 'FORRO' &&
       serviceOrderFields.motorcycle &&
       isRealMotorcyclePlate(serviceOrderFields.motorcycle.plate)
     ) {
@@ -16754,6 +16811,8 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
         addMercadoLibreManualEntry,
         deleteMercadoLibreEntry,
         serviceOrders,
+        isWorkshopOrdersLoaded,
+        ensureWorkshopLookupLoaded,
         createServiceOrder,
         updateServiceOrderStatus,
         updateServiceOrder,

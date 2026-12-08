@@ -8,6 +8,7 @@ import {
   DEFAULT_PRODUCTION_TIME_LABEL,
   DEFAULT_PRODUCTION_TIME_NOTE,
   getProductUnitInfo,
+  formatProductWeight,
 } from '../../types';
 import { formatUSD, formatBs, sanitizePhone } from '../../utils/whatsapp';
 import {
@@ -39,6 +40,8 @@ import {
   Link2,
   ZoomIn,
   Maximize2,
+  Scale,
+  Scissors,
 } from 'lucide-react';
 import { ProductImageLightbox } from './ProductImageLightbox';
 import {
@@ -65,6 +68,7 @@ import {
   findProductByUrlRef,
 } from '../../utils/productLinks';
 import { MercadoLibreTrustBadge } from './MercadoLibreTrustBadge';
+import { SeatCoverTrackerSection } from './SeatCoverTrackerSection';
 const CustomerPendingAccountsModal = lazy(() =>
   import('../modals/CustomerPendingAccountsModal').then((m) => ({
     default: m.CustomerPendingAccountsModal,
@@ -476,6 +480,16 @@ export const Storefront: React.FC<StorefrontProps> = ({ onOpenCart }) => {
                 >
                   <CreditCard className="w-4 h-4 text-amber-400 shrink-0" />
                   <span>Cuentas Pendientes por Pagar</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    document.getElementById('rastreo-forro')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                  }}
+                  className="px-4 py-2.5 rounded-lg bg-purple-600/90 hover:bg-purple-500 text-white border border-purple-400/40 font-semibold text-sm transition-colors backdrop-blur-xs flex items-center gap-2 cursor-pointer whitespace-nowrap shrink-0"
+                >
+                  <Scissors className="w-4 h-4 text-purple-100 shrink-0" />
+                  <span>Rastrear mi Forro (Cédula)</span>
                 </button>
                 <button
                   type="button"
@@ -1108,6 +1122,20 @@ export const Storefront: React.FC<StorefrontProps> = ({ onOpenCart }) => {
                           {compatibilityText}
                         </p>
                       )}
+                      {formatProductWeight(product) && (
+                        <p
+                          title={`Peso aproximado: ${formatProductWeight(product)}`}
+                          className="mt-0.5 inline-flex items-center gap-1 text-[10px] sm:text-[11px] font-medium text-slate-600 leading-tight"
+                        >
+                          <Scale className="w-3 h-3 text-sky-600 shrink-0" />
+                          <span>
+                            Peso:{' '}
+                            <strong className="font-mono font-semibold text-slate-800">
+                              {formatProductWeight(product)}
+                            </strong>
+                          </span>
+                        </p>
+                      )}
                     </div>
 
                     {/* Dual Pricing ($ USD and Bs.), Compact Wholesale Tiers & 2 Action Buttons */}
@@ -1433,6 +1461,9 @@ export const Storefront: React.FC<StorefrontProps> = ({ onOpenCart }) => {
             </div>
           </div>
         </section>
+
+        {/* Seat Cover Production & Shipping Tracker by Cédula */}
+        <SeatCoverTrackerSection />
 
         {/* Workshop Services Highlight */}
         <section className="mt-12 bg-slate-900 text-white rounded-2xl overflow-hidden shadow-xl border border-slate-800">
@@ -1830,6 +1861,29 @@ export const Storefront: React.FC<StorefrontProps> = ({ onOpenCart }) => {
                             </div>
                           )}
                         </div>
+
+                        {formatProductWeight(selectedProduct) && (
+                          <div>
+                            <span className="text-xs font-semibold text-slate-500 uppercase block">
+                              Peso del Artículo
+                            </span>
+                            <div className="mt-0.5 flex flex-wrap items-center justify-between gap-2 bg-sky-50/70 border border-sky-200 px-2.5 py-2 rounded-lg text-xs">
+                              <span className="inline-flex items-center gap-1.5 font-bold text-slate-900">
+                                <Scale className="w-4 h-4 text-sky-600 shrink-0" />
+                                <span className="font-mono">{formatProductWeight(selectedProduct)}</span>
+                                <span className="text-[11px] font-normal text-slate-500">
+                                  ({selectedUnitInfo.customerLabel.toLowerCase()})
+                                </span>
+                              </span>
+                              {safeQty > 1 && formatProductWeight(selectedProduct, safeQty) && (
+                                <span className="text-[11px] font-semibold text-sky-800 font-mono">
+                                  Total ({safeQty} {selectedUnitInfo.pluralShort}):{' '}
+                                  {formatProductWeight(selectedProduct, safeQty)}
+                                </span>
+                              )}
+                            </div>
+                          </div>
+                        )}
 
                         <div>
                           <span className="text-xs font-semibold text-slate-500 uppercase block">Compatibilidad</span>

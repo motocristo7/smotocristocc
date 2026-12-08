@@ -329,6 +329,12 @@ export function sanitizeProductForPublic(product: Product): Product {
       ? { imageUrls: product.imageUrls }
       : {}),
     barcode: product.barcode,
+    ...(typeof product.weight === 'number' && Number.isFinite(product.weight) && product.weight > 0
+      ? {
+          weight: product.weight,
+          weightUnit: product.weightUnit === 'g' ? 'g' : 'kg',
+        }
+      : {}),
     featured: product.featured,
     ...(Array.isArray(product.wholesaleTiers) && product.wholesaleTiers.length > 0
       ? { wholesaleTiers: product.wholesaleTiers }
@@ -367,6 +373,12 @@ export function serializePublicProductForApi(product: Record<string, any>, bcvRa
       ? { imageUrls: product.imageUrls }
       : {}),
     barcode: product.barcode || '',
+    ...(typeof product.weight === 'number' && Number.isFinite(product.weight) && product.weight > 0
+      ? {
+          weight: product.weight,
+          weightUnit: product.weightUnit === 'g' ? 'g' : 'kg',
+        }
+      : {}),
     featured: Boolean(product.featured),
     ...(Array.isArray(product.wholesaleTiers) && product.wholesaleTiers.length > 0
       ? { wholesaleTiers: product.wholesaleTiers }

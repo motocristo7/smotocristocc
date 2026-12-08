@@ -10,6 +10,8 @@ import {
   PRODUCT_UNIT_OF_MEASURE_OPTIONS,
   getProductUnitInfo,
   isPresetUnitOfMeasure,
+  ProductWeightUnit,
+  formatProductWeight,
 } from '../../types';
 import { formatUSD, formatBs } from '../../utils/whatsapp';
 import {
@@ -52,6 +54,7 @@ import {
   Clock,
   Percent,
   Ruler,
+  Scale,
 } from 'lucide-react';
 import {
   normalizeImageUrl,
@@ -169,6 +172,8 @@ export const InventoryView: React.FC = () => {
     compatibility: '',
     modelCategories: [] as string[],
     warehouseLocation: '',
+    weight: '',
+    weightUnit: 'kg' as ProductWeightUnit,
     imageUrl: '',
     imageUrls: [] as string[],
     wholesaleTiers: [] as WholesaleDiscountTier[],
@@ -418,6 +423,11 @@ export const InventoryView: React.FC = () => {
       compatibility: product.compatibility,
       modelCategories: Array.isArray(product.modelCategories) ? [...product.modelCategories] : [],
       warehouseLocation: product.warehouseLocation || '',
+      weight:
+        typeof product.weight === 'number' && Number.isFinite(product.weight) && product.weight > 0
+          ? String(product.weight)
+          : '',
+      weightUnit: (product.weightUnit === 'g' ? 'g' : 'kg') as ProductWeightUnit,
       imageUrl: existingImages[0] || '',
       imageUrls: existingImages,
       wholesaleTiers: normalizeWholesaleTiers(product.wholesaleTiers),
@@ -848,6 +858,17 @@ export const InventoryView: React.FC = () => {
 
     const sanitizedBarcode = formData.barcode.trim() || undefined;
     const sanitizedLocation = formData.warehouseLocation.trim() || undefined;
+    const parsedWeightRaw = parseFloat(String(formData.weight || '').replace(',', '.'));
+    const sanitizedWeight =
+      Number.isFinite(parsedWeightRaw) && parsedWeightRaw > 0
+        ? Math.round(parsedWeightRaw * 1000) / 1000
+        : undefined;
+    const sanitizedWeightUnit: ProductWeightUnit | undefined =
+      sanitizedWeight !== undefined
+        ? formData.weightUnit === 'g'
+          ? 'g'
+          : 'kg'
+        : undefined;
 
     const finalCostDivisas = round2(Math.max(0, Number(formData.costPrice) || 0));
     const finalSalePriceUsdBcv = round4(Math.max(0, Number(formData.salePrice) || 0));
@@ -895,6 +916,8 @@ export const InventoryView: React.FC = () => {
           ? formData.modelCategories
           : [],
       warehouseLocation: sanitizedLocation,
+      weight: sanitizedWeight,
+      weightUnit: sanitizedWeightUnit,
       imageUrl: finalImageUrl,
       imageUrls: finalImageUrls,
       wholesaleTiers: normalizeWholesaleTiers(formData.wholesaleTiers),
@@ -1395,7 +1418,7 @@ export const InventoryView: React.FC = () => {
 
         {/* Column Header Guide (Desktop, zero horizontal overflow) */}
         <div className="hidden lg:grid lg:grid-cols-12 gap-3 px-4 py-2 bg-slate-50/70 border-b border-slate-200 text-[10px] font-bold uppercase tracking-wider text-slate-500">
-          <div className="lg:col-span-5">Artículo, Descripción, Categoría, Ubicación y Modelos</div>
+          <div className="lg:col-span-5">Artículo, Descripción, Categoría, Peso, Ubicación y Modelos</div>
           <div className="lg:col-span-4 grid grid-cols-3 gap-2 text-right">
             <span>Costo Divisas</span>
             <span className="text-emerald-800">Venta BCV (Tienda)</span>
@@ -1533,6 +1556,18 @@ export const InventoryView: React.FC = () => {
                               <span className="inline-flex items-center gap-0.5 font-mono font-semibold text-amber-800">
                                 <MapPin className="w-3 h-3 text-amber-600 shrink-0" />
                                 {product.warehouseLocation}
+                              </span>
+                            </>
+                          )}
+                          {formatProductWeight(product) && (
+                            <>
+                              <span aria-hidden="true" className="text-slate-300">·</span>
+                              <span
+                                className="inline-flex items-center gap-0.5 font-mono font-semibold text-sky-800"
+                                title="Peso del artículo (visible en tienda online)"
+                              >
+                                <Scale className="w-3 h-3 text-sky-600 shrink-0" />
+                                <span>{formatProductWeight(product)}</span>
                               </span>
                             </>
                           )}
@@ -2141,6 +2176,49 @@ export const InventoryView: React.FC = () => {
                     placeholder="Ej. Estante A-3, Gaveta 2, Vitrina 1"
                     className="w-full p-2.5 rounded-lg border border-slate-200 bg-slate-50 focus:bg-white focus:border-amber-500"
                   />
+                </div>
+
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1 flex items-center gap-1.5">
+                    <Scale className="w-3.5 h-3.5 text-sky-600" />
+                    <span>Peso del Artículo</span>
+                    <span className="text-[10px] font-normal text-slate-400">(Visible en tienda)</span>
+                  </label>
+                  <div className="flex items-stretch gap-1.5">
+                    <input
+                      type="number"
+                      step="any"
+                      min="0"
+                      value={formData.weight}
+                      onChange={(e) => setFormData({ ...formData, weight: e.target.value })}
+                      placeholder={formData.weightUnit === 'g' ? 'Ej. 350' : 'Ej. 1.25'}
+                      className="flex-1 min-w-0 p-2.5 rounded-lg border border-slate-200 bg-slate-50 focus:bg-white focus:border-sky-500 font-mono"
+                    />
+                    <div className="inline-flex rounded-lg border border-slate-200 bg-slate-100 p-0.5 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => setFormData({ ...formData, weightUnit: 'kg' })}
+                        className={`px-2.5 py-1.5 rounded-md text-xs font-bold transition-colors cursor-pointer ${
+                          formData.weightUnit === 'kg'
+                            ? 'bg-sky-600 text-white shadow-2xs'
+                            : 'text-slate-600 hover:text-slate-900'
+                        }`}
+                      >
+                        kg
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setFormData({ ...formData, weightUnit: 'g' })}
+                        className={`px-2.5 py-1.5 rounded-md text-xs font-bold transition-colors cursor-pointer ${
+                          formData.weightUnit === 'g'
+                            ? 'bg-sky-600 text-white shadow-2xs'
+                            : 'text-slate-600 hover:text-slate-900'
+                        }`}
+                      >
+                        g
+                      </button>
+                    </div>
+                  </div>
                 </div>
               </div>
 

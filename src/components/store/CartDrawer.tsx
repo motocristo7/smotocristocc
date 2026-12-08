@@ -9,6 +9,7 @@ import {
   DEFAULT_PRODUCTION_TIME_LABEL,
   DEFAULT_PRODUCTION_TIME_NOTE,
   getProductUnitInfo,
+  formatProductWeight,
 } from '../../types';
 import { VENEZUELA_LOCATIONS } from '../../data/venezuela';
 import {
@@ -33,6 +34,7 @@ import {
   User,
   Clock,
   Percent,
+  Scale,
 } from 'lucide-react';
 import {
   normalizeImageUrl,
@@ -344,6 +346,8 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({ isOpen, onClose, initial
                               {productTracksInventory(item.product)
                                 ? `Stock: ${item.product.stock} ${unitInfo.pluralShort}`
                                 : `Bajo pedido (${item.product.productionTimeLabel || DEFAULT_PRODUCTION_TIME_LABEL})`}
+                              {formatProductWeight(item.product) &&
+                                ` · Peso: ${formatProductWeight(item.product)}`}
                             </span>
 
                             {hasWholesale && (
@@ -424,6 +428,35 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({ isOpen, onClose, initial
                       </div>
                     </div>
                   )}
+
+                  {(() => {
+                    const totalWeightGrams = cart.reduce((acc, item) => {
+                      const w = Number(item.product.weight);
+                      if (!Number.isFinite(w) || w <= 0) return acc;
+                      const unitMultiplier = item.product.weightUnit === 'g' ? 1 : 1000;
+                      return acc + w * unitMultiplier * (Number(item.quantity) || 1);
+                    }, 0);
+                    if (totalWeightGrams <= 0) return null;
+                    const formattedTotalWeight =
+                      totalWeightGrams >= 1000
+                        ? `${Number((totalWeightGrams / 1000).toFixed(2)).toLocaleString('es-VE', {
+                            maximumFractionDigits: 2,
+                          })} kg`
+                        : `${Number(totalWeightGrams.toFixed(1)).toLocaleString('es-VE', {
+                            maximumFractionDigits: 1,
+                          })} g`;
+                    return (
+                      <div className="rounded-xl bg-sky-50 border border-sky-200 px-3 py-2 flex items-center justify-between gap-2 text-xs">
+                        <span className="inline-flex items-center gap-1.5 font-semibold text-sky-950">
+                          <Scale className="w-3.5 h-3.5 text-sky-600 shrink-0" />
+                          <span>Peso total estimado</span>
+                        </span>
+                        <span className="font-mono font-bold text-sky-900 tabular-nums">
+                          {formattedTotalWeight}
+                        </span>
+                      </div>
+                    );
+                  })()}
 
                   <div className="pt-2 flex justify-between text-xs text-slate-500">
                     <button

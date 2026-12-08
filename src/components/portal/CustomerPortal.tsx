@@ -1,8 +1,9 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { useApp } from '../../context/AppContext';
 import { formatUSD, formatBs, sanitizePhone, buildInvoiceWhatsAppMessage, buildServiceStatusWhatsAppMessage } from '../../utils/whatsapp';
-import { ServiceOrderStatus, Sale, ServiceOrder, isSaleWithCredit } from '../../types';
+import { ServiceOrderStatus, Sale, ServiceOrder, isSaleWithCredit, isSeatCoverOrder } from '../../types';
 import { downloadInvoicePDF, downloadServiceOrderPDF } from '../../utils/pdfInvoice';
+import { SeatCoverProgressCard } from '../store/SeatCoverTrackerSection';
 import {
   Search,
   Phone,
@@ -361,6 +362,17 @@ export const CustomerPortal: React.FC = () => {
                   </div>
                 ) : (
                   matchingServices.map((order) => {
+                    if (isSeatCoverOrder(order)) {
+                      return (
+                        <SeatCoverProgressCard
+                          key={order.id}
+                          order={order}
+                          whatsappPhone={settings.whatsapp}
+                          businessName={settings.commercialName}
+                        />
+                      );
+                    }
+
                     const statusInfo = getStatusBadge(order.status);
                     const rate = order.bcvRate || settings.bcvRate;
                     const totalBs = order.totalCostBs || order.totalCost * rate;

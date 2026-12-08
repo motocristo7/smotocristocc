@@ -3,8 +3,10 @@ import { useApp } from '../../context/AppContext';
 import {
   ServiceOrder,
   SEAT_COVER_CHANNEL_LABELS,
+  ShippingAgencyLinkPreset,
   isSeatCoverOrder,
   deriveSeatCoverStage,
+  sanitizeShippingTrackingUrl,
 } from '../../types';
 import {
   getDisplayImageUrl,
@@ -13,6 +15,8 @@ import {
   getGuideDownloadOrViewUrl,
 } from '../../utils/imageUrl';
 import { sanitizePhone } from '../../utils/whatsapp';
+import { copyTextToClipboard } from '../../utils/productLinks';
+import { ShipmentTrackingCard } from '../shared/ShipmentTrackingModule';
 import {
   Scissors,
   Search,
@@ -33,6 +37,8 @@ import {
   Sparkles,
   PackageCheck,
   MapPin,
+  Copy,
+  Check,
 } from 'lucide-react';
 
 function normalizeDocDigits(raw?: string | null): string {
@@ -61,14 +67,25 @@ interface SeatCoverProgressCardProps {
   order: ServiceOrder;
   whatsappPhone?: string;
   businessName?: string;
+  agencyPresets?: ShippingAgencyLinkPreset[];
 }
 
 export const SeatCoverProgressCard: React.FC<SeatCoverProgressCardProps> = ({
   order,
   whatsappPhone,
   businessName = 'Servimotos',
+  agencyPresets,
 }) => {
   const [showGuideLightbox, setShowGuideLightbox] = useState(false);
+  const [copiedGuide, setCopiedGuide] = useState(false);
+
+  const handleCopyGuide = async (guideNum: string) => {
+    const ok = await copyTextToClipboard(guideNum);
+    if (ok) {
+      setCopiedGuide(true);
+      setTimeout(() => setCopiedGuide(false), 2500);
+    }
+  };
 
   const cp = order.coverProduction || {
     purchaseChannel: 'MERCADOLIBRE' as const,
@@ -276,29 +293,81 @@ export const SeatCoverProgressCard: React.FC<SeatCoverProgressCardProps> = ({
           </div>
         </div>
 
-        {/* Shipping Info, Guide Photo & Tracking Link */}
+        {/* Shipping Info, 5-Step Tracking Progress Bar, Guide Photo & Tracking Link */}
         <div className="p-4 sm:p-5 space-y-3 text-xs">
           {isShipping ? (
-            <div className="rounded-xl border border-sky-200 bg-sky-50/70 p-3.5 space-y-3">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex flex-wrap items-center gap-2">
-                  <span className="font-extrabold text-sky-950 inline-flex items-center gap-1.5">
-                    <Truck className="w-4 h-4 text-sky-600" />
-                    <span>Envío por {cp.shippingAgency || 'Agencia de Envíos'}</span>
-                  </span>
-                  {cp.shippingCityState && (
-                    <span className="inline-flex items-center gap-1 text-[11px] text-slate-600">
-                      <MapPin className="w-3 h-3 text-slate-400" />
-                      {cp.shippingCityState}
+            <div className="space-y-3">
+              <ShipmentTrackingCard
+                tracking={
+                  cp.shipmentTracking || {
+                    agency: cp.shippingAgency || 'ZOOM',
+                    guideNumber: cp.shippingGuideNumber || '',
+                    status: cp.isDeliveredToAgency ? 'DESPACHADO' : 'RECIBIDO_TALLER',
+                    trackingUrl: cp.shippingTrackingUrl,
+                    updatedAt: cp.deliveredToAgencyAt || order.updatedAt,
+                  }
+                }
+                fallbackAgency={cp.shippingAgency || 'ZOOM'}
+                fallbackGuideNumber={cp.shippingGuideNumber}
+                fallbackTrackingUrl={cp.shippingTrackingUrl}
+                agencyPresets={agencyPresets}
+                destinationLabel={cp.shippingCityState}
+                compact
+              />
+
+              <div className="rounded-xl border border-sky-200 bg-sky-50/70 p-3.5 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="font-extrabold text-sky-950 inline-flex items-center gap-1.5">
+                      <Truck className="w-4 h-4 text-sky-600" />
+                      <span>Comprobante y Guía ({cp.shippingAgency || 'Agencia de Envíos'})</span>
                     </span>
-                  )}
+                    {cp.shippingCityState && (
+                      <span className="inline-flex items-center gap-1 text-[11px] text-slate-600">
+                        <MapPin className="w-3 h-3 text-slate-400" />
+                        {cp.shippingCityState}
+                      </span>
+                    )}
+                  </div>
                 </div>
-                {cp.shippingGuideNumber && (
-                  <span className="font-mono font-extrabold text-xs bg-white border border-sky-300 text-sky-950 px-2.5 py-1 rounded-lg">
-                    Guía: {cp.shippingGuideNumber}
-                  </span>
-                )}
-              </div>
+
+              {/* Prominent Copyable Guide Number for Customer Tracking */}
+              {cp.shippingGuideNumber && (
+                <div className="rounded-xl bg-white border-2 border-emerald-400 p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-2xs">
+                  <div className="min-w-0">
+                    <span className="text-[10px] font-extrabold uppercase tracking-wider text-emerald-700 block">
+                      Número de Guía para Rastreo ({cp.shippingAgency || 'Agencia'})
+                    </span>
+                    <span className="font-mono font-black text-lg sm:text-xl text-slate-950 tracking-wider select-all break-all block mt-0.5">
+                      {cp.shippingGuideNumber}
+                    </span>
+                    <span className="text-[11px] text-slate-500 block mt-0.5">
+                      1. Copia este número · 2. Haz clic en <strong>Rastrear mi Envío</strong> y pégalo en la página de {cp.shippingAgency || 'la agencia'}.
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => handleCopyGuide(cp.shippingGuideNumber!)}
+                    className={`px-4 py-2.5 rounded-xl text-xs font-extrabold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer shrink-0 shadow-xs ${
+                      copiedGuide
+                        ? 'bg-emerald-600 text-white'
+                        : 'bg-slate-900 hover:bg-slate-800 text-amber-300'
+                    }`}
+                  >
+                    {copiedGuide ? (
+                      <>
+                        <Check className="w-4 h-4" />
+                        <span>¡Guía Copiada!</span>
+                      </>
+                    ) : (
+                      <>
+                        <Copy className="w-4 h-4" />
+                        <span>Copiar Guía</span>
+                      </>
+                    )}
+                  </button>
+                </div>
+              )}
 
               {cp.shippingGuidePhoto || cp.shippingTrackingUrl ? (
                 <div className="flex flex-col sm:flex-row sm:items-center gap-3 pt-2 border-t border-sky-200/80">
@@ -376,7 +445,7 @@ export const SeatCoverProgressCard: React.FC<SeatCoverProgressCardProps> = ({
 
                     {cp.shippingTrackingUrl && (
                       <a
-                        href={cp.shippingTrackingUrl}
+                        href={sanitizeShippingTrackingUrl(cp.shippingTrackingUrl)}
                         target="_blank"
                         rel="noopener noreferrer"
                         className="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl font-extrabold text-xs inline-flex items-center gap-1.5 shadow-xs"
@@ -394,6 +463,7 @@ export const SeatCoverProgressCard: React.FC<SeatCoverProgressCardProps> = ({
                     : 'Una vez que tu forro esté terminado y entregado en la agencia de envíos, aquí aparecerá la foto de tu guía y el botón directo para rastrearlo.'}
                 </p>
               )}
+              </div>
             </div>
           ) : (
             <div className="rounded-xl border border-amber-200 bg-amber-50/70 p-3 flex items-center gap-2.5 text-amber-950">
@@ -626,6 +696,7 @@ export const SeatCoverTrackerSection: React.FC = () => {
                   order={order}
                   whatsappPhone={settings.whatsapp}
                   businessName={settings.commercialName}
+                  agencyPresets={settings.shippingAgencyLinks}
                 />
               ))}
             </div>

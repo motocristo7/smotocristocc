@@ -9,6 +9,7 @@ import { fileURLToPath } from 'url';
 import crypto from 'crypto';
 import os from 'os';
 import fs from 'fs';
+import { GoogleGenAI, Type, ThinkingLevel } from '@google/genai';
 import {
   INITIAL_SETTINGS,
   INITIAL_PRODUCTS,
@@ -2906,6 +2907,323 @@ app.get('/api/image-proxy', async (req, res) => {
     }
     return res.status(422).json({
       error: err?.message || 'No se pudo obtener la imagen desde el enlace proporcionado.',
+    });
+  }
+});
+
+function isPdfBuffer(buffer: Buffer): boolean {
+  if (!buffer || buffer.length < 5) return false;
+  // Standard PDF magic bytes "%PDF-" (allowing optional leading whitespace/BOM)
+  const header = buffer.subarray(0, 32).toString('latin1');
+  return header.includes('%PDF-');
+}
+
+function fetchAllowedGuideDocumentBuffer(
+  targetUrl: string,
+  maxRedirects = 6,
+  timeoutMs = 15000,
+  maxBytes = 15 * 1024 * 1024
+): Promise<{ buffer: Buffer; mimeType: string }> {
+  return new Promise((resolve, reject) => {
+    let parsed: URL;
+    try {
+      parsed = new URL(targetUrl);
+    } catch {
+      return reject(new Error('Enlace de documento inválido.'));
+    }
+    if (parsed.protocol !== 'https:') {
+      return reject(new Error('Solo se permiten enlaces HTTPS seguros.'));
+    }
+    const lowerHost = parsed.hostname.toLowerCase();
+    if (lowerHost === 'accounts.google.com') {
+      return reject(new PrivateDriveImageError());
+    }
+    if (!isAllowedImageProxyHost(lowerHost)) {
+      return reject(new Error('Dominio de archivo no permitido para extracción automática.'));
+    }
+
+    const req = https.get(
+      parsed.toString(),
+      {
+        headers: {
+          'User-Agent':
+            'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36',
+          Accept: 'application/pdf,image/*,*/*;q=0.8',
+          'Accept-Language': 'es-VE,es;q=0.9,en;q=0.8',
+        },
+        timeout: timeoutMs,
+      },
+      (upstream) => {
+        const status = upstream.statusCode || 0;
+        const location = upstream.headers.location;
+        if (status >= 300 && status < 400 && location) {
+          upstream.resume();
+          if (maxRedirects <= 0) {
+            return reject(new Error('Demasiadas redirecciones al descargar la guía.'));
+          }
+          try {
+            const nextParsed = new URL(location, parsed);
+            if (nextParsed.hostname.toLowerCase() === 'accounts.google.com') {
+              return reject(new PrivateDriveImageError());
+            }
+            fetchAllowedGuideDocumentBuffer(nextParsed.toString(), maxRedirects - 1, timeoutMs, maxBytes)
+              .then(resolve)
+              .catch(reject);
+          } catch {
+            reject(new Error('Redirección inválida al descargar la guía.'));
+          }
+          return;
+        }
+
+        if (status < 200 || status >= 300) {
+          upstream.resume();
+          return reject(new Error(`HTTP ${status}`));
+        }
+
+        const chunks: Buffer[] = [];
+        let totalBytes = 0;
+        upstream.on('data', (chunk: Buffer) => {
+          totalBytes += chunk.length;
+          if (totalBytes > maxBytes) {
+            upstream.destroy();
+            reject(new Error('El archivo excede el tamaño máximo permitido (15 MB).'));
+            return;
+          }
+          chunks.push(chunk);
+        });
+        upstream.on('end', () => {
+          const buffer = Buffer.concat(chunks);
+          if (isPdfBuffer(buffer)) {
+            return resolve({ buffer, mimeType: 'application/pdf' });
+          }
+          const imgMime = detectImageMimeFromBuffer(buffer);
+          if (imgMime) {
+            return resolve({ buffer, mimeType: imgMime });
+          }
+          const headText = buffer.subarray(0, 600).toString('utf8').toLowerCase();
+          if (
+            headText.includes('<html') &&
+            (headText.includes('accounts.google.com') ||
+              headText.includes('servicelogin') ||
+              headText.includes('access denied'))
+          ) {
+            return reject(new PrivateDriveImageError());
+          }
+          return reject(new Error('El enlace no devolvió un archivo PDF ni una imagen válida.'));
+        });
+        upstream.on('error', reject);
+      }
+    );
+    req.on('timeout', () => {
+      req.destroy();
+      reject(new Error('Tiempo de espera agotado al descargar la guía.'));
+    });
+    req.on('error', reject);
+  });
+}
+
+async function fetchGuideDocumentFromUrl(rawUrl: string): Promise<{ buffer: Buffer; mimeType: string }> {
+  const cleanUrl = rawUrl.trim().split('#')[0];
+  if (isDriveHostForServer(cleanUrl)) {
+    const fileId = extractDriveIdForServer(cleanUrl);
+    if (!fileId) {
+      throw new Error('No se encontró el identificador del archivo en el enlace de Google Drive.');
+    }
+    const resourceKey = extractDriveResourceKeyForServer(cleanUrl);
+    const rk = resourceKey ? `&resourcekey=${encodeURIComponent(resourceKey)}` : '';
+    const candidates = [
+      `https://drive.usercontent.google.com/download?id=${fileId}&export=download&confirm=t${rk}`,
+      `https://drive.google.com/uc?export=download&id=${fileId}${rk}`,
+      `https://lh3.googleusercontent.com/d/${fileId}=w1600`,
+    ];
+    let lastError: unknown = null;
+    for (const candidate of candidates) {
+      try {
+        return await fetchAllowedGuideDocumentBuffer(candidate);
+      } catch (err) {
+        lastError = err;
+        if (err instanceof PrivateDriveImageError) {
+          throw err;
+        }
+      }
+    }
+    throw lastError instanceof Error
+      ? lastError
+      : new Error('No se pudo descargar la guía desde Google Drive.');
+  }
+  return fetchAllowedGuideDocumentBuffer(cleanUrl);
+}
+
+// Server-side shipping guide number extractor (PDF or Image) powered by Gemini API
+app.post('/api/extract-shipping-guide', async (req, res) => {
+  try {
+    const apiKey = (process.env.GEMINI_API_KEY || '').trim();
+    if (!apiKey) {
+      return res.status(503).json({
+        success: false,
+        error:
+          'No está configurada la clave GEMINI_API_KEY en el servidor (Settings → Secrets). Puedes escribir el número de guía manualmente.',
+      });
+    }
+
+    const body = typeof req.body === 'string' ? JSON.parse(req.body) : req.body || {};
+    const rawBase64 = typeof body.fileBase64 === 'string' ? body.fileBase64.trim() : '';
+    const rawMimeType = typeof body.mimeType === 'string' ? body.mimeType.trim().toLowerCase() : '';
+    const rawFileUrl = typeof body.fileUrl === 'string' ? body.fileUrl.trim() : '';
+
+    const ALLOWED_MIMES = new Set(['application/pdf', 'image/jpeg', 'image/png', 'image/webp']);
+    const maxBytes = 15 * 1024 * 1024;
+
+    let fileBuffer: Buffer;
+    let resolvedMime: string;
+
+    if (rawBase64) {
+      const stripped = rawBase64
+        .replace(/^data:(application\/pdf|image\/[a-zA-Z0-9.+-]+);base64,/i, '')
+        .replace(/\s+/g, '');
+      if (!stripped || !/^[A-Za-z0-9+/=]+$/.test(stripped)) {
+        return res.status(400).json({
+          success: false,
+          error: 'El contenido del archivo enviado no tiene un formato base64 válido.',
+        });
+      }
+      fileBuffer = Buffer.from(stripped, 'base64');
+      if (fileBuffer.length === 0 || fileBuffer.length > maxBytes) {
+        return res.status(413).json({
+          success: false,
+          error: 'El archivo excede el tamaño máximo permitido (15 MB).',
+        });
+      }
+      if (isPdfBuffer(fileBuffer)) {
+        resolvedMime = 'application/pdf';
+      } else {
+        const detectedImg = detectImageMimeFromBuffer(fileBuffer);
+        if (detectedImg && ALLOWED_MIMES.has(detectedImg)) {
+          resolvedMime = detectedImg;
+        } else if (ALLOWED_MIMES.has(rawMimeType)) {
+          resolvedMime = rawMimeType;
+        } else {
+          return res.status(400).json({
+            success: false,
+            error: 'Solo se admiten archivos PDF o imágenes JPG, PNG y WebP.',
+          });
+        }
+      }
+    } else if (rawFileUrl) {
+      try {
+        const fetched = await fetchGuideDocumentFromUrl(rawFileUrl);
+        fileBuffer = fetched.buffer;
+        resolvedMime = ALLOWED_MIMES.has(fetched.mimeType) ? fetched.mimeType : 'application/pdf';
+      } catch (err: any) {
+        if (err instanceof PrivateDriveImageError || err?.requiresPublicAccess) {
+          return res.status(403).json({
+            success: false,
+            requiresPublicAccess: true,
+            error: 'El archivo en Google Drive es privado. Conéctate a Google Drive o haz el archivo público.',
+          });
+        }
+        return res.status(422).json({
+          success: false,
+          error: err?.message || 'No se pudo descargar el archivo de la guía para leerlo.',
+        });
+      }
+    } else {
+      return res.status(400).json({
+        success: false,
+        error: 'Debes enviar el archivo PDF/imagen o su enlace para extraer el número de guía.',
+      });
+    }
+
+    const ai = new GoogleGenAI({
+      apiKey,
+      httpOptions: {
+        headers: {
+          'User-Agent': 'aistudio-build',
+        },
+      },
+    });
+
+    const prompt =
+      'Analiza este documento o imagen de guía de envío de encomiendas en Venezuela (ZOOM, MRW, TEALCA, Domesa, Liberty Express, etc.). ' +
+      'Extrae con total precisión el NÚMERO DE GUÍA / TRACKING que el cliente debe copiar y pegar en la web de la agencia para rastrear el paquete. ' +
+      'Reglas estrictas:\n' +
+      '1. En ZOOM busca "Nro. de Guía", "Guía", "N° Guía", "Tracking" o el número principal del código de barras del envío (suele ser numérico de 8 a 14 dígitos).\n' +
+      '2. En MRW busca "Nro. de Envío", "N° de Guía" o código principal de envío (10 a 14 dígitos).\n' +
+      '3. En TEALCA o Domesa busca "Guía", "Tracking" o número de cupón principal.\n' +
+      '4. NUNCA devuelvas la cédula de identidad (V-, E-, J-), RIF, número de teléfono (0412/0414/0424/0416/0426/0212), fecha, código postal ni número de factura/control fiscal como número de guía.\n' +
+      '5. Devuelve únicamente el código limpio sin prefijos como "Guía:" o "N°:". Si realmente no aparece ningún número de guía legible, devuelve cadena vacía "".';
+
+    const response = await ai.models.generateContent({
+      model: 'gemini-4-hydrogen',
+      contents: {
+        parts: [
+          {
+            inlineData: {
+              mimeType: resolvedMime,
+              data: fileBuffer.toString('base64'),
+            },
+          },
+          { text: prompt },
+        ],
+      },
+      config: {
+        thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+        responseMimeType: 'application/json',
+        responseSchema: {
+          type: Type.OBJECT,
+          properties: {
+            guideNumber: {
+              type: Type.STRING,
+              description:
+                'Número exacto de guía o tracking del paquete sin prefijos ni texto adicional. Cadena vacía si no se encuentra.',
+            },
+            agency: {
+              type: Type.STRING,
+              description:
+                'Nombre corto de la agencia de envíos (ZOOM, MRW, TEALCA, Domesa, Liberty Express) o cadena vacía si no se identifica.',
+            },
+            destination: {
+              type: Type.STRING,
+              description:
+                'Ciudad y/o estado de destino del envío si aparece en la guía, o cadena vacía.',
+            },
+          },
+        },
+      },
+    });
+
+    const rawJsonText = (response.text ?? '{}').trim();
+    let parsedResult: { guideNumber?: unknown; agency?: unknown; destination?: unknown } = {};
+    try {
+      parsedResult = JSON.parse(rawJsonText);
+    } catch {
+      parsedResult = {};
+    }
+
+    const cleanGuideNumber = String(parsedResult.guideNumber || '')
+      .replace(/^(gu[ií]a|nro\.?|n[°º]\.?|tracking|#|:|\s)+/i, '')
+      .trim()
+      .slice(0, 64);
+    const cleanAgency = String(parsedResult.agency || '').trim().slice(0, 40);
+    const cleanDestination = String(parsedResult.destination || '').trim().slice(0, 80);
+
+    return res.status(200).json({
+      success: true,
+      guideNumber: cleanGuideNumber,
+      agency: cleanAgency,
+      destination: cleanDestination,
+    });
+  } catch (err: any) {
+    console.warn('Error en /api/extract-shipping-guide:', err?.message || err);
+    const msg = String(err?.message || 'Error al analizar el documento de la guía.');
+    const status = msg.includes('429') || msg.includes('RESOURCE_EXHAUSTED')
+      ? 429
+      : msg.includes('403') || msg.includes('PERMISSION_DENIED')
+      ? 403
+      : 502;
+    return res.status(status).json({
+      success: false,
+      error: `No se pudo extraer automáticamente el número de guía: ${msg}`,
     });
   }
 });

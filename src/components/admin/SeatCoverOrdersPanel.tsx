@@ -6,16 +6,27 @@ import {
   SeatCoverPurchaseChannel,
   SeatCoverDeliveryMode,
   SeatCoverProductionData,
+  ShippingAgencyLinkPreset,
+  ShipmentTrackingInfo,
+  DEFAULT_SHIPPING_AGENCY_LINKS,
   SEAT_COVER_CHANNEL_LABELS,
   isSeatCoverOrder,
   deriveSeatCoverStage,
   mapSeatCoverStageToOrderStatus,
+  isLegacyZoomTrackingUrl,
+  sanitizeShippingTrackingUrl,
 } from '../../types';
 import { formatUSD, formatBs, sanitizePhone } from '../../utils/whatsapp';
 import {
   uploadImageOrPdfToGoogleDrive,
   isPdfFile,
 } from '../../services/storageService';
+import {
+  extractShippingGuideFromFile,
+  extractShippingGuideFromUrl,
+} from '../../services/shippingGuideExtractor';
+import { copyTextToClipboard } from '../../utils/productLinks';
+import { ShipmentTrackingEditor } from '../shared/ShipmentTrackingModule';
 import {
   getDisplayImageUrl,
   normalizeGuideAttachmentUrl,
@@ -54,18 +65,15 @@ import {
   Eye,
   Save,
   MapPin,
+  Settings2,
+  Copy,
+  Check,
+  ScanText,
 } from 'lucide-react';
 
 interface SeatCoverOrdersPanelProps {
   openCreateSignal?: number;
 }
-
-const AGENCY_PRESETS: Array<{ name: string; trackingBaseUrl: string }> = [
-  { name: 'MRW', trackingBaseUrl: 'https://mrwve.com/' },
-  { name: 'ZOOM', trackingBaseUrl: 'https://zoom.red/rastreo-de-envios-personas/' },
-  { name: 'TEALCA', trackingBaseUrl: 'https://www.tealca.com/rastreo/' },
-  { name: 'Domesa', trackingBaseUrl: 'https://www.domesa.com.ve/' },
-];
 
 const CHANNEL_BADGE_STYLES: Record<
   SeatCoverPurchaseChannel,
@@ -117,6 +125,7 @@ export const SeatCoverOrdersPanel: React.FC<SeatCoverOrdersPanelProps> = ({
     customers,
     technicians,
     settings,
+    updateSettings,
     createServiceOrder,
     updateServiceOrder,
     deleteServiceOrder,
@@ -125,10 +134,47 @@ export const SeatCoverOrdersPanel: React.FC<SeatCoverOrdersPanelProps> = ({
 
   const rate = settings.bcvRate;
 
+  const agencyPresets = useMemo<ShippingAgencyLinkPreset[]>(() => {
+    const source =
+      Array.isArray(settings.shippingAgencyLinks) && settings.shippingAgencyLinks.length > 0
+        ? settings.shippingAgencyLinks
+        : DEFAULT_SHIPPING_AGENCY_LINKS;
+    return source.map((ag) => ({
+      name: ag.name,
+      trackingBaseUrl: sanitizeShippingTrackingUrl(ag.trackingBaseUrl),
+    }));
+  }, [settings.shippingAgencyLinks]);
+
+  const zoomDefaultUrl = useMemo(() => {
+    const zoomPreset = agencyPresets.find((a) => a.name.trim().toUpperCase() === 'ZOOM');
+    return zoomPreset?.trackingBaseUrl || 'https://zoom.red/';
+  }, [agencyPresets]);
+
   const coverOrders = useMemo(
     () => serviceOrders.filter((order) => isSeatCoverOrder(order)),
     [serviceOrders]
   );
+
+  // One-time auto-migration: replace legacy ZOOM URL on existing saved orders with https://zoom.red/
+  const migratedZoomOrdersRef = React.useRef<Set<string>>(new Set());
+  useEffect(() => {
+    coverOrders.forEach((order) => {
+      const currentUrl = order.coverProduction?.shippingTrackingUrl;
+      if (
+        currentUrl &&
+        isLegacyZoomTrackingUrl(currentUrl) &&
+        !migratedZoomOrdersRef.current.has(order.id)
+      ) {
+        migratedZoomOrdersRef.current.add(order.id);
+        updateServiceOrder(order.id, {
+          coverProduction: {
+            ...order.coverProduction!,
+            shippingTrackingUrl: zoomDefaultUrl,
+          },
+        });
+      }
+    });
+  }, [coverOrders, updateServiceOrder, zoomDefaultUrl]);
 
   // Filters
   const [searchTerm, setSearchTerm] = useState('');
@@ -177,6 +223,8 @@ export const SeatCoverOrdersPanel: React.FC<SeatCoverOrdersPanelProps> = ({
   const [showGuidePhotoUrlInput, setShowGuidePhotoUrlInput] = useState(false);
   const [shippingTrackingUrl, setShippingTrackingUrl] = useState('');
   const [isUploadingGuidePhoto, setIsUploadingGuidePhoto] = useState(false);
+  const [isExtractingGuideModal, setIsExtractingGuideModal] = useState(false);
+  const [modalExtractNotice, setModalExtractNotice] = useState<string | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
 
   // Quick inline shipping panel for existing orders
@@ -187,6 +235,17 @@ export const SeatCoverOrdersPanel: React.FC<SeatCoverOrdersPanelProps> = ({
   const [quickGuidePhoto, setQuickGuidePhoto] = useState('');
   const [quickTrackingUrl, setQuickTrackingUrl] = useState('');
   const [quickUploadingOrderId, setQuickUploadingOrderId] = useState<string | null>(null);
+  const [extractingOrderId, setExtractingOrderId] = useState<string | null>(null);
+  const [copiedGuideOrderId, setCopiedGuideOrderId] = useState<string | null>(null);
+
+  // Quick inline tracking-link-only editor right next to "Abrir Link de Rastreo"
+  const [inlineLinkOrderId, setInlineLinkOrderId] = useState<string | null>(null);
+  const [inlineLinkDraft, setInlineLinkDraft] = useState('');
+
+  // Editable agency default tracking links modal
+  const [isAgencyLinksModalOpen, setIsAgencyLinksModalOpen] = useState(false);
+  const [agencyLinksDraft, setAgencyLinksDraft] = useState<ShippingAgencyLinkPreset[]>([]);
+  const [savingAgencyLinks, setSavingAgencyLinks] = useState(false);
 
   // Photo / PDF Lightbox & Delete confirmation
   const [lightboxPhoto, setLightboxPhoto] = useState<{
@@ -196,6 +255,85 @@ export const SeatCoverOrdersPanel: React.FC<SeatCoverOrdersPanelProps> = ({
     title: string;
   } | null>(null);
   const [confirmDeleteOrderId, setConfirmDeleteOrderId] = useState<string | null>(null);
+
+  const isKnownPresetUrl = (url: string): boolean => {
+    const clean = url.trim().toLowerCase().replace(/\/+$/, '');
+    if (!clean) return true;
+    if (isLegacyZoomTrackingUrl(url)) return true;
+    return agencyPresets.some(
+      (ag) => ag.trackingBaseUrl.trim().toLowerCase().replace(/\/+$/, '') === clean
+    );
+  };
+
+  const findPresetForAgency = (agencyName?: string): ShippingAgencyLinkPreset | null => {
+    const clean = (agencyName || '').trim().toUpperCase();
+    if (!clean) return null;
+    return (
+      agencyPresets.find(
+        (ag) =>
+          ag.name.trim().toUpperCase() === clean ||
+          clean.includes(ag.name.trim().toUpperCase()) ||
+          ag.name.trim().toUpperCase().includes(clean)
+      ) || null
+    );
+  };
+
+  const handleCopyGuideNumber = async (orderId: string, guideNumber: string) => {
+    const ok = await copyTextToClipboard(guideNumber);
+    if (ok) {
+      setCopiedGuideOrderId(orderId);
+      setTimeout(() => {
+        setCopiedGuideOrderId((curr) => (curr === orderId ? null : curr));
+      }, 2500);
+      showToast(`✓ N° de guía ${guideNumber} copiado al portapapeles.`);
+    }
+  };
+
+  const handleOpenAgencyLinksModal = () => {
+    setAgencyLinksDraft(agencyPresets.map((a) => ({ ...a })));
+    setIsAgencyLinksModalOpen(true);
+  };
+
+  const handleSaveAgencyLinks = async () => {
+    const cleaned = agencyLinksDraft
+      .map((item) => ({
+        name: item.name.trim(),
+        trackingBaseUrl: normalizeTrackingUrl(item.trackingBaseUrl),
+      }))
+      .filter((item) => item.name.length > 0 && item.trackingBaseUrl.length > 0);
+    if (cleaned.length === 0) return;
+    setSavingAgencyLinks(true);
+    try {
+      await updateSettings({ shippingAgencyLinks: cleaned });
+      setIsAgencyLinksModalOpen(false);
+      showToast('✓ Links predeterminados de agencias de envío actualizados.');
+    } finally {
+      setSavingAgencyLinks(false);
+    }
+  };
+
+  const handleSaveInlineTrackingLink = (order: ServiceOrder) => {
+    const trimmed = inlineLinkDraft.trim();
+    const nextUrl = trimmed ? normalizeTrackingUrl(trimmed) : undefined;
+    const prev: SeatCoverProductionData = order.coverProduction || {
+      purchaseChannel: 'MERCADOLIBRE',
+      deliveryMode: 'ENVIO',
+      stage: 'RECIBIDO',
+    };
+    updateServiceOrder(order.id, {
+      coverProduction: {
+        ...prev,
+        shippingTrackingUrl: nextUrl,
+      },
+    });
+    setInlineLinkOrderId(null);
+    setInlineLinkDraft('');
+    showToast(
+      nextUrl
+        ? `✓ Link de rastreo actualizado en #${order.orderNumber}`
+        : `Link de rastreo eliminado en #${order.orderNumber}`
+    );
+  };
 
   const activeTechnicians = useMemo(
     () => technicians.filter((t) => t.active !== false),
@@ -294,7 +432,10 @@ export const SeatCoverOrdersPanel: React.FC<SeatCoverOrdersPanelProps> = ({
     setShippingGuidePhoto(cp?.shippingGuidePhoto || '');
     setShippingGuidePhotoUrlInput(cp?.shippingGuidePhoto || '');
     setShowGuidePhotoUrlInput(false);
-    setShippingTrackingUrl(cp?.shippingTrackingUrl || '');
+    setShippingTrackingUrl(
+      sanitizeShippingTrackingUrl(cp?.shippingTrackingUrl, zoomDefaultUrl)
+    );
+    setModalExtractNotice(null);
     setFormError(null);
     setIsModalOpen(true);
   };
@@ -311,6 +452,31 @@ export const SeatCoverOrdersPanel: React.FC<SeatCoverOrdersPanelProps> = ({
     setShowCustomerDropdown(false);
   };
 
+  const applyExtractedInfoToModal = (extracted: {
+    guideNumber: string;
+    agency: string;
+    destination: string;
+  }) => {
+    if (extracted.guideNumber) {
+      setShippingGuideNumber(extracted.guideNumber);
+      setModalExtractNotice(`✓ N° de guía extraído automáticamente: ${extracted.guideNumber}`);
+    } else {
+      setModalExtractNotice(
+        'No se detectó un número de guía legible automáticamente. Puedes escribirlo manualmente arriba.'
+      );
+    }
+    if (extracted.agency) {
+      const matched = findPresetForAgency(extracted.agency);
+      setShippingAgency(matched ? matched.name : extracted.agency);
+      if (matched && isKnownPresetUrl(shippingTrackingUrl)) {
+        setShippingTrackingUrl(matched.trackingBaseUrl);
+      }
+    }
+    if (extracted.destination && !shippingCityState.trim()) {
+      setShippingCityState(extracted.destination);
+    }
+  };
+
   const handleModalUploadGuidePhoto = async (file?: File) => {
     if (!file) return;
     if (!file.type.startsWith('image/') && !isPdfFile(file)) {
@@ -318,24 +484,57 @@ export const SeatCoverOrdersPanel: React.FC<SeatCoverOrdersPanelProps> = ({
       return;
     }
     setIsUploadingGuidePhoto(true);
+    setIsExtractingGuideModal(true);
     setFormError(null);
-    try {
-      const url = await uploadImageOrPdfToGoogleDrive(
+    setModalExtractNotice('Subiendo archivo y extrayendo el número de guía...');
+
+    const [uploadRes, extractRes] = await Promise.allSettled([
+      uploadImageOrPdfToGoogleDrive(
         file,
         'service-orders',
         `forro_guia_${Date.now()}`,
         1280,
         0.84
-      );
-      setShippingGuidePhoto(url);
-      setShippingGuidePhotoUrlInput(url);
-    } catch (err: any) {
+      ),
+      extractShippingGuideFromFile(file),
+    ]);
+
+    if (uploadRes.status === 'fulfilled') {
+      setShippingGuidePhoto(uploadRes.value);
+      setShippingGuidePhotoUrlInput(uploadRes.value);
+    } else {
       setFormError(
-        err?.message ||
+        uploadRes.reason?.message ||
           'No se pudo subir la guía a Google Drive. Puedes pegar el enlace directo de la imagen o PDF.'
       );
+    }
+
+    if (extractRes.status === 'fulfilled') {
+      applyExtractedInfoToModal(extractRes.value);
+    } else {
+      setModalExtractNotice(
+        extractRes.reason?.message ||
+          'Guía subida. No se pudo leer el número automáticamente; puedes escribirlo manualmente.'
+      );
+    }
+
+    setIsUploadingGuidePhoto(false);
+    setIsExtractingGuideModal(false);
+  };
+
+  const handleModalExtractFromAttachedGuide = async () => {
+    if (!shippingGuidePhoto.trim()) return;
+    setIsExtractingGuideModal(true);
+    setModalExtractNotice('Leyendo documento para extraer el número de guía...');
+    try {
+      const extracted = await extractShippingGuideFromUrl(shippingGuidePhoto);
+      applyExtractedInfoToModal(extracted);
+    } catch (err: any) {
+      setModalExtractNotice(
+        err?.message || 'No se pudo extraer automáticamente. Escribe el número de guía manualmente.'
+      );
     } finally {
-      setIsUploadingGuidePhoto(false);
+      setIsExtractingGuideModal(false);
     }
   };
 
@@ -410,6 +609,22 @@ export const SeatCoverOrdersPanel: React.FC<SeatCoverOrdersPanelProps> = ({
       shippingTrackingUrl:
         deliveryMode === 'ENVIO' && shippingTrackingUrl.trim()
           ? normalizeTrackingUrl(shippingTrackingUrl)
+          : undefined,
+      shipmentTracking:
+        deliveryMode === 'ENVIO'
+          ? {
+              ...(prevCp?.shipmentTracking || {
+                agency: (shippingAgency.trim() || 'ZOOM').toUpperCase(),
+                guideNumber: shippingGuideNumber.trim(),
+                status: resolvedAgencyDelivered ? 'DESPACHADO' : 'RECIBIDO_TALLER',
+              }),
+              agency: (shippingAgency.trim() || prevCp?.shipmentTracking?.agency || 'ZOOM').toUpperCase(),
+              guideNumber: shippingGuideNumber.trim(),
+              trackingUrl: shippingTrackingUrl.trim()
+                ? normalizeTrackingUrl(shippingTrackingUrl)
+                : prevCp?.shipmentTracking?.trackingUrl,
+              updatedAt: now,
+            }
           : undefined,
     };
 
@@ -588,7 +803,9 @@ export const SeatCoverOrdersPanel: React.FC<SeatCoverOrdersPanelProps> = ({
     setQuickCityState(cp?.shippingCityState || '');
     setQuickGuideNumber(cp?.shippingGuideNumber || '');
     setQuickGuidePhoto(cp?.shippingGuidePhoto || '');
-    setQuickTrackingUrl(cp?.shippingTrackingUrl || '');
+    setQuickTrackingUrl(
+      sanitizeShippingTrackingUrl(cp?.shippingTrackingUrl, zoomDefaultUrl)
+    );
   };
 
   const handleQuickUploadGuidePhoto = async (order: ServiceOrder, file?: File) => {
@@ -599,33 +816,83 @@ export const SeatCoverOrdersPanel: React.FC<SeatCoverOrdersPanelProps> = ({
     }
     const uploadingPdf = isPdfFile(file);
     setQuickUploadingOrderId(order.id);
+    setExtractingOrderId(order.id);
     try {
-      const url = await uploadImageOrPdfToGoogleDrive(
-        file,
-        'service-orders',
-        `forro_${order.orderNumber || order.id}_guia`,
-        1280,
-        0.84
-      );
-      if (quickShippingOrderId === order.id) {
-        setQuickGuidePhoto(url);
+      const [uploadRes, extractRes] = await Promise.allSettled([
+        uploadImageOrPdfToGoogleDrive(
+          file,
+          'service-orders',
+          `forro_${order.orderNumber || order.id}_guia`,
+          1280,
+          0.84
+        ),
+        extractShippingGuideFromFile(file),
+      ]);
+
+      if (uploadRes.status !== 'fulfilled') {
+        throw uploadRes.reason;
       }
+
+      const url = uploadRes.value;
+      const extracted = extractRes.status === 'fulfilled' ? extractRes.value : null;
+
       const prev: SeatCoverProductionData = order.coverProduction || {
         purchaseChannel: 'MERCADOLIBRE',
         deliveryMode: 'ENVIO',
         stage: 'RECIBIDO',
       };
+
+      const matchedPreset = extracted?.agency ? findPresetForAgency(extracted.agency) : null;
+      const resolvedAgency =
+        matchedPreset?.name || extracted?.agency || prev.shippingAgency || 'MRW';
+      const resolvedGuideNumber = extracted?.guideNumber || prev.shippingGuideNumber;
+      const resolvedCity = prev.shippingCityState || extracted?.destination || undefined;
+      const resolvedTracking =
+        matchedPreset && isKnownPresetUrl(prev.shippingTrackingUrl || '')
+          ? matchedPreset.trackingBaseUrl
+          : prev.shippingTrackingUrl;
+
+      if (quickShippingOrderId === order.id) {
+        setQuickGuidePhoto(url);
+        if (resolvedGuideNumber) setQuickGuideNumber(resolvedGuideNumber);
+        if (resolvedAgency) setQuickAgency(resolvedAgency);
+        if (resolvedCity) setQuickCityState(resolvedCity);
+        if (resolvedTracking) setQuickTrackingUrl(resolvedTracking);
+      }
+
       const updatedCp: SeatCoverProductionData = {
         ...prev,
         deliveryMode: 'ENVIO',
         shippingGuidePhoto: url,
+        shippingAgency: resolvedAgency,
+        shippingGuideNumber: resolvedGuideNumber || undefined,
+        shippingCityState: resolvedCity,
+        shippingTrackingUrl: resolvedTracking,
+        shipmentTracking: {
+          ...(prev.shipmentTracking || {
+            agency: resolvedAgency,
+            guideNumber: resolvedGuideNumber || '',
+            status: prev.isDeliveredToAgency ? 'DESPACHADO' : 'RECIBIDO_TALLER',
+          }),
+          agency: resolvedAgency,
+          guideNumber: resolvedGuideNumber || prev.shipmentTracking?.guideNumber || '',
+          trackingUrl: resolvedTracking || prev.shipmentTracking?.trackingUrl,
+          updatedAt: new Date().toISOString(),
+        },
       };
       updateServiceOrder(order.id, { coverProduction: updatedCp });
-      showToast(
-        uploadingPdf
-          ? `✓ Guía PDF guardada para la orden #${order.orderNumber}`
-          : `✓ Foto de guía guardada para la orden #${order.orderNumber}`
-      );
+
+      if (extracted?.guideNumber) {
+        showToast(
+          `✓ ${uploadingPdf ? 'Guía PDF' : 'Foto'} guardada · N° de guía extraído: ${extracted.guideNumber}`
+        );
+      } else {
+        showToast(
+          uploadingPdf
+            ? `✓ Guía PDF guardada para la orden #${order.orderNumber}`
+            : `✓ Foto de guía guardada para la orden #${order.orderNumber}`
+        );
+      }
     } catch (err: any) {
       showToast(
         err?.message ||
@@ -633,6 +900,69 @@ export const SeatCoverOrdersPanel: React.FC<SeatCoverOrdersPanelProps> = ({
       );
     } finally {
       setQuickUploadingOrderId(null);
+      setExtractingOrderId(null);
+    }
+  };
+
+  const handleExtractGuideFromExistingOrder = async (order: ServiceOrder) => {
+    const guideUrl = order.coverProduction?.shippingGuidePhoto;
+    if (!guideUrl) return;
+    setExtractingOrderId(order.id);
+    try {
+      const extracted = await extractShippingGuideFromUrl(guideUrl);
+      if (!extracted.guideNumber) {
+        showToast(
+          `No se detectó un número de guía legible en #${order.orderNumber}. Puedes escribirlo en "Guía y Link de Rastreo".`
+        );
+        return;
+      }
+      const prev: SeatCoverProductionData = order.coverProduction || {
+        purchaseChannel: 'MERCADOLIBRE',
+        deliveryMode: 'ENVIO',
+        stage: 'RECIBIDO',
+      };
+      const matchedPreset = extracted.agency ? findPresetForAgency(extracted.agency) : null;
+      const resolvedAgency =
+        matchedPreset?.name || extracted.agency || prev.shippingAgency || 'MRW';
+      const resolvedTracking =
+        matchedPreset && isKnownPresetUrl(prev.shippingTrackingUrl || '')
+          ? matchedPreset.trackingBaseUrl
+          : prev.shippingTrackingUrl;
+
+      const updatedCp: SeatCoverProductionData = {
+        ...prev,
+        shippingGuideNumber: extracted.guideNumber,
+        shippingAgency: resolvedAgency,
+        shippingCityState: prev.shippingCityState || extracted.destination || undefined,
+        shippingTrackingUrl: resolvedTracking,
+        shipmentTracking: {
+          ...(prev.shipmentTracking || {
+            agency: resolvedAgency,
+            guideNumber: extracted.guideNumber,
+            status: prev.isDeliveredToAgency ? 'DESPACHADO' : 'RECIBIDO_TALLER',
+          }),
+          agency: resolvedAgency,
+          guideNumber: extracted.guideNumber,
+          trackingUrl: resolvedTracking || prev.shipmentTracking?.trackingUrl,
+          updatedAt: new Date().toISOString(),
+        },
+      };
+      updateServiceOrder(order.id, { coverProduction: updatedCp });
+
+      if (quickShippingOrderId === order.id) {
+        setQuickGuideNumber(extracted.guideNumber);
+        setQuickAgency(resolvedAgency);
+        if (updatedCp.shippingCityState) setQuickCityState(updatedCp.shippingCityState);
+        if (resolvedTracking) setQuickTrackingUrl(resolvedTracking);
+      }
+      showToast(`✓ N° de guía extraído del PDF en #${order.orderNumber}: ${extracted.guideNumber}`);
+    } catch (err: any) {
+      showToast(
+        err?.message ||
+          'No se pudo leer el PDF para extraer la guía. Puedes escribirla en "Guía y Link de Rastreo".'
+      );
+    } finally {
+      setExtractingOrderId(null);
     }
   };
 
@@ -661,6 +991,22 @@ export const SeatCoverOrdersPanel: React.FC<SeatCoverOrdersPanelProps> = ({
       sewnAt: prev.sewnAt || now,
       isDeliveredToAgency: true,
       deliveredToAgencyAt: prev.deliveredToAgencyAt || now,
+      shipmentTracking: {
+        agency: (quickAgency.trim() || 'MRW').toUpperCase(),
+        guideNumber: quickGuideNumber.trim(),
+        status:
+          prev.shipmentTracking?.status && prev.shipmentTracking.status !== 'RECIBIDO_TALLER'
+            ? prev.shipmentTracking.status
+            : 'DESPACHADO',
+        trackingUrl: quickTrackingUrl.trim()
+          ? normalizeTrackingUrl(quickTrackingUrl)
+          : prev.shipmentTracking?.trackingUrl,
+        updatedAt: now,
+        statusHistory: {
+          ...(prev.shipmentTracking?.statusHistory || {}),
+          DESPACHADO: prev.shipmentTracking?.statusHistory?.DESPACHADO || now,
+        },
+      },
     };
     nextCp.stage = deriveSeatCoverStage(nextCp);
     updateServiceOrder(order.id, {
@@ -669,6 +1015,39 @@ export const SeatCoverOrdersPanel: React.FC<SeatCoverOrdersPanelProps> = ({
     });
     setQuickShippingOrderId(null);
     showToast(`✓ Datos de envío y rastreo guardados en #${order.orderNumber}`);
+  };
+
+  const handleSaveCoverShipmentTracking = (
+    order: ServiceOrder,
+    tracking: ShipmentTrackingInfo
+  ) => {
+    const now = new Date().toISOString();
+    const prev: SeatCoverProductionData = order.coverProduction || {
+      purchaseChannel: 'MERCADOLIBRE',
+      deliveryMode: 'ENVIO',
+      stage: 'RECIBIDO',
+    };
+    const isPastTaller = tracking.status !== 'RECIBIDO_TALLER';
+    const nextCp: SeatCoverProductionData = {
+      ...prev,
+      deliveryMode: 'ENVIO',
+      shippingAgency: tracking.agency || prev.shippingAgency || 'ZOOM',
+      shippingGuideNumber: tracking.guideNumber || undefined,
+      shippingTrackingUrl: tracking.trackingUrl || prev.shippingTrackingUrl,
+      shipmentTracking: tracking,
+      isCut: isPastTaller ? true : prev.isCut,
+      cutAt: isPastTaller ? prev.cutAt || now : prev.cutAt,
+      isSewn: isPastTaller ? true : prev.isSewn,
+      sewnAt: isPastTaller ? prev.sewnAt || now : prev.sewnAt,
+      isDeliveredToAgency: isPastTaller ? true : prev.isDeliveredToAgency,
+      deliveredToAgencyAt: isPastTaller ? prev.deliveredToAgencyAt || now : prev.deliveredToAgencyAt,
+    };
+    nextCp.stage = deriveSeatCoverStage(nextCp);
+    updateServiceOrder(order.id, {
+      coverProduction: nextCp,
+      status: mapSeatCoverStageToOrderStatus(nextCp.stage),
+    });
+    showToast(`✓ Seguimiento de envío actualizado en #${order.orderNumber}`);
   };
 
   const handleNotifyCustomerWhatsApp = (order: ServiceOrder) => {
@@ -705,7 +1084,9 @@ export const SeatCoverOrdersPanel: React.FC<SeatCoverOrdersPanelProps> = ({
         lines.push(`• *N° de Guía:* ${cp.shippingGuideNumber}`);
       }
       if (cp?.shippingTrackingUrl) {
-        lines.push(`• *Link de Rastreo:* ${cp.shippingTrackingUrl}`);
+        lines.push(
+          `• *Link de Rastreo:* ${sanitizeShippingTrackingUrl(cp.shippingTrackingUrl, zoomDefaultUrl)}`
+        );
       }
     }
 
@@ -831,14 +1212,25 @@ export const SeatCoverOrdersPanel: React.FC<SeatCoverOrdersPanelProps> = ({
               Registra el cliente con su cédula y el canal de compra (MercadoLibre, Tienda Física o Tienda Online), marca cada avance (Cortado, Cosido, Entregado en Agencia) y sube la foto de la guía con el link de rastreo para que tu cliente lo consulte desde la tienda online.
             </p>
           </div>
-          <button
-            type="button"
-            onClick={openCreateModal}
-            className="px-4 py-2.5 bg-amber-400 hover:bg-amber-300 text-slate-950 font-extrabold text-xs rounded-xl shadow-sm transition-colors inline-flex items-center justify-center gap-1.5 cursor-pointer shrink-0"
-          >
-            <Plus className="w-4 h-4" />
-            <span>Nueva Orden Solo Forro</span>
-          </button>
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={handleOpenAgencyLinksModal}
+              className="px-3.5 py-2.5 bg-white/10 hover:bg-white/20 text-white border border-white/20 font-bold text-xs rounded-xl transition-colors inline-flex items-center justify-center gap-1.5 cursor-pointer"
+              title="Configurar los links de rastreo predeterminados de ZOOM, MRW, TEALCA, Domesa, etc."
+            >
+              <Settings2 className="w-4 h-4 text-amber-300" />
+              <span>Links de Agencias</span>
+            </button>
+            <button
+              type="button"
+              onClick={openCreateModal}
+              className="px-4 py-2.5 bg-amber-400 hover:bg-amber-300 text-slate-950 font-extrabold text-xs rounded-xl shadow-sm transition-colors inline-flex items-center justify-center gap-1.5 cursor-pointer"
+            >
+              <Plus className="w-4 h-4" />
+              <span>Nueva Orden Solo Forro</span>
+            </button>
+          </div>
         </div>
 
         <div className="grid grid-cols-2 sm:grid-cols-5 gap-2.5 mt-4">
@@ -1301,21 +1693,37 @@ export const SeatCoverOrdersPanel: React.FC<SeatCoverOrdersPanelProps> = ({
                   {/* Shipping Guide Photo & Tracking Link Section (when Con Envío) */}
                   {isShipping && (
                     <div className="rounded-xl border border-sky-200 bg-sky-50/60 p-3.5 space-y-3">
-                      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                      <ShipmentTrackingEditor
+                        tracking={
+                          cp.shipmentTracking || {
+                            agency: cp.shippingAgency || 'ZOOM',
+                            guideNumber: cp.shippingGuideNumber || '',
+                            status: cp.isDeliveredToAgency ? 'DESPACHADO' : 'RECIBIDO_TALLER',
+                            trackingUrl: cp.shippingTrackingUrl,
+                            updatedAt: cp.deliveredToAgencyAt || order.updatedAt,
+                          }
+                        }
+                        defaultAgency={cp.shippingAgency || 'ZOOM'}
+                        defaultGuideNumber={cp.shippingGuideNumber || ''}
+                        defaultTrackingUrl={cp.shippingTrackingUrl || ''}
+                        agencyPresets={agencyPresets}
+                        onSave={(nextTracking) =>
+                          handleSaveCoverShipmentTracking(order, nextTracking)
+                        }
+                        title={`Seguimiento de Envío · Orden #${order.orderNumber}`}
+                        compact
+                      />
+
+                      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 pt-2 border-t border-sky-200/80">
                         <div className="flex flex-wrap items-center gap-2 text-xs">
                           <span className="font-extrabold text-sky-950 inline-flex items-center gap-1.5">
                             <Truck className="w-4 h-4 text-sky-600" />
-                            <span>Envío · {cp.shippingAgency || 'Agencia por definir'}</span>
+                            <span>Comprobante / PDF de Guía · {cp.shippingAgency || 'Agencia por definir'}</span>
                           </span>
                           {cp.shippingCityState && (
                             <span className="inline-flex items-center gap-1 text-[11px] text-slate-600">
                               <MapPin className="w-3 h-3 text-slate-400" />
                               {cp.shippingCityState}
-                            </span>
-                          )}
-                          {cp.shippingGuideNumber && (
-                            <span className="font-mono font-bold text-[11px] bg-white border border-sky-200 text-sky-900 px-2 py-0.5 rounded">
-                              Guía: {cp.shippingGuideNumber}
                             </span>
                           )}
                         </div>
@@ -1359,6 +1767,100 @@ export const SeatCoverOrdersPanel: React.FC<SeatCoverOrdersPanelProps> = ({
                           </button>
                         </div>
                       </div>
+
+                      {/* Prominent Copyable Guide Number Bar (or 1-click PDF Extraction Banner) */}
+                      {!isQuickOpen && (cp.shippingGuideNumber || cp.shippingGuidePhoto) && (
+                        <div
+                          className={`rounded-xl border px-3 py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 ${
+                            cp.shippingGuideNumber
+                              ? 'bg-white border-emerald-300 shadow-2xs'
+                              : 'bg-amber-50/90 border-amber-300'
+                          }`}
+                        >
+                          {cp.shippingGuideNumber ? (
+                            <>
+                              <div className="min-w-0">
+                                <span className="text-[10px] font-extrabold uppercase tracking-wider text-emerald-700 block">
+                                  N° de Guía para Rastreo ({cp.shippingAgency || 'Agencia'})
+                                </span>
+                                <span className="font-mono font-black text-base text-slate-950 tracking-wide select-all break-all">
+                                  {cp.shippingGuideNumber}
+                                </span>
+                              </div>
+                              <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    handleCopyGuideNumber(order.id, cp.shippingGuideNumber!)
+                                  }
+                                  className={`px-3 py-1.5 rounded-lg text-xs font-extrabold inline-flex items-center gap-1.5 transition-colors cursor-pointer ${
+                                    copiedGuideOrderId === order.id
+                                      ? 'bg-emerald-600 text-white'
+                                      : 'bg-slate-900 hover:bg-slate-800 text-amber-300'
+                                  }`}
+                                >
+                                  {copiedGuideOrderId === order.id ? (
+                                    <>
+                                      <Check className="w-3.5 h-3.5" />
+                                      <span>¡Guía Copiada!</span>
+                                    </>
+                                  ) : (
+                                    <>
+                                      <Copy className="w-3.5 h-3.5" />
+                                      <span>Copiar Guía</span>
+                                    </>
+                                  )}
+                                </button>
+                                {cp.shippingGuidePhoto && (
+                                  <button
+                                    type="button"
+                                    disabled={extractingOrderId === order.id}
+                                    onClick={() => handleExtractGuideFromExistingOrder(order)}
+                                    className="px-2.5 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-lg text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer disabled:opacity-60"
+                                    title="Volver a leer el número de guía desde el PDF o foto"
+                                  >
+                                    {extractingOrderId === order.id ? (
+                                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                    ) : (
+                                      <ScanText className="w-3.5 h-3.5 text-purple-700" />
+                                    )}
+                                    <span className="hidden md:inline">Releer PDF</span>
+                                  </button>
+                                )}
+                              </div>
+                            </>
+                          ) : (
+                            <>
+                              <div className="text-xs text-amber-950">
+                                <span className="font-extrabold block">
+                                  Guía adjunta sin número extraído
+                                </span>
+                                <span className="text-[11px] text-amber-800">
+                                  Extrae el número del PDF para dejarlo listo para copiar aquí y en la tienda online.
+                                </span>
+                              </div>
+                              <button
+                                type="button"
+                                disabled={extractingOrderId === order.id}
+                                onClick={() => handleExtractGuideFromExistingOrder(order)}
+                                className="px-3 py-1.5 bg-purple-700 hover:bg-purple-800 disabled:opacity-60 text-white rounded-lg text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer shrink-0 shadow-2xs"
+                              >
+                                {extractingOrderId === order.id ? (
+                                  <>
+                                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                    <span>Extrayendo guía...</span>
+                                  </>
+                                ) : (
+                                  <>
+                                    <ScanText className="w-3.5 h-3.5 text-amber-300" />
+                                    <span>Extraer N° de Guía del PDF</span>
+                                  </>
+                                )}
+                              </button>
+                            </>
+                          )}
+                        </div>
+                      )}
 
                       {/* Preview of Guide Photo / PDF & Tracking Link */}
                       {(cp.shippingGuidePhoto || cp.shippingTrackingUrl) && !isQuickOpen && (
@@ -1436,17 +1938,102 @@ export const SeatCoverOrdersPanel: React.FC<SeatCoverOrdersPanelProps> = ({
                                 </button>
                               );
                             })()}
-                            {cp.shippingTrackingUrl && (
-                              <a
-                                href={cp.shippingTrackingUrl}
-                                target="_blank"
-                                rel="noopener noreferrer"
-                                className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-xs font-bold inline-flex items-center gap-1.5 shadow-2xs"
+                            {cp.shippingTrackingUrl && (() => {
+                              const resolvedTrackingUrl = sanitizeShippingTrackingUrl(
+                                cp.shippingTrackingUrl,
+                                zoomDefaultUrl
+                              );
+                              return (
+                                <>
+                                  <a
+                                    href={resolvedTrackingUrl}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-xs font-bold inline-flex items-center gap-1.5 shadow-2xs"
+                                    title={resolvedTrackingUrl}
+                                  >
+                                    <ExternalLink className="w-3.5 h-3.5" />
+                                    <span>Abrir Link de Rastreo</span>
+                                  </a>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      if (inlineLinkOrderId === order.id) {
+                                        setInlineLinkOrderId(null);
+                                      } else {
+                                        setInlineLinkOrderId(order.id);
+                                        setInlineLinkDraft(resolvedTrackingUrl);
+                                      }
+                                    }}
+                                    className="px-2.5 py-1.5 bg-white hover:bg-amber-50 text-slate-700 hover:text-amber-900 border border-slate-300 hover:border-amber-400 rounded-lg text-xs font-bold inline-flex items-center gap-1 cursor-pointer"
+                                    title="Editar directamente el link de rastreo de este pedido"
+                                  >
+                                    <Edit2 className="w-3 h-3 text-amber-600" />
+                                    <span>Editar Link</span>
+                                  </button>
+                                </>
+                              );
+                            })()}
+                          </div>
+                        </div>
+                      )}
+
+                      {/* Direct inline tracking link editor */}
+                      {inlineLinkOrderId === order.id && !isQuickOpen && (
+                        <div className="pt-2.5 border-t border-sky-200 space-y-2 bg-white rounded-xl p-3 border text-xs">
+                          <div className="flex items-center justify-between gap-2">
+                            <label className="font-bold text-slate-800 inline-flex items-center gap-1.5">
+                              <Link2 className="w-3.5 h-3.5 text-emerald-600" />
+                              <span>Editar Link de Rastreo (#{order.orderNumber})</span>
+                            </label>
+                            <div className="flex flex-wrap items-center gap-1">
+                              {agencyPresets.map((ag) => (
+                                <button
+                                  key={ag.name}
+                                  type="button"
+                                  onClick={() => setInlineLinkDraft(ag.trackingBaseUrl)}
+                                  className="px-2 py-0.5 text-[10px] font-bold rounded bg-slate-100 hover:bg-emerald-100 text-slate-700 hover:text-emerald-900 cursor-pointer"
+                                  title={ag.trackingBaseUrl}
+                                >
+                                  {ag.name}
+                                </button>
+                              ))}
+                            </div>
+                          </div>
+                          <div className="flex flex-col sm:flex-row gap-2">
+                            <input
+                              type="url"
+                              value={inlineLinkDraft}
+                              onChange={(e) => setInlineLinkDraft(e.target.value)}
+                              onKeyDown={(e) => {
+                                if (e.key === 'Enter') {
+                                  e.preventDefault();
+                                  handleSaveInlineTrackingLink(order);
+                                } else if (e.key === 'Escape') {
+                                  setInlineLinkOrderId(null);
+                                }
+                              }}
+                              placeholder="https://zoom.red/ o enlace de rastreo de la agencia..."
+                              autoFocus
+                              className="flex-1 p-2 rounded-lg border border-slate-300 bg-slate-50 focus:bg-white focus:border-emerald-500 font-mono text-[11px]"
+                            />
+                            <div className="flex items-center gap-1.5 shrink-0">
+                              <button
+                                type="button"
+                                onClick={() => handleSaveInlineTrackingLink(order)}
+                                className="px-3 py-2 bg-emerald-600 hover:bg-emerald-700 text-white font-bold rounded-lg inline-flex items-center gap-1 cursor-pointer"
                               >
-                                <ExternalLink className="w-3.5 h-3.5" />
-                                <span>Abrir Link de Rastreo</span>
-                              </a>
-                            )}
+                                <Save className="w-3.5 h-3.5" />
+                                <span>Guardar</span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setInlineLinkOrderId(null)}
+                                className="px-2.5 py-2 text-slate-600 hover:bg-slate-100 font-semibold rounded-lg cursor-pointer"
+                              >
+                                Cancelar
+                              </button>
+                            </div>
                           </div>
                         </div>
                       )}
@@ -1467,13 +2054,13 @@ export const SeatCoverOrdersPanel: React.FC<SeatCoverOrdersPanelProps> = ({
                                 className="w-full p-2 rounded-lg border border-slate-200 bg-slate-50"
                               />
                               <div className="flex flex-wrap gap-1 mt-1">
-                                {AGENCY_PRESETS.map((ag) => (
+                                {agencyPresets.map((ag) => (
                                   <button
                                     key={ag.name}
                                     type="button"
                                     onClick={() => {
                                       setQuickAgency(ag.name);
-                                      if (!quickTrackingUrl.trim()) {
+                                      if (isKnownPresetUrl(quickTrackingUrl)) {
                                         setQuickTrackingUrl(ag.trackingBaseUrl);
                                       }
                                     }}
@@ -1972,13 +2559,13 @@ export const SeatCoverOrdersPanel: React.FC<SeatCoverOrdersPanelProps> = ({
                         className="w-full p-2 rounded-lg border border-slate-200 bg-white"
                       />
                       <div className="flex flex-wrap gap-1 mt-1">
-                        {AGENCY_PRESETS.map((ag) => (
+                        {agencyPresets.map((ag) => (
                           <button
                             key={ag.name}
                             type="button"
                             onClick={() => {
                               setShippingAgency(ag.name);
-                              if (!shippingTrackingUrl.trim()) {
+                              if (isKnownPresetUrl(shippingTrackingUrl)) {
                                 setShippingTrackingUrl(ag.trackingBaseUrl);
                               }
                             }}
@@ -2084,18 +2671,44 @@ export const SeatCoverOrdersPanel: React.FC<SeatCoverOrdersPanelProps> = ({
                       </button>
 
                       {shippingGuidePhoto && (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setShippingGuidePhoto('');
-                            setShippingGuidePhotoUrlInput('');
-                          }}
-                          className="px-2.5 py-2 text-rose-700 hover:bg-rose-50 rounded-lg font-semibold cursor-pointer"
-                        >
-                          Quitar guía
-                        </button>
+                        <>
+                          <button
+                            type="button"
+                            disabled={isExtractingGuideModal}
+                            onClick={handleModalExtractFromAttachedGuide}
+                            className="px-3 py-2 bg-purple-700 hover:bg-purple-800 disabled:opacity-60 text-white rounded-lg font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                          >
+                            {isExtractingGuideModal ? (
+                              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                            ) : (
+                              <ScanText className="w-3.5 h-3.5 text-amber-300" />
+                            )}
+                            <span>
+                              {isExtractingGuideModal
+                                ? 'Extrayendo guía...'
+                                : 'Extraer N° de Guía del PDF'}
+                            </span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setShippingGuidePhoto('');
+                              setShippingGuidePhotoUrlInput('');
+                              setModalExtractNotice(null);
+                            }}
+                            className="px-2.5 py-2 text-rose-700 hover:bg-rose-50 rounded-lg font-semibold cursor-pointer"
+                          >
+                            Quitar guía
+                          </button>
+                        </>
                       )}
                     </div>
+
+                    {modalExtractNotice && (
+                      <div className="px-3 py-2 rounded-lg bg-purple-50 border border-purple-200 text-purple-950 text-[11px] font-semibold">
+                        {modalExtractNotice}
+                      </div>
+                    )}
 
                     {showGuidePhotoUrlInput && (
                       <div className="flex gap-2">
@@ -2242,6 +2855,134 @@ export const SeatCoverOrdersPanel: React.FC<SeatCoverOrdersPanelProps> = ({
                   referrerPolicy="no-referrer"
                 />
               )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Modal: Configurar Links Predeterminados de Agencias de Envío */}
+      {isAgencyLinksModalOpen && (
+        <div
+          className="fixed inset-0 bg-slate-950/75 backdrop-blur-xs z-[65] flex items-center justify-center p-4"
+          onClick={() => setIsAgencyLinksModalOpen(false)}
+        >
+          <div
+            className="bg-white rounded-2xl max-w-xl w-full overflow-hidden shadow-2xl border border-slate-200"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="px-5 py-4 bg-slate-900 text-white flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <Settings2 className="w-4 h-4 text-amber-400" />
+                <div>
+                  <h3 className="text-sm font-bold">Links de Rastreo por Agencia</h3>
+                  <p className="text-[11px] text-slate-300">
+                    Edita los enlaces predeterminados que se cargan al seleccionar ZOOM, MRW, TEALCA o Domesa.
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setIsAgencyLinksModalOpen(false)}
+                className="p-1 text-slate-300 hover:text-white rounded-lg cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="p-5 space-y-3 max-h-[70vh] overflow-y-auto text-xs">
+              {agencyLinksDraft.map((item, idx) => (
+                <div
+                  key={idx}
+                  className="grid grid-cols-1 sm:grid-cols-12 gap-2 items-center p-2.5 rounded-xl bg-slate-50 border border-slate-200"
+                >
+                  <div className="sm:col-span-4">
+                    <label className="block text-[10px] font-bold text-slate-500 uppercase mb-1">
+                      Agencia
+                    </label>
+                    <input
+                      type="text"
+                      value={item.name}
+                      onChange={(e) =>
+                        setAgencyLinksDraft((prev) =>
+                          prev.map((row, i) =>
+                            i === idx ? { ...row, name: e.target.value } : row
+                          )
+                        )
+                      }
+                      placeholder="Ej. ZOOM"
+                      className="w-full p-2 rounded-lg border border-slate-200 bg-white font-bold"
+                    />
+                  </div>
+                  <div className="sm:col-span-7">
+                    <label className="block text-[10px] font-bold text-slate-500 uppercase mb-1">
+                      URL de Rastreo
+                    </label>
+                    <input
+                      type="url"
+                      value={item.trackingBaseUrl}
+                      onChange={(e) =>
+                        setAgencyLinksDraft((prev) =>
+                          prev.map((row, i) =>
+                            i === idx ? { ...row, trackingBaseUrl: e.target.value } : row
+                          )
+                        )
+                      }
+                      placeholder="https://zoom.red/"
+                      className="w-full p-2 rounded-lg border border-slate-200 bg-white font-mono text-[11px]"
+                    />
+                  </div>
+                  <div className="sm:col-span-1 flex justify-end sm:pt-4">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setAgencyLinksDraft((prev) => prev.filter((_, i) => i !== idx))
+                      }
+                      disabled={agencyLinksDraft.length <= 1}
+                      className="p-1.5 text-slate-400 hover:text-rose-600 hover:bg-rose-50 disabled:opacity-30 rounded-lg cursor-pointer"
+                      title="Quitar agencia"
+                    >
+                      <Trash2 className="w-4 h-4" />
+                    </button>
+                  </div>
+                </div>
+              ))}
+
+              <button
+                type="button"
+                onClick={() =>
+                  setAgencyLinksDraft((prev) => [
+                    ...prev,
+                    { name: '', trackingBaseUrl: 'https://' },
+                  ])
+                }
+                className="w-full py-2 border border-dashed border-slate-300 hover:border-purple-400 hover:bg-purple-50/40 text-slate-700 font-bold rounded-xl inline-flex items-center justify-center gap-1.5 cursor-pointer"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                <span>Agregar otra agencia</span>
+              </button>
+            </div>
+
+            <div className="px-5 py-3.5 bg-slate-50 border-t border-slate-200 flex items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setIsAgencyLinksModalOpen(false)}
+                className="px-4 py-2 text-xs font-semibold text-slate-600 hover:bg-slate-200/70 rounded-xl cursor-pointer"
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                disabled={savingAgencyLinks}
+                onClick={handleSaveAgencyLinks}
+                className="px-4 py-2 bg-purple-700 hover:bg-purple-800 disabled:opacity-60 text-white text-xs font-bold rounded-xl inline-flex items-center gap-1.5 cursor-pointer"
+              >
+                {savingAgencyLinks ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <Save className="w-3.5 h-3.5" />
+                )}
+                <span>Guardar Links</span>
+              </button>
             </div>
           </div>
         </div>

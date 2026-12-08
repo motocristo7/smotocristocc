@@ -12,6 +12,8 @@ import {
   ServiceOrderPaymentRecord,
   getServiceOrderPaymentSummary,
   OnlineOrder,
+  ShippingAgency,
+  ShipmentTrackingInfo,
   BusinessSettings,
   SaleItem,
   ServiceOrderStatus,
@@ -514,6 +516,7 @@ interface AppContextType {
   onlineOrders: OnlineOrder[];
   placeOnlineOrder: (orderData: Omit<OnlineOrder, 'id' | 'orderCode' | 'createdAt' | 'status' | 'bcvRate' | 'totalBs'>) => OnlineOrder;
   updateOrderStatus: (id: string, status: OnlineOrderStatus) => void;
+  updateOnlineOrderShipment: (id: string, tracking: ShipmentTrackingInfo) => void;
 
   // Cart (USD)
   cart: CartItem[];
@@ -4365,9 +4368,72 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
         setFirebaseSyncStatus('synced');
       });
 
-      unsubs = [unsubCustomers, unsubServiceOrders];
+      const unsubOnlineOrders = subscribeToOnlineOrders((firestoreOrders, meta) => {
+        if (!Array.isArray(firestoreOrders)) return;
+        const delSet = new Set(deletedIdsRef.current.onlineOrders);
+        firestoreOrders.forEach((o) => {
+          if (delSet.has(o.id) || DEMO_ONLINE_ORDER_IDS.has(o.id)) {
+            removeOnlineOrderFromFirestore(o.id).catch(() => {});
+          }
+        });
+        const cleanOrders = firestoreOrders.filter(
+          (o) => !DEMO_ONLINE_ORDER_IDS.has(o.id) && !delSet.has(o.id)
+        );
+
+        const remoteById = new Map(cleanOrders.map((o) => [o.id, o]));
+        const remoteIdSet = new Set(cleanOrders.map((o) => o.id));
+        const prevSeen = seenFirestoreIdsRef.current.onlineOrders;
+        const isServerConfirmed = !meta?.fromCache && !meta?.hasPendingWrites;
+
+        setOnlineOrders((prev) => {
+          const toUpload: OnlineOrder[] = [];
+          const mergedMap = new Map<string, OnlineOrder>();
+
+          for (const ro of cleanOrders) {
+            mergedMap.set(ro.id, ro);
+          }
+
+          for (const lo of prev) {
+            if (DEMO_ONLINE_ORDER_IDS.has(lo.id) || delSet.has(lo.id)) continue;
+            const ro = remoteById.get(lo.id);
+            const localTrackTs = lo.shipmentTracking?.updatedAt || '';
+            const remoteTrackTs = ro?.shipmentTracking?.updatedAt || '';
+            const isNewerLocalTracking = Boolean(ro) && Boolean(localTrackTs) && localTrackTs > remoteTrackTs;
+
+            if (!ro) {
+              if (!isServerConfirmed || !prevSeen.has(lo.id)) {
+                mergedMap.set(lo.id, lo);
+                toUpload.push(lo);
+              }
+            } else if (isNewerLocalTracking) {
+              mergedMap.set(lo.id, lo);
+              toUpload.push(lo);
+            }
+          }
+
+          if (toUpload.length > 0 && isServerConfirmed) {
+            queueMicrotask(() => {
+              toUpload.forEach((o) => syncOnlineOrderToFirestore(o).catch(() => {}));
+            });
+          }
+
+          const merged = Array.from(mergedMap.values()).sort((a, b) =>
+            (b.createdAt || '').localeCompare(a.createdAt || '')
+          );
+          onlineOrdersRef.current = merged;
+          return merged;
+        });
+
+        if (isServerConfirmed) {
+          seenFirestoreIdsRef.current.onlineOrders = remoteIdSet;
+          firestoreSyncedFlags.current.onlineOrders = true;
+        }
+        setFirebaseSyncStatus('synced');
+      });
+
+      unsubs = [unsubCustomers, unsubServiceOrders, unsubOnlineOrders];
     } catch (err) {
-      console.warn('Error starting customers/serviceOrders Firestore listeners:', err);
+      console.warn('Error starting customers/serviceOrders/onlineOrders Firestore listeners:', err);
     }
 
     return () => {
@@ -4391,50 +4457,6 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
             .then((seq) => bumpLatestInvoiceSeq(seq))
             .catch(() => {});
         }
-
-        // Real-time online orders listener (staff-only)
-        const unsubOnlineOrders = subscribeToOnlineOrders((firestoreOrders, meta) => {
-          if (!Array.isArray(firestoreOrders)) return;
-          const delSet = new Set(deletedIdsRef.current.onlineOrders);
-          firestoreOrders.forEach((o) => {
-            if (delSet.has(o.id) || DEMO_ONLINE_ORDER_IDS.has(o.id)) {
-              removeOnlineOrderFromFirestore(o.id).catch(() => {});
-            }
-          });
-          const cleanOrders = firestoreOrders.filter(
-            (o) => !DEMO_ONLINE_ORDER_IDS.has(o.id) && !delSet.has(o.id)
-          );
-
-          const remoteIdSet = new Set(cleanOrders.map((o) => o.id));
-          const prevSeen = seenFirestoreIdsRef.current.onlineOrders;
-          const isServerConfirmed = !meta?.fromCache && !meta?.hasPendingWrites;
-
-          setOnlineOrders((prev) => {
-            const unsyncedLocal = prev.filter(
-              (o) =>
-                !DEMO_ONLINE_ORDER_IDS.has(o.id) &&
-                !delSet.has(o.id) &&
-                !remoteIdSet.has(o.id) &&
-                (!isServerConfirmed || !prevSeen.has(o.id))
-            );
-            if (unsyncedLocal.length > 0 && isServerConfirmed) {
-              queueMicrotask(() => {
-                unsyncedLocal.forEach((o) => syncOnlineOrderToFirestore(o).catch(() => {}));
-              });
-            }
-            const merged = [...cleanOrders, ...unsyncedLocal].sort((a, b) =>
-              (b.createdAt || '').localeCompare(a.createdAt || '')
-            );
-            onlineOrdersRef.current = merged;
-            return merged;
-          });
-
-          if (isServerConfirmed) {
-            seenFirestoreIdsRef.current.onlineOrders = remoteIdSet;
-            firestoreSyncedFlags.current.onlineOrders = true;
-          }
-          setFirebaseSyncStatus('synced');
-        });
 
         // 7. Real-time technicians listener
         const unsubTechnicians = subscribeToTechnicians((firestoreTechs, meta) => {
@@ -5322,7 +5344,6 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
         });
 
         staffUnsubs = [
-          unsubOnlineOrders,
           unsubTechnicians,
           unsubCommissions,
           unsubPayouts,
@@ -16653,6 +16674,36 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
     );
   };
 
+  const updateOnlineOrderShipment = (id: string, tracking: ShipmentTrackingInfo) => {
+    const normalizedAgency = tracking.agency.trim().toUpperCase();
+    const mappedAgency: ShippingAgency | undefined =
+      normalizedAgency === 'ZOOM' || normalizedAgency === 'MRW' || normalizedAgency === 'TEALCA'
+        ? (normalizedAgency as ShippingAgency)
+        : undefined;
+
+    setOnlineOrders((prev) => {
+      const next = prev.map((o) => {
+        if (o.id !== id) return o;
+        const updated: OnlineOrder = {
+          ...o,
+          shippingAgency: mappedAgency || o.shippingAgency,
+          shipmentTracking: {
+            ...tracking,
+            agency: normalizedAgency || 'ZOOM',
+            guideNumber: tracking.guideNumber.trim(),
+            updatedAt: tracking.updatedAt || new Date().toISOString(),
+          },
+        };
+        syncOnlineOrderToFirestore(updated).catch((err) =>
+          console.warn('Firestore online order shipment sync error:', err)
+        );
+        return updated;
+      });
+      onlineOrdersRef.current = next;
+      return next;
+    });
+  };
+
   // Cart operations
   const addToCart = (product: Product, quantity = 1) => {
     const tracksInv = productTracksInventory(product);
@@ -16925,6 +16976,7 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
         onlineOrders,
         placeOnlineOrder,
         updateOrderStatus,
+        updateOnlineOrderShipment,
         cart,
         addToCart,
         removeFromCart,

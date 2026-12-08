@@ -1,9 +1,10 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { useApp } from '../../context/AppContext';
 import { formatUSD, formatBs, sanitizePhone, buildInvoiceWhatsAppMessage, buildServiceStatusWhatsAppMessage } from '../../utils/whatsapp';
-import { ServiceOrderStatus, Sale, ServiceOrder, isSaleWithCredit, isSeatCoverOrder } from '../../types';
+import { ServiceOrderStatus, OnlineOrderStatus, Sale, ServiceOrder, isSaleWithCredit, isSeatCoverOrder } from '../../types';
 import { downloadInvoicePDF, downloadServiceOrderPDF } from '../../utils/pdfInvoice';
 import { SeatCoverProgressCard } from '../store/SeatCoverTrackerSection';
+import { ShipmentTrackingCard } from '../shared/ShipmentTrackingModule';
 import {
   Search,
   Phone,
@@ -21,6 +22,8 @@ import {
   TrendingUp,
   FileDown,
   CreditCard,
+  ShoppingBag,
+  Truck,
 } from 'lucide-react';
 
 export const CustomerPortal: React.FC = () => {
@@ -28,6 +31,7 @@ export const CustomerPortal: React.FC = () => {
     products,
     sales,
     serviceOrders,
+    onlineOrders,
     customers,
     settings,
     trackedPhone,
@@ -42,7 +46,7 @@ export const CustomerPortal: React.FC = () => {
   const [inputPhone, setInputPhone] = useState(
     trackedPhone || currentUser?.phone || currentUser?.documentId || ''
   );
-  const [activeTab, setActiveTab] = useState<'servicios' | 'ventas' | 'cuentas'>('servicios');
+  const [activeTab, setActiveTab] = useState<'pedidos' | 'servicios' | 'ventas' | 'cuentas'>('pedidos');
 
   useEffect(() => {
     if (currentUser?.phone) {
@@ -107,10 +111,70 @@ export const CustomerPortal: React.FC = () => {
       return (
         (cleanSearch && p && (p.includes(cleanSearch) || cleanSearch.includes(p))) ||
         (cleanSearch.length >= 5 && docDigits && docDigits === cleanSearch) ||
-        (cleanSearchAlnum && (plate.includes(cleanSearchAlnum) || docAlnum.includes(cleanSearchAlnum)))
+        (cleanSearchAlnum && (plate.includes(cleanSearchAlnum) || docAlnum.includes(cleanSearchAlnum))) ||
+        (cleanSearchAlnum.length >= 4 &&
+          (ord.coverProduction?.shippingGuideNumber || '').toLowerCase().replace(/[^a-z0-9]/g, '').includes(cleanSearchAlnum)) ||
+        (cleanSearchAlnum.length >= 4 &&
+          (ord.coverProduction?.shipmentTracking?.guideNumber || '').toLowerCase().replace(/[^a-z0-9]/g, '').includes(cleanSearchAlnum))
       );
     });
   }, [serviceOrders, matchedCustomer, cleanSearch, cleanSearchAlnum, inputPhone]);
+
+  const matchingOnlineOrders = useMemo(() => {
+    if (!cleanSearch && !inputPhone.trim()) return [];
+    const matchedCustPhone = (matchedCustomer?.phone || '').replace(/\D/g, '');
+    return onlineOrders.filter((ord) => {
+      if (matchedCustomer && ord.customerId && ord.customerId === matchedCustomer.id) return true;
+      const p = (ord.customerPhone || '').replace(/\D/g, '');
+      const rp = (ord.recipientPhone || '').replace(/\D/g, '');
+      const docDigits = (ord.customerDocument || '').replace(/\D/g, '');
+      const rDocDigits = (ord.recipientDocument || '').replace(/\D/g, '');
+      const docAlnum = (ord.customerDocument || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+      const rDocAlnum = (ord.recipientDocument || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+      const orderCodeAlnum = (ord.orderCode || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+      const guideAlnum = (ord.shipmentTracking?.guideNumber || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+
+      return (
+        (cleanSearch && p && (p.includes(cleanSearch) || cleanSearch.includes(p))) ||
+        (cleanSearch && rp && (rp.includes(cleanSearch) || cleanSearch.includes(rp))) ||
+        (matchedCustPhone && p && (p.includes(matchedCustPhone) || matchedCustPhone.includes(p))) ||
+        (cleanSearch.length >= 5 && docDigits && docDigits === cleanSearch) ||
+        (cleanSearch.length >= 5 && rDocDigits && rDocDigits === cleanSearch) ||
+        (cleanSearchAlnum.length >= 4 &&
+          (orderCodeAlnum.includes(cleanSearchAlnum) ||
+            (guideAlnum && guideAlnum.includes(cleanSearchAlnum)) ||
+            (docAlnum && docAlnum.includes(cleanSearchAlnum)) ||
+            (rDocAlnum && rDocAlnum.includes(cleanSearchAlnum))))
+      );
+    });
+  }, [onlineOrders, matchedCustomer, cleanSearch, cleanSearchAlnum, inputPhone]);
+
+  useEffect(() => {
+    if (!cleanSearch && !inputPhone.trim()) return;
+    if (matchingOnlineOrders.length > 0) {
+      setActiveTab('pedidos');
+    } else if (matchingServices.length > 0) {
+      setActiveTab('servicios');
+    } else if (matchingSales.length > 0) {
+      setActiveTab('ventas');
+    }
+  }, [cleanSearch, inputPhone, matchingOnlineOrders.length, matchingServices.length, matchingSales.length]);
+
+  const getOnlineOrderStatusMeta = (status: OnlineOrderStatus) => {
+    switch (status) {
+      case 'PENDIENTE_PAGO':
+        return { label: 'Pendiente de Pago', cls: 'bg-amber-100 text-amber-900 border-amber-300' };
+      case 'CONFIRMADO':
+      case 'EN_ALISTAMIENTO':
+        return { label: 'En Alistamiento', cls: 'bg-blue-100 text-blue-900 border-blue-300' };
+      case 'LISTO_ENTREGA':
+        return { label: 'Despachado / Listo', cls: 'bg-sky-100 text-sky-900 border-sky-300' };
+      case 'ENTREGADO':
+        return { label: 'Entregado', cls: 'bg-emerald-100 text-emerald-900 border-emerald-300' };
+      case 'CANCELADO':
+        return { label: 'Cancelado', cls: 'bg-rose-100 text-rose-900 border-rose-300' };
+    }
+  };
 
   const handleQuickLookup = (phone: string) => {
     setInputPhone(phone);
@@ -182,10 +246,10 @@ export const CustomerPortal: React.FC = () => {
             Portal de Autoservicio para Clientes (Venezuela)
           </span>
           <h1 className="text-2xl sm:text-4xl font-extrabold font-display text-slate-900 mt-1">
-            Consulta tus Facturas y Estado de tu Moto
+            Consulta tus Pedidos, Envíos, Facturas y Taller
           </h1>
           <p className="text-xs sm:text-sm text-slate-600 mt-2 leading-relaxed">
-            Ingresa tu celular registrado en Venezuela o la placa de tu moto para ver tus facturas con montos en <strong>Dólares ($ USD)</strong> y en <strong>Bolívares (Bs.) a tasa oficial BCV</strong>.
+            Ingresa tu cédula, celular, código de pedido, número de guía o placa de tu moto para rastrear tus envíos en vivo y ver tus facturas en <strong>Dólares ($ USD)</strong> y <strong>Bolívares (Bs.) a tasa oficial BCV</strong>.
           </p>
         </div>
 
@@ -240,7 +304,7 @@ export const CustomerPortal: React.FC = () => {
                 type="text"
                 value={inputPhone}
                 onChange={(e) => setInputPhone(e.target.value)}
-                placeholder="Ingresa tu cédula (V-19996141), celular o placa..."
+                placeholder="Cédula, celular, código de pedido (PED-...) o N° de guía..."
                 className="w-full pl-10 pr-4 py-3 text-sm rounded-xl border border-slate-200 bg-slate-50 focus:bg-white focus:outline-hidden focus:border-amber-500 font-mono transition-colors"
               />
             </div>
@@ -298,6 +362,10 @@ export const CustomerPortal: React.FC = () => {
                 </div>
                 <div className="flex items-center gap-3 text-xs text-slate-600">
                   <div className="bg-white px-3 py-1.5 rounded-lg border border-amber-200 text-center">
+                    <span className="block text-[10px] text-slate-400 uppercase font-medium">Pedidos</span>
+                    <span className="font-bold text-slate-900 font-mono">{matchingOnlineOrders.length}</span>
+                  </div>
+                  <div className="bg-white px-3 py-1.5 rounded-lg border border-amber-200 text-center">
                     <span className="block text-[10px] text-slate-400 uppercase font-medium">Facturas</span>
                     <span className="font-bold text-slate-900 font-mono">{matchingSales.length}</span>
                   </div>
@@ -311,6 +379,18 @@ export const CustomerPortal: React.FC = () => {
 
             {/* Navigation Tabs */}
             <div className="flex border-b border-slate-200 mb-6 overflow-x-auto scrollbar-none">
+              <button
+                type="button"
+                onClick={() => setActiveTab('pedidos')}
+                className={`flex items-center gap-2 py-3 px-4 sm:px-5 border-b-2 font-semibold text-xs sm:text-sm transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                  activeTab === 'pedidos'
+                    ? 'border-amber-600 text-amber-600'
+                    : 'border-transparent text-slate-500 hover:text-slate-800'
+                }`}
+              >
+                <Truck className="w-4 h-4 shrink-0" />
+                <span>Pedidos y Envíos ({matchingOnlineOrders.length})</span>
+              </button>
               <button
                 type="button"
                 onClick={() => setActiveTab('servicios')}
@@ -349,6 +429,96 @@ export const CustomerPortal: React.FC = () => {
               </button>
             </div>
 
+            {/* Tab: Online Orders & Shipment Tracking */}
+            {activeTab === 'pedidos' && (
+              <div className="space-y-5">
+                {matchingOnlineOrders.length === 0 ? (
+                  <div className="bg-white rounded-xl border border-slate-200 p-8 text-center text-slate-500">
+                    <ShoppingBag className="w-10 h-10 mx-auto text-slate-300 mb-2" />
+                    <h4 className="font-bold text-slate-800 text-sm">No hay pedidos online registrados</h4>
+                    <p className="text-xs text-slate-500 mt-1 max-w-sm mx-auto">
+                      No encontramos pedidos con este teléfono, cédula, código de pedido o número de guía. Si compraste un forro de asiento, revisa también la pestaña <strong>Taller & Tapicería</strong>.
+                    </p>
+                  </div>
+                ) : (
+                  matchingOnlineOrders.map((order) => {
+                    const statusBadge = getOnlineOrderStatusMeta(order.status);
+                    const orderRate = order.bcvRate || settings.bcvRate;
+                    const orderTotalBs = order.totalBs || order.total * orderRate;
+                    const destinationText = [order.agencyAddress, order.customerCity, order.customerState]
+                      .filter(Boolean)
+                      .join(', ');
+
+                    return (
+                      <div
+                        key={order.id}
+                        className="bg-white rounded-2xl border border-slate-200 overflow-hidden shadow-xs"
+                      >
+                        {/* Order Header */}
+                        <div className="p-4 sm:p-5 bg-slate-900 text-white flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                          <div>
+                            <div className="flex flex-wrap items-center gap-2 text-xs text-amber-400 font-mono">
+                              <span className="font-extrabold">{order.orderCode}</span>
+                              <span>·</span>
+                              <span className="text-slate-300">
+                                {new Date(order.createdAt).toLocaleDateString('es-VE', { dateStyle: 'long' })}
+                              </span>
+                            </div>
+                            <h3 className="text-base sm:text-lg font-bold font-display mt-0.5">
+                              Pedido de {order.customerName}
+                            </h3>
+                          </div>
+
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className={`px-3 py-1 rounded-full text-xs font-bold border ${statusBadge.cls}`}>
+                              {statusBadge.label}
+                            </span>
+                            <div className="text-right pl-2">
+                              <span className="font-mono font-extrabold text-sm text-white block leading-none">
+                                {formatUSD(order.total)}
+                              </span>
+                              <span className="font-mono text-[10px] text-emerald-300 block mt-0.5">
+                                {formatBs(orderTotalBs)}
+                              </span>
+                            </div>
+                          </div>
+                        </div>
+
+                        {/* Shipment Tracking Progress Bar & Guide Copy / Agency Link */}
+                        <div className="p-4 sm:p-5 space-y-4">
+                          {(order.shipmentTracking || order.deliveryType === 'ENVIO_NACIONAL') && (
+                            <ShipmentTrackingCard
+                              tracking={order.shipmentTracking}
+                              fallbackAgency={order.shippingAgency || 'ZOOM'}
+                              agencyPresets={settings.shippingAgencyLinks}
+                              destinationLabel={destinationText || undefined}
+                            />
+                          )}
+
+                          {/* Ordered Items */}
+                          <div className="bg-slate-50 rounded-xl border border-slate-200 p-3.5 text-xs space-y-1.5">
+                            <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block">
+                              Artículos del Pedido
+                            </span>
+                            {order.items.map((item, idx) => (
+                              <div key={idx} className="flex justify-between gap-2 text-slate-700">
+                                <span>
+                                  <strong className="font-mono text-slate-900">{item.quantity}x</strong> {item.name}
+                                </span>
+                                <span className="font-mono font-semibold text-slate-900 shrink-0">
+                                  {formatUSD(item.total)}
+                                </span>
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })
+                )}
+              </div>
+            )}
+
             {/* Tab: Workshop Services */}
             {activeTab === 'servicios' && (
               <div className="space-y-6">
@@ -369,6 +539,7 @@ export const CustomerPortal: React.FC = () => {
                           order={order}
                           whatsappPhone={settings.whatsapp}
                           businessName={settings.commercialName}
+                          agencyPresets={settings.shippingAgencyLinks}
                         />
                       );
                     }
@@ -588,65 +759,77 @@ export const CustomerPortal: React.FC = () => {
                     return (
                       <div
                         key={sale.id}
-                        className="bg-white rounded-xl border border-slate-200 p-5 shadow-2xs hover:border-slate-300 transition-colors flex flex-col sm:flex-row sm:items-center justify-between gap-4"
+                        className="bg-white rounded-xl border border-slate-200 p-5 shadow-2xs hover:border-slate-300 transition-colors space-y-4"
                       >
-                        <div>
-                          <div className="flex items-center gap-2 text-xs text-slate-500">
-                            <span className="font-mono font-bold text-slate-900 bg-slate-100 px-2 py-0.5 rounded border border-slate-200">
-                              {sale.invoiceNumber}
-                            </span>
-                            <span>·</span>
-                            <span>{new Date(sale.createdAt).toLocaleDateString('es-VE', { dateStyle: 'medium' })}</span>
-                            <span>·</span>
-                            <span className="text-emerald-700 font-semibold">{sale.paymentMethod}</span>
+                        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                          <div>
+                            <div className="flex items-center gap-2 text-xs text-slate-500">
+                              <span className="font-mono font-bold text-slate-900 bg-slate-100 px-2 py-0.5 rounded border border-slate-200">
+                                {sale.invoiceNumber}
+                              </span>
+                              <span>·</span>
+                              <span>{new Date(sale.createdAt).toLocaleDateString('es-VE', { dateStyle: 'medium' })}</span>
+                              <span>·</span>
+                              <span className="text-emerald-700 font-semibold">{sale.paymentMethod}</span>
+                            </div>
+
+                            <div className="mt-2.5 space-y-1">
+                              {sale.items.map((item, idx) => (
+                                <p key={idx} className="text-xs text-slate-700">
+                                  <span className="font-bold font-mono">{item.quantity}x</span> {item.name}
+                                </p>
+                              ))}
+                            </div>
                           </div>
 
-                          <div className="mt-2.5 space-y-1">
-                            {sale.items.map((item, idx) => (
-                              <p key={idx} className="text-xs text-slate-700">
-                                <span className="font-bold font-mono">{item.quantity}x</span> {item.name}
-                              </p>
-                            ))}
+                          <div className="flex items-center justify-between sm:justify-end gap-4 border-t sm:border-t-0 pt-3 sm:pt-0 border-slate-100">
+                            <div className="text-left sm:text-right">
+                              <span className="text-[10px] text-slate-400 uppercase font-medium block">Total Pagado</span>
+                              <span className="text-base font-bold font-mono text-slate-950 tabular-nums block">
+                                {formatUSD(sale.total)}
+                              </span>
+                              <span className="text-xs font-semibold text-emerald-700 font-mono tabular-nums block">
+                                {formatBs(totalBs)}
+                              </span>
+                            </div>
+
+                            <div className="flex flex-wrap items-center gap-2">
+                              <button
+                                onClick={() => downloadInvoicePDF(sale, settings, products)}
+                                className="inline-flex items-center gap-1.5 px-3 py-2 bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-bold rounded-lg transition-colors cursor-pointer shadow-2xs"
+                                title="Descargar documento PDF oficial"
+                              >
+                                <FileDown className="w-3.5 h-3.5" />
+                                <span>Descargar PDF</span>
+                              </button>
+                              <button
+                                onClick={() => setSelectedInvoice(sale)}
+                                className="inline-flex items-center gap-1.5 px-3 py-2 bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-semibold rounded-lg transition-colors cursor-pointer"
+                              >
+                                <Eye className="w-3.5 h-3.5" />
+                                <span>Ver Factura</span>
+                              </button>
+                              <button
+                                onClick={() => handleShareInvoiceWhatsApp(sale)}
+                                className="inline-flex items-center gap-1.5 px-3 py-2 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold rounded-lg transition-colors cursor-pointer"
+                                title="Descargar PDF y enviar a WhatsApp"
+                              >
+                                <MessageSquare className="w-3.5 h-3.5" />
+                                <span>WhatsApp</span>
+                              </button>
+                            </div>
                           </div>
                         </div>
 
-                        <div className="flex items-center justify-between sm:justify-end gap-4 border-t sm:border-t-0 pt-3 sm:pt-0 border-slate-100">
-                          <div className="text-left sm:text-right">
-                            <span className="text-[10px] text-slate-400 uppercase font-medium block">Total Pagado</span>
-                            <span className="text-base font-bold font-mono text-slate-950 tabular-nums block">
-                              {formatUSD(sale.total)}
-                            </span>
-                            <span className="text-xs font-semibold text-emerald-700 font-mono tabular-nums block">
-                              {formatBs(totalBs)}
-                            </span>
-                          </div>
-
-                          <div className="flex flex-wrap items-center gap-2">
-                            <button
-                              onClick={() => downloadInvoicePDF(sale, settings, products)}
-                              className="inline-flex items-center gap-1.5 px-3 py-2 bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-bold rounded-lg transition-colors cursor-pointer shadow-2xs"
-                              title="Descargar documento PDF oficial"
-                            >
-                              <FileDown className="w-3.5 h-3.5" />
-                              <span>Descargar PDF</span>
-                            </button>
-                            <button
-                              onClick={() => setSelectedInvoice(sale)}
-                              className="inline-flex items-center gap-1.5 px-3 py-2 bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-semibold rounded-lg transition-colors cursor-pointer"
-                            >
-                              <Eye className="w-3.5 h-3.5" />
-                              <span>Ver Factura</span>
-                            </button>
-                            <button
-                              onClick={() => handleShareInvoiceWhatsApp(sale)}
-                              className="inline-flex items-center gap-1.5 px-3 py-2 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold rounded-lg transition-colors cursor-pointer"
-                              title="Descargar PDF y enviar a WhatsApp"
-                            >
-                              <MessageSquare className="w-3.5 h-3.5" />
-                              <span>WhatsApp</span>
-                            </button>
-                          </div>
-                        </div>
+                        {sale.shipmentTracking && (
+                          <ShipmentTrackingCard
+                            tracking={sale.shipmentTracking}
+                            fallbackAgency={sale.shippingAgency || 'ZOOM'}
+                            agencyPresets={settings.shippingAgencyLinks}
+                            destinationLabel={sale.shippingState}
+                            compact
+                          />
+                        )}
                       </div>
                     );
                   })

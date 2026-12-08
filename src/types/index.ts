@@ -518,6 +518,7 @@ export interface Sale {
   shippingState?: string;
   shippingAgency?: string;
   shippingNotes?: string;
+  shipmentTracking?: ShipmentTrackingInfo;
 
   // Atribución de vendedor / trabajador que registró la venta
   soldByUserId?: string;
@@ -604,6 +605,7 @@ export interface SeatCoverProductionData {
   shippingGuideNumber?: string; // Número de guía de envío
   shippingGuidePhoto?: string; // Foto de la guía de envíos (Drive / URL)
   shippingTrackingUrl?: string; // Link de rastreo del envío
+  shipmentTracking?: ShipmentTrackingInfo; // Seguimiento de estatus de envío (5 etapas)
 }
 
 export type ServiceOrderPaymentStatus = 'PENDIENTE' | 'ABONO' | 'PAGADO';
@@ -808,6 +810,7 @@ export interface OnlineOrder {
   paymentMethod: PaymentMethod;
   paymentProofReference?: string;
   status: OnlineOrderStatus;
+  shipmentTracking?: ShipmentTrackingInfo;
   createdAt: string;
   notes?: string;
 }
@@ -850,6 +853,117 @@ export const DEFAULT_MERCADOLIBRE_REPUTATION: MercadoLibreReputationConfig = {
   onTimeDelivery: true,
   highlightNote: 'Consulta nuestras ventas y calificaciones reales directamente en MercadoLibre Venezuela.',
 };
+
+export interface ShippingAgencyLinkPreset {
+  name: string;
+  trackingBaseUrl: string;
+}
+
+export const DEFAULT_SHIPPING_AGENCY_LINKS: ShippingAgencyLinkPreset[] = [
+  { name: 'MRW', trackingBaseUrl: 'https://mrwve.com/' },
+  { name: 'ZOOM', trackingBaseUrl: 'https://zoom.red/' },
+  { name: 'TEALCA', trackingBaseUrl: 'https://www.tealca.com/rastreo/' },
+  { name: 'Domesa', trackingBaseUrl: 'https://www.domesa.com.ve/' },
+];
+
+export function isLegacyZoomTrackingUrl(url?: string): boolean {
+  if (!url) return false;
+  const normalized = url.trim().toLowerCase().replace(/\/+$/, '');
+  return normalized === 'https://zoom.red/rastreo-de-envios-personas' ||
+    normalized === 'http://zoom.red/rastreo-de-envios-personas';
+}
+
+export function sanitizeShippingTrackingUrl(
+  url?: string,
+  zoomReplacement = 'https://zoom.red/'
+): string {
+  const trimmed = (url || '').trim();
+  if (!trimmed) return '';
+  if (isLegacyZoomTrackingUrl(trimmed)) {
+    return zoomReplacement;
+  }
+  return trimmed;
+}
+
+export type ShippingTrackingStatus =
+  | 'RECIBIDO_TALLER'
+  | 'DESPACHADO'
+  | 'EN_TRANSITO'
+  | 'EN_AGENCIA_DESTINO'
+  | 'ENTREGADO';
+
+export interface ShippingTrackingStepMeta {
+  id: ShippingTrackingStatus;
+  label: string;
+  shortLabel: string;
+  order: number;
+}
+
+export const SHIPPING_TRACKING_STEPS: ShippingTrackingStepMeta[] = [
+  { id: 'RECIBIDO_TALLER', label: 'Recibido en taller', shortLabel: 'En taller', order: 1 },
+  { id: 'DESPACHADO', label: 'Despachado', shortLabel: 'Despachado', order: 2 },
+  { id: 'EN_TRANSITO', label: 'En tránsito', shortLabel: 'En tránsito', order: 3 },
+  { id: 'EN_AGENCIA_DESTINO', label: 'En agencia destino', shortLabel: 'Agencia destino', order: 4 },
+  { id: 'ENTREGADO', label: 'Entregado', shortLabel: 'Entregado', order: 5 },
+];
+
+export const PRIMARY_SHIPPING_AGENCIES = ['ZOOM', 'MRW', 'TEALCA'] as const;
+
+export interface ShipmentTrackingInfo {
+  agency: string; // 'ZOOM' | 'MRW' | 'TEALCA' | custom
+  guideNumber: string;
+  status: ShippingTrackingStatus;
+  trackingUrl?: string;
+  updatedAt?: string;
+  statusHistory?: Partial<Record<ShippingTrackingStatus, string>>;
+}
+
+export function getShippingTrackingStepIndex(status?: ShippingTrackingStatus): number {
+  const idx = SHIPPING_TRACKING_STEPS.findIndex((s) => s.id === status);
+  return idx >= 0 ? idx : 0;
+}
+
+export function getShippingTrackingStatusLabel(status?: ShippingTrackingStatus): string {
+  const found = SHIPPING_TRACKING_STEPS.find((s) => s.id === status);
+  return found ? found.label : SHIPPING_TRACKING_STEPS[0].label;
+}
+
+export function resolveShippingAgencyPortalUrl(
+  agency?: string,
+  customUrl?: string,
+  presets?: ShippingAgencyLinkPreset[]
+): string {
+  const activePresets =
+    Array.isArray(presets) && presets.length > 0 ? presets : DEFAULT_SHIPPING_AGENCY_LINKS;
+  const zoomPreset = activePresets.find((p) => p.name.trim().toLowerCase() === 'zoom');
+  const zoomReplacement = sanitizeShippingTrackingUrl(zoomPreset?.trackingBaseUrl) || 'https://zoom.red/';
+
+  const normalizedCustom = sanitizeShippingTrackingUrl(customUrl, zoomReplacement);
+  if (normalizedCustom) {
+    return /^https?:\/\//i.test(normalizedCustom) ? normalizedCustom : `https://${normalizedCustom}`;
+  }
+
+  const normalizedAgency = (agency || '').trim().toLowerCase();
+  if (normalizedAgency) {
+    const matched = activePresets.find(
+      (p) =>
+        p.name.trim().toLowerCase() === normalizedAgency ||
+        normalizedAgency.includes(p.name.trim().toLowerCase()) ||
+        p.name.trim().toLowerCase().includes(normalizedAgency)
+    );
+    if (matched?.trackingBaseUrl) {
+      const cleaned = sanitizeShippingTrackingUrl(matched.trackingBaseUrl, zoomReplacement);
+      if (cleaned) {
+        return /^https?:\/\//i.test(cleaned) ? cleaned : `https://${cleaned}`;
+      }
+    }
+  }
+
+  if (normalizedAgency.includes('zoom')) return zoomReplacement;
+  if (normalizedAgency.includes('tealca')) return 'https://www.tealca.com/rastreo/';
+  if (normalizedAgency.includes('domesa')) return 'https://www.domesa.com.ve/';
+  return 'https://mrwve.com/';
+}
 
 export interface BusinessSettings {
   name: string;
@@ -904,6 +1018,7 @@ export interface BusinessSettings {
   customExpensePosBanks?: string[];
   customWorkshopServicePresets?: WorkshopServicePreset[];
   mercadoLibreReputation?: MercadoLibreReputationConfig;
+  shippingAgencyLinks?: ShippingAgencyLinkPreset[];
 }
 
 export interface Technician {

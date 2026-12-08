@@ -1,7 +1,13 @@
 import React, { useState } from 'react';
 import { useApp } from '../../context/AppContext';
-import { OnlineOrderStatus, OnlineOrder } from '../../types';
+import {
+  OnlineOrderStatus,
+  OnlineOrder,
+  getShippingTrackingStatusLabel,
+  resolveShippingAgencyPortalUrl,
+} from '../../types';
 import { formatUSD, formatBs, sanitizePhone } from '../../utils/whatsapp';
+import { ShipmentTrackingEditor } from '../shared/ShipmentTrackingModule';
 import {
   ShoppingBag,
   Search,
@@ -17,7 +23,13 @@ import {
 } from 'lucide-react';
 
 export const OrdersView: React.FC = () => {
-  const { onlineOrders, updateOrderStatus, settings, setWhatsappModalData } = useApp();
+  const {
+    onlineOrders,
+    updateOrderStatus,
+    updateOnlineOrderShipment,
+    settings,
+    setWhatsappModalData,
+  } = useApp();
   const [searchTerm, setSearchTerm] = useState('');
   const [statusFilter, setStatusFilter] = useState<string>('all');
   const [orderToCancel, setOrderToCancel] = useState<OnlineOrder | null>(null);
@@ -31,7 +43,11 @@ export const OrdersView: React.FC = () => {
       return (
         order.orderCode.toLowerCase().includes(q) ||
         order.customerName.toLowerCase().includes(q) ||
-        order.customerPhone.includes(q)
+        order.customerPhone.includes(q) ||
+        (order.customerDocument || '').toLowerCase().includes(q) ||
+        (order.recipientDocument || '').toLowerCase().includes(q) ||
+        (order.shipmentTracking?.guideNumber || '').toLowerCase().includes(q) ||
+        (order.shipmentTracking?.agency || order.shippingAgency || '').toLowerCase().includes(q)
       );
     }
     return true;
@@ -66,7 +82,24 @@ export const OrdersView: React.FC = () => {
         break;
     }
 
-    const message = `Hola *${order.customerName}*, te informamos de *${settings.commercialName}* sobre tu pedido *#${order.orderCode}*:\n\nℹ️ ${statusText}.\n\nTotal: ${formatUSD(order.total)} (${formatBs(totalBs)} a tasa BCV Bs. ${orderRate.toFixed(2)})\nSi tienes alguna duda escríbenos directamente por aquí. ¡Buenas rutas! 🏍️💨`;
+    const trackingLines: string[] = [];
+    if (order.shipmentTracking) {
+      const agencyLabel = order.shipmentTracking.agency || order.shippingAgency || 'ZOOM';
+      const trackStatusLabel = getShippingTrackingStatusLabel(order.shipmentTracking.status);
+      const portalUrl = resolveShippingAgencyPortalUrl(
+        agencyLabel,
+        order.shipmentTracking.trackingUrl,
+        settings.shippingAgencyLinks
+      );
+      trackingLines.push(`\n📦 *Seguimiento de Envío (${agencyLabel}):*`);
+      trackingLines.push(`• Estatus: *${trackStatusLabel}*`);
+      if (order.shipmentTracking.guideNumber) {
+        trackingLines.push(`• N° de Guía: *${order.shipmentTracking.guideNumber}*`);
+      }
+      trackingLines.push(`• Portal de rastreo: ${portalUrl}`);
+    }
+
+    const message = `Hola *${order.customerName}*, te informamos de *${settings.commercialName}* sobre tu pedido *#${order.orderCode}*:\n\nℹ️ ${statusText}.${trackingLines.length > 0 ? `\n${trackingLines.join('\n')}` : ''}\n\nTotal: ${formatUSD(order.total)} (${formatBs(totalBs)} a tasa BCV Bs. ${orderRate.toFixed(2)})\nSi tienes alguna duda escríbenos directamente por aquí. ¡Buenas rutas! 🏍️💨`;
     const url = `https://api.whatsapp.com/send?phone=${sanitizePhone(order.customerPhone)}&text=${encodeURIComponent(message)}`;
 
     setWhatsappModalData({
@@ -104,7 +137,7 @@ export const OrdersView: React.FC = () => {
               type="text"
               value={searchTerm}
               onChange={(e) => setSearchTerm(e.target.value)}
-              placeholder="Buscar por código de pedido (ej. PED-4821), nombre o celular..."
+              placeholder="Buscar por código de pedido (ej. PED-4821), nombre, celular o número de guía..."
               className="w-full pl-10 pr-4 py-2 text-xs rounded-lg border border-slate-200 bg-slate-50 focus:bg-white focus:outline-hidden focus:border-amber-500"
             />
           </div>
@@ -369,6 +402,17 @@ export const OrdersView: React.FC = () => {
                     )}
                   </div>
                 </div>
+              </div>
+
+              {/* Shipment Tracking Module (Agency, Guide Number, 5-Step Progress Bar, Copy & Portal Link) */}
+              <div className="mt-4 pt-4 border-t border-slate-100">
+                <ShipmentTrackingEditor
+                  tracking={order.shipmentTracking}
+                  defaultAgency={order.shippingAgency || 'ZOOM'}
+                  agencyPresets={settings.shippingAgencyLinks}
+                  onSave={(nextTracking) => updateOnlineOrderShipment(order.id, nextTracking)}
+                  title={`Seguimiento de Envío · Pedido #${order.orderCode}`}
+                />
               </div>
             </div>
           ))

@@ -7,6 +7,7 @@ import {
   TechnicianPayout,
   Technician,
   CreditPaymentRecord,
+  CustomerGeneralPaymentResult,
   PurchaseOrder,
   PurchasePaymentRecord,
   OpenAccount,
@@ -675,6 +676,78 @@ _(Calculado a Tasa Oficial BCV: Bs. ${rate.toFixed(2)})_${paymentAccountsBlock}
 
   const url = buildWhatsAppSendUrl(sale.customerPhone, message);
 
+  return { message, url };
+}
+
+/**
+ * Builds consolidated WhatsApp receipt when a customer makes a general payment applied FIFO (oldest invoices first).
+ */
+export function buildCustomerGeneralPaymentReceiptWhatsAppMessage(
+  result: CustomerGeneralPaymentResult,
+  settings: BusinessSettings
+): { message: string; url: string } {
+  const rate = result.bcvRate || settings.bcvRate || 1;
+  const businessName = (settings.commercialName || settings.name || 'MotoCristoc').toUpperCase();
+  const appOrigin = getPublicAppOrigin().replace(/\/+$/, '');
+
+  const dateStr = new Date(result.date).toLocaleString('es-VE', {
+    day: '2-digit',
+    month: '2-digit',
+    year: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+  });
+
+  const paidInBs = result.currencyMode === 'BS';
+  const paidTodayDisplay = paidInBs
+    ? `*${formatBs(result.totalAppliedBs)}* (Equiv. *${formatUSD(result.totalAppliedUSD)}* BCV)`
+    : `*${formatUSD(result.totalAppliedUSD)}* (Equiv. *${formatBs(result.totalAppliedBs)}* BCV)`;
+
+  const breakdownLines = result.allocations
+    .map((alloc, idx) => {
+      const issueDate = new Date(alloc.createdAt).toLocaleDateString('es-VE');
+      const statusTag = alloc.paidInFull
+        ? '✅ PAGADA AL 100%'
+        : `⏳ Abono parcial (resta ${formatUSD(alloc.remainingAfterUSD)})`;
+      return `${idx + 1}. *${alloc.invoiceNumber}* (${issueDate}): -${formatUSD(alloc.appliedUSD)} → ${statusTag}`;
+    })
+    .join('\n');
+
+  const totalAfterUSD = Math.max(0, Math.round(result.totalCustomerDebtAfterUSD * 100) / 100);
+  const totalAfterBs = totalAfterUSD * rate;
+
+  const balanceLine =
+    totalAfterUSD <= 0.01
+      ? `🎉 *SALDO TOTAL ACTUAL DE SU CUENTA: $0.00 (AL DÍA)* 🙌`
+      : `🚨 *DEUDA TOTAL RESTANTE ACTUAL:* *${formatUSD(totalAfterUSD)}* | *${formatBs(totalAfterBs)}*`;
+
+  const paymentAccountsBlock =
+    totalAfterUSD > 0.01
+      ? `\n\n📲 *Datos para sus próximos abonos:*\n🏦 *Banco:* ${settings.bankDetails.pagoMovilBank || '0134 - Banesco'}\n📱 *Pago Móvil:* ${settings.bankDetails.pagoMovilPhone || '0412-2242450'}\n🆔 *C.I. / RIF:* ${settings.bankDetails.pagoMovilId || 'V-19996141'}`
+      : '';
+
+  const message = `✅ *COMPROBANTE DE ABONO GENERAL* - *${businessName}*
+───────────────────────
+Hola estimado(a) *${result.customerName}*, hemos registrado exitosamente su abono general y lo descontamos en orden desde sus facturas más antiguas:
+
+📅 *Fecha:* ${dateStr}
+💵 *MONTO ABONADO HOY:* ${paidTodayDisplay}
+💳 *Método:* ${result.paymentMethod}
+${result.reference ? `🔖 *Referencia:* ${result.reference}\n` : ''}${result.notes ? `📝 *Nota:* ${result.notes}\n` : ''}───────────────────────
+📋 *DETALLE DE DESCUENTO POR ANTIGÜEDAD:*
+${breakdownLines}
+───────────────────────
+📊 *Deuda anterior:* ${formatUSD(result.totalCustomerDebtBeforeUSD)}
+${balanceLine}
+_(Calculado a Tasa Oficial BCV: Bs. ${rate.toFixed(2)})_${paymentAccountsBlock}
+
+───────────────────────
+🔥🛵 *¡ENTRA EN NUESTRA TIENDA ONLINE PARA MÁS REPUESTOS Y OFERTAS!*
+👉 *${appOrigin}/* 👈
+
+¡Muchas gracias por su pago y confianza! 🔧`;
+
+  const url = buildWhatsAppSendUrl(result.customerPhone, message);
   return { message, url };
 }
 

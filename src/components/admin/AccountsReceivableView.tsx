@@ -1,15 +1,17 @@
 import React, { useState, useMemo } from 'react';
 import { useApp } from '../../context/AppContext';
-import { Sale, Customer, CreditPaymentRecord, isSaleWithCredit } from '../../types';
+import { Sale, Customer, CreditPaymentRecord, CustomerGeneralPaymentResult, isSaleWithCredit } from '../../types';
 import {
   formatUSD,
   formatBs,
   buildCreditReminderWhatsAppMessage,
   buildCustomerAccountStatementWhatsAppMessage,
   buildCreditPaymentReceiptWhatsAppMessage,
+  buildCustomerGeneralPaymentReceiptWhatsAppMessage,
 } from '../../utils/whatsapp';
 import { downloadInvoicePDF } from '../../utils/pdfInvoice';
 import { RecordCreditPaymentModal } from '../modals/RecordCreditPaymentModal';
+import { RecordCustomerGeneralPaymentModal } from '../modals/RecordCustomerGeneralPaymentModal';
 import {
   Clock,
   AlertTriangle,
@@ -40,6 +42,7 @@ import {
   Edit2,
   Package,
   PackagePlus,
+  Layers,
 } from 'lucide-react';
 
 export const AccountsReceivableView: React.FC = () => {
@@ -66,8 +69,11 @@ export const AccountsReceivableView: React.FC = () => {
   const [statusFilter, setStatusFilter] = useState<'ALL' | 'OVERDUE' | 'NEAR_DUE' | 'PAID' | 'VOIDED'>('ALL');
   const [expandedCustomerId, setExpandedCustomerId] = useState<string | null>(null);
 
-  // Modal para registrar abono (en Bolívares o Divisas)
+  // Modal para registrar abono individual (en Bolívares o Divisas)
   const [paymentModalSale, setPaymentModalSale] = useState<Sale | null>(null);
+
+  // Modal para registrar abono GENERAL del cliente (descuenta de las facturas más viejas primero)
+  const [generalPaymentCustomerKey, setGeneralPaymentCustomerKey] = useState<string | null>(null);
 
   // Modal para ANULAR cuenta por cobrar
   const [voidModalSale, setVoidModalSale] = useState<Sale | null>(null);
@@ -417,6 +423,26 @@ export const AccountsReceivableView: React.FC = () => {
       sale,
     });
   };
+
+  const handleSendGeneralPaymentReceiptWhatsApp = (result: CustomerGeneralPaymentResult) => {
+    const { message, url } = buildCustomerGeneralPaymentReceiptWhatsAppMessage(result, settings);
+    setWhatsappModalData({
+      title: `Comprobante de Abono General - ${result.customerName}`,
+      message,
+      url,
+      phone: result.customerPhone,
+      recipientName: result.customerName,
+      sale: result.allocations[0]?.sale,
+    });
+  };
+
+  const generalPaymentCustomer = useMemo(
+    () =>
+      generalPaymentCustomerKey
+        ? customerReceivablesList.find((c) => c.customerId === generalPaymentCustomerKey) || null
+        : null,
+    [generalPaymentCustomerKey, customerReceivablesList]
+  );
 
   // Void single sale handler
   const handleOpenVoidModal = (sale: Sale, e?: React.MouseEvent) => {
@@ -1248,7 +1274,21 @@ export const AccountsReceivableView: React.FC = () => {
                       </span>
                     </div>
 
-                    <div className="flex items-center gap-2" onClick={(e) => e.stopPropagation()}>
+                    <div className="flex items-center gap-2 flex-wrap justify-end" onClick={(e) => e.stopPropagation()}>
+                      {/* Abono General del Cliente (Descuenta por orden de facturas más viejas) */}
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setGeneralPaymentCustomerKey(cr.customerId);
+                        }}
+                        className="px-3.5 py-2 bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold rounded-xl transition-all shadow-2xs flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                        title="Registrar un abono general que se descuenta automáticamente desde las facturas más viejas"
+                      >
+                        <Layers className="w-3.5 h-3.5" />
+                        <span>Abono General</span>
+                      </button>
+
                       {/* WhatsApp Statement Button */}
                       <button
                         type="button"
@@ -1315,16 +1355,28 @@ export const AccountsReceivableView: React.FC = () => {
                 {/* Expanded Details: Breakdown of Pending Invoices */}
                 {isExpanded && (
                   <div className="bg-slate-50/80 border-t border-slate-200 p-5 space-y-4 animate-in fade-in duration-150">
-                    <div className="flex items-center justify-between">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
                       <div className="flex items-center gap-2">
                         <FileText className="w-4 h-4 text-slate-700" />
                         <h4 className="font-bold text-xs uppercase tracking-wider text-slate-800">
                           Detalle de Facturas Pendientes de {cr.customerName} ({cr.pendingSales.length})
                         </h4>
                       </div>
-                      <span className="text-[11px] text-slate-500 font-mono">
-                        Tasa BCV: Bs. {rate.toFixed(2)}
-                      </span>
+                      <div className="flex items-center gap-2.5 flex-wrap">
+                        {cr.pendingSales.length > 1 && (
+                          <button
+                            type="button"
+                            onClick={() => setGeneralPaymentCustomerKey(cr.customerId)}
+                            className="px-3 py-1.5 bg-amber-600 hover:bg-amber-700 text-white rounded-lg text-[11px] font-bold inline-flex items-center gap-1.5 cursor-pointer shadow-2xs transition-colors"
+                          >
+                            <Layers className="w-3.5 h-3.5" />
+                            <span>Hacer Abono General (Más Viejas Primero)</span>
+                          </button>
+                        )}
+                        <span className="text-[11px] text-slate-500 font-mono">
+                          Tasa BCV: Bs. {rate.toFixed(2)}
+                        </span>
+                      </div>
                     </div>
 
                     <div className="space-y-3">
@@ -1615,6 +1667,32 @@ export const AccountsReceivableView: React.FC = () => {
                 result.paymentRecord,
                 result.totalCustomerDebtAfterUSD
               );
+            }
+          }}
+        />
+      )}
+
+      {/* Modal: Abono General del Cliente (FIFO — descuenta facturas más viejas primero) */}
+      {generalPaymentCustomer && (
+        <RecordCustomerGeneralPaymentModal
+          customerName={generalPaymentCustomer.customerName}
+          customerPhone={generalPaymentCustomer.customerPhone}
+          customerDocument={generalPaymentCustomer.customerDocument}
+          pendingSales={generalPaymentCustomer.pendingSales}
+          onClose={() => setGeneralPaymentCustomerKey(null)}
+          onSuccess={(result, sendWhatsApp) => {
+            const amountLabel =
+              result.currencyMode === 'BS'
+                ? `${formatBs(result.totalAppliedBs)} (Equiv. ${formatUSD(result.totalAppliedUSD)})`
+                : `${formatUSD(result.totalAppliedUSD)}`;
+            const parts: string[] = [];
+            if (result.paidFullCount > 0) parts.push(`${result.paidFullCount} factura(s) pagada(s)`);
+            if (result.partialCount > 0) parts.push(`${result.partialCount} abono parcial`);
+            showToast(
+              `¡Abono general de ${amountLabel} aplicado! ${parts.join(' y ')} · Saldo restante: ${formatUSD(result.totalCustomerDebtAfterUSD)}`
+            );
+            if (sendWhatsApp) {
+              handleSendGeneralPaymentReceiptWhatsApp(result);
             }
           }}
         />

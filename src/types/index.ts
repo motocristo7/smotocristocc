@@ -461,6 +461,36 @@ export interface CreditPaymentRecord {
   notes?: string;
 }
 
+export interface CustomerGeneralPaymentAllocation {
+  sale: Sale;
+  invoiceNumber: string;
+  createdAt: string;
+  previousPendingUSD: number;
+  appliedUSD: number;
+  appliedBs: number;
+  remainingAfterUSD: number;
+  paidInFull: boolean;
+  paymentRecord: CreditPaymentRecord;
+}
+
+export interface CustomerGeneralPaymentResult {
+  customerName: string;
+  customerPhone: string;
+  totalAppliedUSD: number;
+  totalAppliedBs: number;
+  currencyMode: PaymentCurrencyMode;
+  paymentMethod: PaymentMethod;
+  bcvRate: number;
+  reference?: string;
+  notes?: string;
+  date: string;
+  allocations: CustomerGeneralPaymentAllocation[];
+  paidFullCount: number;
+  partialCount: number;
+  totalCustomerDebtBeforeUSD: number;
+  totalCustomerDebtAfterUSD: number;
+}
+
 export interface Sale {
   id: string;
   invoiceNumber: string; // e.g., FACT-2026-0012

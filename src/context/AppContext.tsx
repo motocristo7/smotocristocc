@@ -37,6 +37,8 @@ import {
   isSaleWithCredit,
   PaymentCurrencyMode,
   CreditPaymentRecord,
+  CustomerGeneralPaymentAllocation,
+  CustomerGeneralPaymentResult,
   Supplier,
   PurchaseOrder,
   PurchaseOrderItem,
@@ -431,6 +433,18 @@ interface AppContextType {
     paymentRecord: CreditPaymentRecord;
     totalCustomerDebtAfterUSD: number;
   } | null;
+  recordCustomerGeneralPayment: (
+    saleIds: string[],
+    payment: {
+      amountUSD: number;
+      amountBs?: number;
+      currencyMode?: PaymentCurrencyMode;
+      paymentMethod: PaymentMethod;
+      pagoMovilAccount?: PagoMovilAccountOption;
+      reference?: string;
+      notes?: string;
+    }
+  ) => CustomerGeneralPaymentResult | null;
   deleteSale: (saleId: string, restoreStock?: boolean) => Promise<boolean>;
   voidSale: (saleId: string, reason?: string, restoreStock?: boolean) => Promise<boolean>;
   restoreVoidedSaleStock: (
@@ -8128,6 +8142,247 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
     syncSaleWithRetry(updatedSale);
 
     return { updatedSale, paymentRecord, totalCustomerDebtAfterUSD };
+  };
+
+  const recordCustomerGeneralPayment = (
+    saleIds: string[],
+    payment: {
+      amountUSD: number;
+      amountBs?: number;
+      currencyMode?: PaymentCurrencyMode;
+      paymentMethod: PaymentMethod;
+      pagoMovilAccount?: PagoMovilAccountOption;
+      reference?: string;
+      notes?: string;
+    }
+  ): CustomerGeneralPaymentResult | null => {
+    const rate = settingsRef.current.bcvRate > 0 ? settingsRef.current.bcvRate : 1;
+    const requestedSet = new Set(saleIds);
+
+    // Filter to active pending credit sales and sort chronologically OLDEST FIRST (FIFO)
+    const eligibleSales = salesRef.current
+      .filter((s) => {
+        if (!requestedSet.has(s.id)) return false;
+        if (!isSaleWithCredit(s)) return false;
+        if (s.isVoided || s.creditStatus === 'ANULADO' || s.creditStatus === 'PAGADO') return false;
+        return Math.max(0, s.total - (s.creditPaidAmount || 0)) > 0.01;
+      })
+      .sort((a, b) => {
+        const timeA = new Date(a.createdAt || 0).getTime();
+        const timeB = new Date(b.createdAt || 0).getTime();
+        if (timeA !== timeB) return timeA - timeB;
+        return (a.invoiceNumber || '').localeCompare(b.invoiceNumber || '');
+      });
+
+    if (eligibleSales.length === 0) return null;
+
+    const totalPendingCents = eligibleSales.reduce(
+      (acc, s) => acc + Math.max(0, Math.round((s.total - (s.creditPaidAmount || 0)) * 100)),
+      0
+    );
+    if (totalPendingCents <= 0) return null;
+
+    const requestedUSD = Math.round((Number(payment.amountUSD) || 0) * 100) / 100;
+    if (requestedUSD <= 0) return null;
+
+    const requestedCents = Math.round(requestedUSD * 100);
+    // If within 2 cents of total customer debt, snap to exact totalPendingCents
+    const totalToApplyCents =
+      Math.abs(totalPendingCents - requestedCents) <= 2
+        ? totalPendingCents
+        : Math.min(requestedCents, totalPendingCents);
+
+    if (totalToApplyCents <= 0) return null;
+
+    const appliedTotalUSD = totalToApplyCents / 100;
+    const explicitBs = Number(payment.amountBs);
+    const appliedTotalBs =
+      !Number.isNaN(explicitBs) && explicitBs > 0
+        ? Math.round(explicitBs * 100) / 100
+        : Math.round(appliedTotalUSD * rate * 100) / 100;
+
+    const resolvedPagoMovilAccount: PagoMovilAccountOption | undefined =
+      payment.paymentMethod === 'Pago Móvil'
+        ? payment.pagoMovilAccount || 'BANESCO_PERSONAL'
+        : undefined;
+
+    const resolvedCurrencyMode: PaymentCurrencyMode =
+      payment.currencyMode ||
+      (payment.paymentMethod === 'Pago Móvil' ||
+      payment.paymentMethod === 'Efectivo Bs' ||
+      payment.paymentMethod === 'Punto de Venta (Bs)' ||
+      payment.paymentMethod === 'Transferencia Bancaria Bs'
+        ? 'BS'
+        : 'USD');
+
+    // Plan FIFO allocations oldest-first
+    let remainingCents = totalToApplyCents;
+    const planned: Array<{
+      sale: Sale;
+      previousPendingCents: number;
+      applyCents: number;
+      paidInFull: boolean;
+      newPaidUSD: number;
+      remainingAfterUSD: number;
+    }> = [];
+
+    for (const sale of eligibleSales) {
+      if (remainingCents <= 0) break;
+      const previousPendingCents = Math.max(
+        0,
+        Math.round((sale.total - (sale.creditPaidAmount || 0)) * 100)
+      );
+      if (previousPendingCents <= 0) continue;
+
+      const applyCents = Math.min(remainingCents, previousPendingCents);
+      remainingCents -= applyCents;
+      const leftoverCents = Math.max(0, previousPendingCents - applyCents);
+      const paidInFull = leftoverCents <= 2;
+      const newPaidUSD = paidInFull
+        ? sale.total
+        : Math.round(((sale.creditPaidAmount || 0) + applyCents / 100) * 100) / 100;
+      const remainingAfterUSD = paidInFull ? 0 : leftoverCents / 100;
+
+      planned.push({
+        sale,
+        previousPendingCents,
+        applyCents,
+        paidInFull,
+        newPaidUSD,
+        remainingAfterUSD,
+      });
+    }
+
+    if (planned.length === 0) return null;
+
+    const primarySale = planned[0].sale;
+    const invoiceSummaryList = planned.map((p) => p.sale.invoiceNumber);
+    const treasuryInvoiceLabel =
+      invoiceSummaryList.length <= 2
+        ? invoiceSummaryList.join(', ')
+        : `${invoiceSummaryList.slice(0, 2).join(', ')} (+${invoiceSummaryList.length - 2} más)`;
+
+    // Record ONE single consolidated income movement in Treasury for the full general payment
+    const treasuryIncome = recordAutomaticSaleIncomeInTreasury({
+      saleId: primarySale.id,
+      invoiceNumber: treasuryInvoiceLabel,
+      customerName: primarySale.customerName,
+      amountUSD: appliedTotalUSD,
+      amountBs: appliedTotalBs,
+      bcvRate: rate,
+      paymentMethod: payment.paymentMethod,
+      pagoMovilAccount: resolvedPagoMovilAccount,
+      category: 'Cobro Cuentas por Cobrar',
+      reference: payment.reference || 'ABONO-GENERAL',
+      notes: `Abono general por antigüedad (${invoiceSummaryList.join(', ')})${
+        payment.notes ? ` · ${payment.notes}` : ''
+      }`,
+    });
+
+    const nowIso = new Date().toISOString();
+    const baseTimestamp = Date.now();
+    const totalBsCents = Math.round(appliedTotalBs * 100);
+    let distributedBsCents = 0;
+
+    const updatedSalesById = new Map<string, Sale>();
+    const allocations: CustomerGeneralPaymentAllocation[] = [];
+
+    planned.forEach((plan, index) => {
+      const isLast = index === planned.length - 1;
+      const allocBsCents = isLast
+        ? Math.max(0, totalBsCents - distributedBsCents)
+        : Math.round((plan.applyCents / totalToApplyCents) * totalBsCents);
+      distributedBsCents += allocBsCents;
+
+      const allocUSD = plan.applyCents / 100;
+      const allocBs = allocBsCents / 100;
+
+      const userNoteSuffix = payment.notes ? ` · ${payment.notes}` : '';
+      const paymentRecord: CreditPaymentRecord = {
+        id: `pay-${baseTimestamp}-${index}`,
+        date: nowIso,
+        amountUSD: allocUSD,
+        amountBs: allocBs,
+        currencyMode: resolvedCurrencyMode,
+        bcvRate: rate,
+        paymentMethod: payment.paymentMethod,
+        pagoMovilAccount: resolvedPagoMovilAccount,
+        treasuryAccountId: treasuryIncome?.account.id,
+        treasuryAccountName: treasuryIncome?.account.name,
+        treasuryMovementId: treasuryIncome?.movement.id,
+        reference: payment.reference,
+        notes: `Abono general (${
+          resolvedCurrencyMode === 'BS'
+            ? `Bs. ${appliedTotalBs.toFixed(2)}`
+            : `$${appliedTotalUSD.toFixed(2)}`
+        } aplicado por antigüedad)${userNoteSuffix}`,
+      };
+
+      const updatedSale: Sale = {
+        ...plan.sale,
+        creditPaidAmount: plan.newPaidUSD,
+        creditStatus: plan.paidInFull ? 'PAGADO' : 'PENDIENTE',
+        creditPayments: [...(plan.sale.creditPayments || []), paymentRecord],
+      };
+
+      updatedSalesById.set(updatedSale.id, updatedSale);
+      allocations.push({
+        sale: updatedSale,
+        invoiceNumber: updatedSale.invoiceNumber,
+        createdAt: updatedSale.createdAt,
+        previousPendingUSD: plan.previousPendingCents / 100,
+        appliedUSD: allocUSD,
+        appliedBs: allocBs,
+        remainingAfterUSD: plan.remainingAfterUSD,
+        paidInFull: plan.paidInFull,
+        paymentRecord,
+      });
+    });
+
+    const nextSalesList = salesRef.current.map((s) => updatedSalesById.get(s.id) || s);
+    salesRef.current = nextSalesList;
+    setSales(nextSalesList);
+
+    try {
+      idbSet(IDB_CACHE_KEYS.SALES, nextSalesList).catch(() => {});
+    } catch {}
+
+    // Persist every updated sale to backend API and Firestore
+    updatedSalesById.forEach((updatedSale) => {
+      fetch(`/api/sales/${updatedSale.id}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(updatedSale),
+        keepalive: true,
+      }).catch((err) => {
+        console.warn('Error registrando abono general en servidor:', err);
+      });
+      syncSaleWithRetry(updatedSale);
+    });
+
+    const totalCustomerDebtBeforeUSD = totalPendingCents / 100;
+    const totalCustomerDebtAfterUSD = Math.max(
+      0,
+      Math.round((totalCustomerDebtBeforeUSD - appliedTotalUSD) * 100) / 100
+    );
+
+    return {
+      customerName: primarySale.customerName,
+      customerPhone: primarySale.customerPhone,
+      totalAppliedUSD: appliedTotalUSD,
+      totalAppliedBs: appliedTotalBs,
+      currencyMode: resolvedCurrencyMode,
+      paymentMethod: payment.paymentMethod,
+      bcvRate: rate,
+      reference: payment.reference,
+      notes: payment.notes,
+      date: nowIso,
+      allocations,
+      paidFullCount: allocations.filter((a) => a.paidInFull).length,
+      partialCount: allocations.filter((a) => !a.paidInFull).length,
+      totalCustomerDebtBeforeUSD,
+      totalCustomerDebtAfterUSD,
+    };
   };
 
   const resolveProductIdForSaleItemGlobal = (
@@ -16839,6 +17094,7 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
         updateSale,
         updateSaleCreditStatus,
         recordCreditPayment,
+        recordCustomerGeneralPayment,
         deleteSale,
         voidSale,
         restoreVoidedSaleStock,

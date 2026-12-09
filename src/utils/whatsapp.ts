@@ -420,13 +420,17 @@ export function buildServiceStatusWhatsAppMessage(order: ServiceOrder, settings:
 🖼️ Escanea el código QR para pagar:
 👉 ${qrImageLink}`;
 
+  const warrantyBlock = order.isWarranty
+    ? `\n🛡️ *INGRESO POR GARANTÍA DE TRABAJO ANTERIOR*${order.warrantyOriginalOrderNumber ? ` (Ref: ${order.warrantyOriginalOrderNumber})` : ''}${order.warrantyNotes ? `\n📋 Detalle garantía: ${order.warrantyNotes}` : ''}`
+    : '';
+
   const message = `🏍️ *${settings.name.toUpperCase()}* 🏍️
 ───────────────────────
 ${statusHeader}
 🔖 *Orden:* #${order.orderNumber}
 👤 Cliente: *${order.customerName}*
 ${vehicleBlock}
-🛠️ Tipo de Servicio: *${order.serviceType}*
+🛠️ Tipo de Servicio: *${order.serviceType}*${warrantyBlock}
 ───────────────────────
 📝 *${isSeatOrder ? 'Trabajo por Hacerle al Asiento' : 'Trabajo Solicitado / Falla'}:*
 ${order.reportedIssue}
@@ -910,12 +914,16 @@ export function buildTechnicianAssignedOrderWhatsAppMessage(
     ? `🪑 *Ingreso de Asiento* · Modelo de Moto: *${moto.model || 'N/A'}*`
     : `🛵 *Moto:* ${moto.brand} ${moto.model}${moto.year ? ` (${moto.year})` : ''}\n🪪 *Placa:* *${moto.plate.toUpperCase()}*\n🎨 Color: ${moto.color || 'N/A'} | 🧭 Km: ${moto.mileage.toLocaleString()} | ⛽ Gas: ${order.fuelLevel}`;
 
+  const techWarrantyLine = order.isWarranty
+    ? `\n🛡️ *INGRESO POR GARANTÍA DE TRABAJO ANTERIOR*${order.warrantyOriginalOrderNumber ? ` (Orden anterior: ${order.warrantyOriginalOrderNumber})` : ''}${order.warrantyNotes ? `\n📋 Motivo garantía: ${order.warrantyNotes}` : ''}`
+    : '';
+
   const message = `🔧 *${businessName}* · NUEVA ORDEN ASIGNADA
 ───────────────────────
 Hola *${technician.name}*, se te ha asignado un nuevo trabajo en el taller:
 
 🔖 *Orden:* #${order.orderNumber}
-🛠️ *Tipo de Servicio:* *${order.serviceType}*
+🛠️ *Tipo de Servicio:* *${order.serviceType}*${techWarrantyLine}
 ${techVehicleBlock}
 👤 *Cliente:* ${order.customerName} (${order.customerPhone})
 ───────────────────────

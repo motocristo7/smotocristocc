@@ -22,6 +22,7 @@ import {
   Hash,
   FileText,
   UserPlus,
+  ShieldCheck,
 } from 'lucide-react';
 import {
   Customer,
@@ -407,6 +408,15 @@ export const MotorcycleHistoryModal: React.FC<MotorcycleHistoryModalProps> = ({
                           <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-amber-100 text-amber-900 text-[10px] font-bold">
                             <Zap className="w-3 h-3" />
                             Rápida (Fuera)
+                          </span>
+                        )}
+                        {order.isWarranty && (
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-indigo-600 text-white text-[10px] font-bold">
+                            <ShieldCheck className="w-3 h-3" />
+                            Garantía
+                            {order.warrantyOriginalOrderNumber
+                              ? ` · ${order.warrantyOriginalOrderNumber}`
+                              : ''}
                           </span>
                         )}
                         <span

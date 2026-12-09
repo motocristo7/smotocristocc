@@ -596,7 +596,7 @@ export interface WorkshopServicePreset {
   scope?: 'GENERAL' | 'ASIENTO';
 }
 
-export type FuelLevel = 'Vacío' | '1/4' | '1/2' | '3/4' | 'Lleno';
+export type FuelLevel = 'Vacío' | '1/8' | '1/4' | '1/2' | '3/4' | 'Lleno';
 
 export type ServiceOrderEntryType = 'MOTOCICLETA' | 'ASIENTO' | 'FORRO';
 
@@ -669,6 +669,9 @@ export interface ServiceOrder {
   motorcycle: Motorcycle;
   serviceType: WorkshopServiceType;
   fuelLevel: FuelLevel;
+  isWarranty?: boolean; // true cuando la moto ingresa por garantía de un trabajo anterior
+  warrantyOriginalOrderNumber?: string; // Referencia opcional a la orden anterior cubierta por garantía
+  warrantyNotes?: string; // Detalle breve del trabajo anterior o motivo de garantía
   reportedIssue: string; // Motivo de ingreso / falla reportada / trabajo por hacerle al asiento o forro
   diagnosis?: string; // Diagnóstico técnico del mecánico/tapicero
   seatIntakePhoto?: string; // Foto obligatoria de cómo se recibió el asiento (Data URL comprimido)

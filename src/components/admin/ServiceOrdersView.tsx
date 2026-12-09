@@ -98,6 +98,7 @@ import {
   Bike,
   History,
   Package,
+  ShieldCheck,
 } from 'lucide-react';
 
 const SERVICE_PAYMENT_METHODS: PaymentMethod[] = [
@@ -130,6 +131,7 @@ const normalizePhoneDigits = (value?: string): string =>
 
 const FUEL_LEVEL_OPTIONS: { value: FuelLevel; label: string }[] = [
   { value: 'Vacío', label: 'Tanque Vacío' },
+  { value: '1/8', label: '1/8 Tanque' },
   { value: '1/4', label: '1/4 Tanque' },
   { value: '1/2', label: '1/2 Tanque' },
   { value: '3/4', label: '3/4 Tanque' },
@@ -2449,6 +2451,7 @@ export const ServiceOrdersView: React.FC<ServiceOrdersViewProps> = ({ mode = 'AL
   const [entryTypeFilter, setEntryTypeFilter] = useState<'all' | ServiceOrderEntryType>('all');
   const [quickOrderFilter, setQuickOrderFilter] = useState<'all' | 'workshop' | 'quick'>('all');
   const [paymentFilter, setPaymentFilter] = useState<'all' | ServiceOrderPaymentStatus>('all');
+  const [warrantyOnlyFilter, setWarrantyOnlyFilter] = useState(false);
   const [isNewOrderModalOpen, setIsNewOrderModalOpen] = useState(false);
   const [isQuickOrderModalOpen, setIsQuickOrderModalOpen] = useState(false);
   const [quickOrderError, setQuickOrderError] = useState<string | null>(null);
@@ -2566,6 +2569,9 @@ export const ServiceOrdersView: React.FC<ServiceOrdersViewProps> = ({ mode = 'AL
     serialChassis: '',
     serialEngine: '',
     fuelLevel: '1/2' as FuelLevel,
+    isWarranty: false,
+    warrantyOriginalOrderNumber: '',
+    warrantyNotes: '',
     serviceType: 'Mecánica General' as WorkshopServiceType,
     reportedIssue: '',
     diagnosis: '',
@@ -2617,6 +2623,9 @@ export const ServiceOrdersView: React.FC<ServiceOrdersViewProps> = ({ mode = 'AL
     color: '',
     mileage: 0,
     fuelLevel: '1/2' as FuelLevel,
+    isWarranty: false,
+    warrantyOriginalOrderNumber: '',
+    warrantyNotes: '',
     serviceType: 'Mecánica General' as WorkshopServiceType,
     reportedIssue: '',
     diagnosis: '',
@@ -2776,6 +2785,7 @@ export const ServiceOrdersView: React.FC<ServiceOrdersViewProps> = ({ mode = 'AL
         const paySummary = getServiceOrderPaymentSummary(order, rate);
         if (paySummary.paymentStatus !== paymentFilter) return false;
       }
+      if (warrantyOnlyFilter && !order.isWarranty) return false;
 
       if (searchTerm.trim()) {
         const q = searchTerm.toLowerCase();
@@ -2788,6 +2798,9 @@ export const ServiceOrdersView: React.FC<ServiceOrdersViewProps> = ({ mode = 'AL
           order.motorcycle.model.toLowerCase().includes(q) ||
           order.reportedIssue.toLowerCase().includes(q) ||
           (order.assignedTechnician || '').toLowerCase().includes(q) ||
+          (order.warrantyOriginalOrderNumber || '').toLowerCase().includes(q) ||
+          (order.warrantyNotes || '').toLowerCase().includes(q) ||
+          (order.isWarranty && ('garantia'.includes(q) || 'garantía'.includes(q))) ||
           (orderEntryType === 'ASIENTO' && 'asiento'.includes(q)) ||
           (order.isQuickOrder &&
             ('rapida'.includes(q) || 'rápida'.includes(q) || 'express'.includes(q) || 'fuera'.includes(q)))
@@ -2803,11 +2816,63 @@ export const ServiceOrdersView: React.FC<ServiceOrdersViewProps> = ({ mode = 'AL
     entryTypeFilter,
     quickOrderFilter,
     paymentFilter,
+    warrantyOnlyFilter,
     searchTerm,
     rate,
     lockedEntryType,
     isLockedUpholstery,
   ]);
+
+  const totalWarrantyOrdersCount = useMemo(
+    () => scopedServiceOrders.filter((o) => Boolean(o.isWarranty)).length,
+    [scopedServiceOrders]
+  );
+
+  const previousOrdersForNewWarranty = useMemo(() => {
+    const normPlate = isRealMotorcyclePlate(orderForm.plate)
+      ? normalizeMotorcyclePlate(orderForm.plate)
+      : '';
+    const custId = orderForm.customerId.trim();
+    const custNameNorm = normalizeText(orderForm.customerName);
+    if (!normPlate && !custId && !custNameNorm) return [];
+    return serviceOrders
+      .filter((o) => {
+        if (isSeatCoverOrder(o)) return false;
+        const oPlate = isRealMotorcyclePlate(o.motorcycle.plate)
+          ? normalizeMotorcyclePlate(o.motorcycle.plate)
+          : '';
+        if (normPlate && oPlate && oPlate === normPlate) return true;
+        if (custId && o.customerId === custId) return true;
+        if (!custId && custNameNorm.length >= 3 && normalizeText(o.customerName) === custNameNorm) {
+          return true;
+        }
+        return false;
+      })
+      .slice(0, 12);
+  }, [serviceOrders, orderForm.plate, orderForm.customerId, orderForm.customerName]);
+
+  const previousOrdersForEditWarranty = useMemo(() => {
+    const normPlate = isRealMotorcyclePlate(editForm.plate)
+      ? normalizeMotorcyclePlate(editForm.plate)
+      : '';
+    const custId = editForm.customerId.trim();
+    const custNameNorm = normalizeText(editForm.customerName);
+    if (!normPlate && !custId && !custNameNorm) return [];
+    return serviceOrders
+      .filter((o) => {
+        if (o.id === editForm.id || isSeatCoverOrder(o)) return false;
+        const oPlate = isRealMotorcyclePlate(o.motorcycle.plate)
+          ? normalizeMotorcyclePlate(o.motorcycle.plate)
+          : '';
+        if (normPlate && oPlate && oPlate === normPlate) return true;
+        if (custId && o.customerId === custId) return true;
+        if (!custId && custNameNorm.length >= 3 && normalizeText(o.customerName) === custNameNorm) {
+          return true;
+        }
+        return false;
+      })
+      .slice(0, 12);
+  }, [serviceOrders, editForm.id, editForm.plate, editForm.customerId, editForm.customerName]);
 
   const paymentOverview = useMemo(() => {
     let pendingCount = 0;
@@ -4048,6 +4113,15 @@ export const ServiceOrdersView: React.FC<ServiceOrdersViewProps> = ({ mode = 'AL
       motorcycle,
       serviceType: isSeat ? 'Tapicería y Asientos' : orderForm.serviceType,
       fuelLevel: orderForm.fuelLevel,
+      isWarranty: orderForm.isWarranty || undefined,
+      warrantyOriginalOrderNumber:
+        orderForm.isWarranty && orderForm.warrantyOriginalOrderNumber.trim()
+          ? orderForm.warrantyOriginalOrderNumber.trim()
+          : undefined,
+      warrantyNotes:
+        orderForm.isWarranty && orderForm.warrantyNotes.trim()
+          ? orderForm.warrantyNotes.trim()
+          : undefined,
       reportedIssue: orderForm.reportedIssue.trim(),
       diagnosis: orderForm.diagnosis.trim() || undefined,
       seatIntakePhoto: orderForm.seatIntakePhoto
@@ -4202,6 +4276,9 @@ export const ServiceOrdersView: React.FC<ServiceOrdersViewProps> = ({ mode = 'AL
       color: order.motorcycle.color,
       mileage: order.motorcycle.mileage || 0,
       fuelLevel: order.fuelLevel,
+      isWarranty: Boolean(order.isWarranty),
+      warrantyOriginalOrderNumber: order.warrantyOriginalOrderNumber || '',
+      warrantyNotes: order.warrantyNotes || '',
       serviceType: order.serviceType,
       reportedIssue: order.reportedIssue,
       diagnosis: order.diagnosis || '',
@@ -4540,6 +4617,11 @@ export const ServiceOrdersView: React.FC<ServiceOrdersViewProps> = ({ mode = 'AL
       motorcycle,
       serviceType: editForm.serviceType,
       fuelLevel: editForm.fuelLevel,
+      isWarranty: editForm.isWarranty,
+      warrantyOriginalOrderNumber: editForm.isWarranty
+        ? editForm.warrantyOriginalOrderNumber.trim() || ''
+        : '',
+      warrantyNotes: editForm.isWarranty ? editForm.warrantyNotes.trim() || '' : '',
       reportedIssue: editForm.reportedIssue.trim(),
       diagnosis: editForm.diagnosis.trim() || undefined,
       seatIntakePhoto: editForm.seatIntakePhoto
@@ -4946,6 +5028,20 @@ export const ServiceOrdersView: React.FC<ServiceOrdersViewProps> = ({ mode = 'AL
                 <CheckCircle2 className="w-3.5 h-3.5" />
                 <span>Pagadas Total: {paymentOverview.paidCount}</span>
               </button>
+              {totalWarrantyOrdersCount > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setWarrantyOnlyFilter((prev) => !prev)}
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border font-semibold transition-colors cursor-pointer ${
+                    warrantyOnlyFilter
+                      ? 'bg-indigo-600 text-white border-indigo-600'
+                      : 'bg-indigo-50 text-indigo-800 border-indigo-200 hover:bg-indigo-100'
+                  }`}
+                >
+                  <ShieldCheck className="w-3.5 h-3.5" />
+                  <span>Garantías: {totalWarrantyOrdersCount}</span>
+                </button>
+              )}
             </div>
             <div className="flex flex-wrap items-center gap-3 font-mono text-[11px]">
               <span className="text-emerald-700 font-bold">
@@ -5089,6 +5185,24 @@ export const ServiceOrdersView: React.FC<ServiceOrdersViewProps> = ({ mode = 'AL
                         </span>
                         <span className="text-slate-400">·</span>
                         <span className="text-xs text-slate-500 font-mono">{order.orderNumber}</span>
+                        {order.isWarranty && (
+                          <span
+                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-indigo-600 text-white text-[11px] font-bold shadow-2xs"
+                            title={
+                              order.warrantyOriginalOrderNumber
+                                ? `Garantía de trabajo anterior (${order.warrantyOriginalOrderNumber})`
+                                : 'Ingreso por garantía de trabajo anterior'
+                            }
+                          >
+                            <ShieldCheck className="w-3 h-3" />
+                            <span>
+                              GARANTÍA
+                              {order.warrantyOriginalOrderNumber
+                                ? ` · ${order.warrantyOriginalOrderNumber}`
+                                : ''}
+                            </span>
+                          </span>
+                        )}
                         {paySummary.paymentStatus === 'PAGADO' ? (
                           <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-100 text-emerald-800 border border-emerald-200 text-[11px] font-bold">
                             <CheckCircle2 className="w-3 h-3" />
@@ -5334,6 +5448,20 @@ export const ServiceOrdersView: React.FC<ServiceOrdersViewProps> = ({ mode = 'AL
                       {isSeatOrder ? 'Descripción del Trabajo al Asiento' : 'Motivo / Falla Reportada'}
                     </span>
                     <p className="text-slate-800 font-medium mt-0.5">{order.reportedIssue}</p>
+                    {order.isWarranty && (
+                      <div className="mt-1.5 px-2.5 py-1.5 rounded-lg bg-indigo-50 border border-indigo-200 text-indigo-900 text-[11px]">
+                        <div className="flex items-center gap-1 font-bold">
+                          <ShieldCheck className="w-3.5 h-3.5 text-indigo-600 shrink-0" />
+                          <span>
+                            Garantía de trabajo anterior
+                            {order.warrantyOriginalOrderNumber ? ` (${order.warrantyOriginalOrderNumber})` : ''}
+                          </span>
+                        </div>
+                        {order.warrantyNotes && (
+                          <p className="text-indigo-800 mt-0.5">{order.warrantyNotes}</p>
+                        )}
+                      </div>
+                    )}
                     {order.diagnosis && (
                       <p className="text-slate-600 mt-1 italic">
                         <strong className="not-italic text-slate-700">Obs: </strong>{order.diagnosis}
@@ -6170,6 +6298,165 @@ export const ServiceOrdersView: React.FC<ServiceOrdersViewProps> = ({ mode = 'AL
                       className="w-full p-2 rounded-lg border border-slate-200 bg-slate-50 font-mono text-xs"
                     />
                   </div>
+                </div>
+
+                {/* Garantía de trabajo anterior */}
+                <div
+                  className={`rounded-xl border p-3.5 transition-colors ${
+                    orderForm.isWarranty
+                      ? 'bg-indigo-50/80 border-indigo-300'
+                      : 'bg-slate-50 border-slate-200'
+                  }`}
+                >
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                    <div className="flex items-start gap-2">
+                      <ShieldCheck
+                        className={`w-4 h-4 mt-0.5 shrink-0 ${
+                          orderForm.isWarranty ? 'text-indigo-600' : 'text-slate-400'
+                        }`}
+                      />
+                      <div>
+                        <p className="font-bold text-slate-900 text-xs">
+                          ¿Esta moto ingresa por garantía de un trabajo anterior?
+                        </p>
+                        <p className="text-[11px] text-slate-500">
+                          Marca si corresponde a revisión o corrección cubierta por garantía del taller.
+                        </p>
+                      </div>
+                    </div>
+                    <div className="inline-flex rounded-lg border border-slate-200 bg-white p-0.5 shrink-0 self-start sm:self-center">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setOrderForm((prev) => ({
+                            ...prev,
+                            isWarranty: false,
+                            warrantyOriginalOrderNumber: '',
+                            warrantyNotes: '',
+                          }))
+                        }
+                        className={`px-3 py-1 rounded-md text-xs font-bold transition-colors cursor-pointer ${
+                          !orderForm.isWarranty
+                            ? 'bg-slate-900 text-white'
+                            : 'text-slate-600 hover:text-slate-900'
+                        }`}
+                      >
+                        No (Normal)
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setOrderForm((prev) => ({
+                            ...prev,
+                            isWarranty: true,
+                          }))
+                        }
+                        className={`px-3 py-1 rounded-md text-xs font-bold transition-colors cursor-pointer ${
+                          orderForm.isWarranty
+                            ? 'bg-indigo-600 text-white'
+                            : 'text-slate-600 hover:text-indigo-700'
+                        }`}
+                      >
+                        Sí, es Garantía
+                      </button>
+                    </div>
+                  </div>
+
+                  {orderForm.isWarranty && (
+                    <div className="mt-3 pt-3 border-t border-indigo-200 space-y-2.5">
+                      {previousOrdersForNewWarranty.length > 0 && (
+                        <div>
+                          <label className="block font-semibold text-indigo-900 text-[11px] mb-1">
+                            Seleccionar orden anterior de esta moto / cliente (opcional)
+                          </label>
+                          <select
+                            value={
+                              previousOrdersForNewWarranty.some(
+                                (o) => o.orderNumber === orderForm.warrantyOriginalOrderNumber
+                              )
+                                ? orderForm.warrantyOriginalOrderNumber
+                                : ''
+                            }
+                            onChange={(e) => {
+                              const selectedNum = e.target.value;
+                              const matched = previousOrdersForNewWarranty.find(
+                                (o) => o.orderNumber === selectedNum
+                              );
+                              setOrderForm((prev) => ({
+                                ...prev,
+                                warrantyOriginalOrderNumber: selectedNum,
+                                warrantyNotes:
+                                  !prev.warrantyNotes.trim() && matched
+                                    ? `Trabajo anterior: ${matched.serviceType} - ${matched.reportedIssue}`
+                                    : prev.warrantyNotes,
+                              }));
+                            }}
+                            className="w-full p-2 rounded-lg border border-indigo-200 bg-white text-xs text-slate-800"
+                          >
+                            <option value="">-- Elegir orden anterior registrada --</option>
+                            {previousOrdersForNewWarranty.map((prevOrd) => (
+                              <option key={prevOrd.id} value={prevOrd.orderNumber}>
+                                {prevOrd.orderNumber} ·{' '}
+                                {new Date(prevOrd.createdAt).toLocaleDateString('es-VE')} ·{' '}
+                                {prevOrd.serviceType} ({prevOrd.motorcycle.plate})
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                      )}
+
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                        <div>
+                          <label className="block font-semibold text-indigo-900 text-[11px] mb-1">
+                            N° Orden Anterior (opcional)
+                          </label>
+                          <input
+                            type="text"
+                            value={orderForm.warrantyOriginalOrderNumber}
+                            onChange={(e) =>
+                              setOrderForm({
+                                ...orderForm,
+                                warrantyOriginalOrderNumber: e.target.value.toUpperCase(),
+                              })
+                            }
+                            placeholder="Ej. ORD-2026-0045"
+                            className="w-full p-2 rounded-lg border border-indigo-200 bg-white font-mono text-xs"
+                          />
+                        </div>
+                        <div>
+                          <label className="block font-semibold text-indigo-900 text-[11px] mb-1">
+                            Detalle del Trabajo Anterior / Garantía (opcional)
+                          </label>
+                          <input
+                            type="text"
+                            value={orderForm.warrantyNotes}
+                            onChange={(e) =>
+                              setOrderForm({ ...orderForm, warrantyNotes: e.target.value })
+                            }
+                            placeholder="Ej. Ajuste de carburación realizado la semana pasada"
+                            className="w-full p-2 rounded-lg border border-indigo-200 bg-white text-xs"
+                          />
+                        </div>
+                      </div>
+
+                      {orderForm.laborCostUSD > 0 && orderForm.servicesList.length === 0 && (
+                        <div className="flex items-center justify-between gap-2 bg-white/80 px-2.5 py-1.5 rounded-lg border border-indigo-200 text-[11px]">
+                          <span className="text-indigo-900">
+                            ¿La garantía no tiene costo de mano de obra?
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setOrderForm((prev) => ({ ...prev, laborCostUSD: 0 }))
+                            }
+                            className="px-2.5 py-1 rounded-md bg-indigo-600 hover:bg-indigo-700 text-white font-bold cursor-pointer transition-colors"
+                          >
+                            Poner Mano de Obra en $0
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  )}
                 </div>
               </div>
 
@@ -7615,6 +7902,127 @@ export const ServiceOrdersView: React.FC<ServiceOrdersViewProps> = ({ mode = 'AL
                           ))}
                         </select>
                       </div>
+                    </div>
+
+                    {/* Garantía de trabajo anterior (Edición) */}
+                    <div
+                      className={`rounded-xl border p-3 transition-colors ${
+                        editForm.isWarranty
+                          ? 'bg-indigo-50/80 border-indigo-300'
+                          : 'bg-slate-50 border-slate-200'
+                      }`}
+                    >
+                      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                        <div className="flex items-center gap-2">
+                          <ShieldCheck
+                            className={`w-4 h-4 shrink-0 ${
+                              editForm.isWarranty ? 'text-indigo-600' : 'text-slate-400'
+                            }`}
+                          />
+                          <span className="font-bold text-slate-900 text-xs">
+                            ¿Garantía de un trabajo anterior?
+                          </span>
+                        </div>
+                        <div className="inline-flex rounded-lg border border-slate-200 bg-white p-0.5 shrink-0 self-start sm:self-center">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setEditForm((prev) => ({
+                                ...prev,
+                                isWarranty: false,
+                                warrantyOriginalOrderNumber: '',
+                                warrantyNotes: '',
+                              }))
+                            }
+                            className={`px-3 py-1 rounded-md text-xs font-bold transition-colors cursor-pointer ${
+                              !editForm.isWarranty
+                                ? 'bg-slate-900 text-white'
+                                : 'text-slate-600 hover:text-slate-900'
+                            }`}
+                          >
+                            No
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setEditForm((prev) => ({
+                                ...prev,
+                                isWarranty: true,
+                              }))
+                            }
+                            className={`px-3 py-1 rounded-md text-xs font-bold transition-colors cursor-pointer ${
+                              editForm.isWarranty
+                                ? 'bg-indigo-600 text-white'
+                                : 'text-slate-600 hover:text-indigo-700'
+                            }`}
+                          >
+                            Sí, es Garantía
+                          </button>
+                        </div>
+                      </div>
+
+                      {editForm.isWarranty && (
+                        <div className="mt-2.5 pt-2.5 border-t border-indigo-200 space-y-2">
+                          {previousOrdersForEditWarranty.length > 0 && (
+                            <select
+                              value={
+                                previousOrdersForEditWarranty.some(
+                                  (o) => o.orderNumber === editForm.warrantyOriginalOrderNumber
+                                )
+                                  ? editForm.warrantyOriginalOrderNumber
+                                  : ''
+                              }
+                              onChange={(e) => {
+                                const selectedNum = e.target.value;
+                                const matched = previousOrdersForEditWarranty.find(
+                                  (o) => o.orderNumber === selectedNum
+                                );
+                                setEditForm((prev) => ({
+                                  ...prev,
+                                  warrantyOriginalOrderNumber: selectedNum,
+                                  warrantyNotes:
+                                    !prev.warrantyNotes.trim() && matched
+                                      ? `Trabajo anterior: ${matched.serviceType} - ${matched.reportedIssue}`
+                                      : prev.warrantyNotes,
+                                }));
+                              }}
+                              className="w-full p-2 rounded-lg border border-indigo-200 bg-white text-xs text-slate-800"
+                            >
+                              <option value="">-- Vincular orden anterior registrada (opcional) --</option>
+                              {previousOrdersForEditWarranty.map((prevOrd) => (
+                                <option key={prevOrd.id} value={prevOrd.orderNumber}>
+                                  {prevOrd.orderNumber} ·{' '}
+                                  {new Date(prevOrd.createdAt).toLocaleDateString('es-VE')} ·{' '}
+                                  {prevOrd.serviceType} ({prevOrd.motorcycle.plate})
+                                </option>
+                              ))}
+                            </select>
+                          )}
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                            <input
+                              type="text"
+                              value={editForm.warrantyOriginalOrderNumber}
+                              onChange={(e) =>
+                                setEditForm({
+                                  ...editForm,
+                                  warrantyOriginalOrderNumber: e.target.value.toUpperCase(),
+                                })
+                              }
+                              placeholder="N° Orden anterior (ej. ORD-2026-0045)"
+                              className="w-full p-2 rounded-lg border border-indigo-200 bg-white font-mono text-xs"
+                            />
+                            <input
+                              type="text"
+                              value={editForm.warrantyNotes}
+                              onChange={(e) =>
+                                setEditForm({ ...editForm, warrantyNotes: e.target.value })
+                              }
+                              placeholder="Detalle / motivo de la garantía (opcional)"
+                              className="w-full p-2 rounded-lg border border-indigo-200 bg-white text-xs"
+                            />
+                          </div>
+                        </div>
+                      )}
                     </div>
                   </>
                 )}

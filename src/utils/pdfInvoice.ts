@@ -1527,23 +1527,37 @@ export async function generateServiceOrderInvoicePDF(
   y += infoBoxHeight + 5;
 
   // --- QUÉ SE LE HIZO A LA MOTO / ASIENTO (REPORTE Y DIAGNÓSTICO) ---
+  const warrantyPdfText = order.isWarranty
+    ? `GARANTÍA DE TRABAJO ANTERIOR${order.warrantyOriginalOrderNumber ? ` (Orden anterior: ${order.warrantyOriginalOrderNumber})` : ''}${order.warrantyNotes ? ` — ${order.warrantyNotes}` : ''}`
+    : '';
+  const warrantyLines: string[] = warrantyPdfText
+    ? doc.splitTextToSize(warrantyPdfText, contentWidth - 8)
+    : [];
   const issueLines: string[] = doc.splitTextToSize(order.reportedIssue || 'Revisión y servicio técnico general.', contentWidth - 8);
   const diagLines: string[] = order.diagnosis
     ? doc.splitTextToSize(order.diagnosis, contentWidth - 8)
     : [];
   const workBoxHeight =
     9 +
+    (warrantyLines.length > 0 ? warrantyLines.length * 3.8 + 2.5 : 0) +
     issueLines.length * 3.8 +
     (diagLines.length > 0 ? 5.5 + diagLines.length * 3.8 : 0) +
     3;
 
   ensureSpace(workBoxHeight + 4);
   doc.setFillColor(255, 255, 255);
-  doc.setDrawColor(226, 232, 240);
-  doc.setLineWidth(0.3);
+  doc.setDrawColor(order.isWarranty ? 99 : 226, order.isWarranty ? 102 : 232, order.isWarranty ? 241 : 240);
+  doc.setLineWidth(order.isWarranty ? 0.45 : 0.3);
   doc.roundedRect(margin, y, contentWidth, workBoxHeight, 1.5, 1.5, 'FD');
 
   let workY = y + 4.8;
+  if (warrantyLines.length > 0) {
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(7.6);
+    doc.setTextColor(67, 56, 202);
+    doc.text(warrantyLines, margin + 4, workY);
+    workY += warrantyLines.length * 3.8 + 2.5;
+  }
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(7.8);
   doc.setTextColor(15, 23, 42);

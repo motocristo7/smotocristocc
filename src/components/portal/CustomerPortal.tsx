@@ -556,10 +556,16 @@ export const CustomerPortal: React.FC = () => {
                         {/* Order Header */}
                         <div className="p-5 bg-slate-900 text-white flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                           <div>
-                            <div className="flex items-center gap-2 text-xs text-amber-400 font-mono">
+                            <div className="flex flex-wrap items-center gap-2 text-xs text-amber-400 font-mono">
                               <span>{order.orderNumber}</span>
                               <span>·</span>
                               <span>{new Date(order.createdAt).toLocaleDateString('es-VE', { dateStyle: 'long' })}</span>
+                              {order.isWarranty && (
+                                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-indigo-500/90 text-white font-sans text-[10px] font-bold uppercase tracking-wide">
+                                  <ShieldCheck className="w-3 h-3" />
+                                  <span>Garantía</span>
+                                </span>
+                              )}
                             </div>
                             <h3 className="text-lg font-bold font-display mt-0.5">
                               {order.serviceType}
@@ -633,6 +639,22 @@ export const CustomerPortal: React.FC = () => {
                                 <span className="text-slate-500">Nivel de Gasolina:</span>
                                 <span className="text-slate-800 font-medium">{order.fuelLevel}</span>
                               </div>
+                              {order.isWarranty && (
+                                <div className="pt-2 mt-1 border-t border-indigo-100 bg-indigo-50/70 -mx-1 px-2.5 py-2 rounded-lg">
+                                  <div className="flex items-center gap-1.5 text-indigo-900 font-bold text-[11px]">
+                                    <ShieldCheck className="w-3.5 h-3.5 text-indigo-600 shrink-0" />
+                                    <span>Ingreso por Garantía de Trabajo Anterior</span>
+                                  </div>
+                                  {order.warrantyOriginalOrderNumber && (
+                                    <p className="text-[11px] text-indigo-800 mt-0.5">
+                                      Orden anterior: <strong className="font-mono">{order.warrantyOriginalOrderNumber}</strong>
+                                    </p>
+                                  )}
+                                  {order.warrantyNotes && (
+                                    <p className="text-[11px] text-indigo-700 mt-0.5">{order.warrantyNotes}</p>
+                                  )}
+                                </div>
+                              )}
                             </div>
 
                             {order.assignedTechnician && (

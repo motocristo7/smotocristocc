@@ -12,7 +12,7 @@ import {
   X,
   AlertCircle,
   CheckCircle2,
-  Calculator,
+  HelpCircle,
   Sparkles,
   ChevronRight,
   ArrowDownToLine,
@@ -109,6 +109,268 @@ function getLastNDaysBounds(days: number): { start: string; end: string } {
   return { start: toISO(start), end: toISO(now) };
 }
 
+interface FieldHelpSpec {
+  description: string;
+  example?: string;
+}
+
+const FIELD_HELP: Record<string, FieldHelpSpec> = {
+  // Modal 1: Materia Prima (Insumos)
+  ins_categoria: {
+    description:
+      'Elige qué tipo de material vas a registrar. Al seleccionarlo, el sistema sugiere automáticamente la unidad y el rendimiento más común para ese material.',
+    example: 'Elige "Semicuero (Rollo)" para telas/cuerinas o "Hilo (Cono)" para hilos de coser.',
+  },
+  ins_nombre: {
+    description:
+      'Escribe un nombre claro para reconocer rápido este material en tus recetas. Incluye color, textura o grosor si tienes varios parecidos.',
+    example: 'Semicuero Negro Antideslizante, Semicuero Rojo Liso o Hilo Nylon #40 Negro.',
+  },
+  ins_unidad: {
+    description:
+      'Es la forma en la que tu proveedor te vende este material cuando lo compras.',
+    example:
+      '"Metro" para semicuero, vivo o elástico; "Cono" para hilo; "Unidad" para bolsas o etiquetas.',
+  },
+  ins_rendimiento: {
+    description:
+      'Indica cuánto material aprovechable trae 1 sola unidad de compra. Esto permite calcular cuánto cuesta exactamente cada metro o pieza que gastas en un forro.',
+    example:
+      'Si compras semicuero por metro, coloca 1. Si compras un cono de hilo que trae 1500 metros, coloca 1500.',
+  },
+  ins_costo: {
+    description:
+      'Cuánto pagas en dólares por 1 unidad de compra (1 metro, 1 cono completo o 1 bolsa). Si algún día sube el precio y lo actualizas aquí, todos los modelos que usen este material se recalculan solos.',
+    example: 'Si el metro de semicuero vale $6.50, escribe 6.50. Si el cono de hilo vale $4.50, escribe 4.50.',
+  },
+  ins_stock: {
+    description:
+      'Cantidad disponible actualmente en el taller, medida en la unidad que se consume al fabricar (metros o unidades). Cada lote fabricado descontará de aquí automáticamente.',
+    example:
+      'Si tienes 30 metros de semicuero escribe 30. Si tienes 2 conos de hilo de 1500 m cada uno, escribe 3000.',
+  },
+  ins_stock_min: {
+    description:
+      'Cantidad mínima a partir de la cual el sistema te avisará en color naranja que queda poco material y debes comprar más. Es opcional.',
+    example: 'Escribe 5 si quieres aviso cuando te queden 5 metros de semicuero o menos.',
+  },
+  ins_proveedor: {
+    description:
+      'Nombre de la tienda o distribuidor donde compras este material, para tenerlo a mano cuando necesites reponerlo. Es opcional.',
+    example: 'Textil Centro o Distribuidora El Hilo.',
+  },
+
+  // Modal 2: Reponer Stock
+  restock_modo: {
+    description:
+      'Elige si prefieres anotar cuántos conos/paquetes completos compraste (el sistema los multiplica solos por su rendimiento) o ingresar directamente la cantidad en metros/unidades.',
+  },
+  restock_cantidad: {
+    description:
+      'Escribe cuánto material nuevo llegó al taller para sumarlo a tu existencia actual.',
+    example: 'Si compraste 25 metros de semicuero escribe 25. Si compraste 2 conos de hilo escribe 2.',
+  },
+
+  // Modal 3: Ficha Técnica (Receta de Modelo)
+  ficha_modelo: {
+    description:
+      'Nombre exacto del modelo de moto o estilo de forro que vas a fabricar con esta receta.',
+    example: 'Bera SBR 150, Empire Horse II o Empire TX 200 Bicolor.',
+  },
+  ficha_materiales: {
+    description:
+      'Aquí armas la lista de materiales que gasta 1 solo forro de este modelo. Usa "+ Semicuero", "+ Hilo" u "+ Otro insumo" para agregar cada material.',
+    example: 'Un forro normalmente lleva semicuero, hilo y opcionalmente vivo, elástico y bolsa.',
+  },
+  ficha_mat_insumo: {
+    description:
+      'Selecciona el material exacto de tu catálogo de materia prima que utiliza este modelo.',
+  },
+  ficha_mat_cant: {
+    description:
+      'Cantidad neta de material que gasta 1 solo forro medido en el molde, sin contar desperdicios.',
+    example: '0.35 m (35 cm) de semicuero, 18 m de hilo o 1 bolsa de empaque.',
+  },
+  ficha_mat_merma: {
+    description:
+      'Porcentaje extra de material que se pierde en retazos, bordes o sobrantes al cortar. Incluir merma protege tus ganancias.',
+    example: '10 (10%) para semicuero por recortes, 5 (5%) para hilo y 0 para empaques.',
+  },
+  ficha_corte: {
+    description:
+      'Pago en dólares para la persona que corta la tela por cada 1 forro de este modelo.',
+    example: 'Si pagas 50 centavos por pieza cortada, escribe 0.50.',
+  },
+  ficha_costura: {
+    description:
+      'Pago en dólares para el costurero por coser y armar cada 1 forro de este modelo.',
+    example: 'Escribe 1.00 para un modelo sencillo o 1.50 para un modelo bicolor con vivo.',
+  },
+  ficha_cif: {
+    description:
+      'CIF significa "Costos Indirectos de Fabricación". Es un pequeño monto por forro para cubrir gastos del taller: luz, agujas, aceite, desgaste de máquinas o alquiler.',
+    example: 'Suele colocarse entre 0.20 y 0.50 USD por forro (o 0 si no deseas sumarlo).',
+  },
+  ficha_margen: {
+    description:
+      'Porcentaje de ganancia libre que deseas ganar sobre el precio de venta. El sistema te sugiere el precio en USD y Bolívares automáticamente, o puedes cambiar a "Ingresar manual".',
+    example: 'Con 45% de margen, si fabricar el forro cuesta $4.00, el sistema sugiere venderlo en ~$7.27.',
+  },
+  ficha_producto: {
+    description:
+      'Conecta esta ficha con el producto listo para la venta en tu inventario de tienda. Al fabricar un lote, las unidades se sumarán directo allí. Es opcional.',
+    example: 'Si el producto aún no existe en tienda, déjalo sin vincular y créalo luego con un clic.',
+  },
+  ficha_notas: {
+    description:
+      'Indicaciones o recordatorios de confección para el cortador y costurero. Es opcional.',
+    example: 'Doble costura reforzada en esquinas con vivo rojo y goma gruesa.',
+  },
+
+  // Modal 4: Orden de Producción (Lote)
+  lote_fecha: {
+    description:
+      'Día en que se fabricó o terminó este lote. Se usa para calcular el Resumen de Pago Semanal por Destajo.',
+  },
+  lote_ficha: {
+    description:
+      'Selecciona el modelo de forro (de tus Fichas Técnicas) que se fabricó en esta tanda.',
+  },
+  lote_cantidad: {
+    description:
+      'Número total de forros terminados en este lote. El sistema multiplicará materiales y pagos por esta cantidad.',
+    example: 'Si hicieron una tanda de 12 forros Bera SBR, escribe 12.',
+  },
+  lote_cortador: {
+    description:
+      'Persona encargada de cortar las piezas del lote. Puedes elegirla de tus técnicos registrados o escribir su nombre directo; su pago se sumará al resumen semanal.',
+  },
+  lote_costurero: {
+    description:
+      'Persona encargada de coser el lote. Si la misma persona cortó y cosió, escribe el mismo nombre en ambas casillas y el sistema le sumará ambos pagos.',
+  },
+  lote_integracion: {
+    description:
+      'Marca qué procesos quieres automatizar al guardar este lote: descontar semicuero/hilo de tu stock de materia prima, sumar los forros listos a tu inventario de tienda y enviar los pagos al módulo de Comisiones.',
+  },
+  lote_notas: {
+    description:
+      'Nota libre sobre el destino o detalles de este lote para consultarlo luego. Es opcional.',
+    example: 'Lote para reposición de mostrador o pedido especial cliente mayorista.',
+  },
+};
+
+const INSUMO_HELP_KEYS = [
+  'ins_categoria',
+  'ins_nombre',
+  'ins_unidad',
+  'ins_rendimiento',
+  'ins_costo',
+  'ins_stock',
+  'ins_stock_min',
+  'ins_proveedor',
+];
+
+const FICHA_HELP_KEYS = [
+  'ficha_modelo',
+  'ficha_materiales',
+  'ficha_mat_cant',
+  'ficha_mat_merma',
+  'ficha_corte',
+  'ficha_costura',
+  'ficha_cif',
+  'ficha_margen',
+  'ficha_producto',
+  'ficha_notas',
+];
+
+const LOTE_HELP_KEYS = [
+  'lote_fecha',
+  'lote_ficha',
+  'lote_cantidad',
+  'lote_cortador',
+  'lote_costurero',
+  'lote_integracion',
+  'lote_notas',
+];
+
+interface FieldLabelHelpProps {
+  helpKey: string;
+  label: React.ReactNode;
+  openMap: Record<string, boolean>;
+  onToggle: (key: string) => void;
+  compact?: boolean;
+  labelClassName?: string;
+}
+
+const FieldLabelHelp: React.FC<FieldLabelHelpProps> = ({
+  helpKey,
+  label,
+  openMap,
+  onToggle,
+  compact = false,
+  labelClassName,
+}) => {
+  const spec = FIELD_HELP[helpKey];
+  const isOpen = Boolean(openMap[helpKey]);
+
+  return (
+    <div className={compact ? 'mb-0.5' : 'mb-1'}>
+      <div className="flex items-center justify-between gap-1.5">
+        <label
+          className={
+            labelClassName ||
+            (compact
+              ? 'block text-[10px] font-medium text-slate-500'
+              : 'block text-xs font-semibold text-slate-700')
+          }
+        >
+          {label}
+        </label>
+        {spec && (
+          <button
+            type="button"
+            onClick={() => onToggle(helpKey)}
+            aria-expanded={isOpen}
+            aria-label={isOpen ? 'Ocultar instructivo del campo' : 'Ver instructivo del campo'}
+            title={isOpen ? 'Clic para ocultar explicación' : 'Clic para ver qué llenar aquí'}
+            className={`inline-flex items-center gap-1 rounded-md px-1 py-0.5 text-[10px] font-medium transition-colors shrink-0 ${
+              isOpen
+                ? 'bg-sky-100 text-sky-800'
+                : 'text-slate-400 hover:text-sky-700 hover:bg-sky-50'
+            }`}
+          >
+            <HelpCircle className={compact ? 'w-3 h-3' : 'w-3.5 h-3.5'} />
+            {!compact && <span className="hidden sm:inline">{isOpen ? 'Ocultar' : 'Ayuda'}</span>}
+          </button>
+        )}
+      </div>
+
+      {spec && isOpen && (
+        <div className="mt-1.5 mb-1.5 p-2.5 rounded-lg bg-sky-50/80 border border-sky-200 text-[11px] leading-relaxed text-slate-700 flex items-start justify-between gap-2">
+          <div className="space-y-1">
+            <p>{spec.description}</p>
+            {spec.example && (
+              <p className="text-sky-900">
+                <strong className="font-semibold">Ejemplo:</strong> {spec.example}
+              </p>
+            )}
+          </div>
+          <button
+            type="button"
+            onClick={() => onToggle(helpKey)}
+            className="p-0.5 rounded text-slate-400 hover:text-slate-700 shrink-0"
+            aria-label="Cerrar ayuda"
+            title="Cerrar"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
+    </div>
+  );
+};
+
 export const SeatCoverCostingPanel: React.FC = () => {
   const {
     insumosForros,
@@ -137,6 +399,37 @@ export const SeatCoverCostingPanel: React.FC = () => {
   const [toast, setToast] = useState<{ type: 'success' | 'info' | 'error'; message: string } | null>(
     null
   );
+
+  // Interactive click-to-toggle instructional help state
+  const [openHelpMap, setOpenHelpMap] = useState<Record<string, boolean>>({});
+  const [showOverviewGuide, setShowOverviewGuide] = useState(false);
+
+  const toggleHelpKey = (key: string) => {
+    setOpenHelpMap((prev) => ({ ...prev, [key]: !prev[key] }));
+  };
+
+  const isHelpGroupOpen = (keys: string[]) => keys.every((k) => Boolean(openHelpMap[k]));
+
+  const toggleHelpGroup = (keys: string[]) => {
+    const allOpen = keys.every((k) => Boolean(openHelpMap[k]));
+    setOpenHelpMap((prev) => {
+      const next = { ...prev };
+      keys.forEach((k) => {
+        next[k] = !allOpen;
+      });
+      return next;
+    });
+  };
+
+  const resetModalHelp = (keys: string[]) => {
+    setOpenHelpMap((prev) => {
+      const next = { ...prev };
+      keys.forEach((k) => {
+        delete next[k];
+      });
+      return next;
+    });
+  };
 
   // Confirm delete dialog state (never window.confirm)
   const [deleteConfirm, setDeleteConfirm] = useState<{
@@ -1265,7 +1558,7 @@ export const SeatCoverCostingPanel: React.FC = () => {
           </div>
 
           <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5">
-            <div className="relative flex-1 sm:w-64">
+            <div className="relative flex-1 sm:w-60">
               <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
               <input
                 type="text"
@@ -1282,10 +1575,28 @@ export const SeatCoverCostingPanel: React.FC = () => {
               />
             </div>
 
+            <button
+              type="button"
+              onClick={() => setShowOverviewGuide((v) => !v)}
+              aria-expanded={showOverviewGuide}
+              className={`px-3 py-2 rounded-lg border text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap shrink-0 ${
+                showOverviewGuide
+                  ? 'bg-sky-50 border-sky-300 text-sky-800'
+                  : 'border-slate-200 bg-white hover:bg-slate-50 text-slate-700'
+              }`}
+              title="Ver u ocultar guía de términos y pasos"
+            >
+              <HelpCircle className="w-3.5 h-3.5" />
+              {showOverviewGuide ? 'Ocultar guía' : '¿Cómo funciona?'}
+            </button>
+
             {subTab === 'insumos' && (
               <button
                 type="button"
-                onClick={() => openCreateInsumoModal('semicuero')}
+                onClick={() => {
+                  resetModalHelp(INSUMO_HELP_KEYS);
+                  openCreateInsumoModal('semicuero');
+                }}
                 className="px-3.5 py-2 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap shrink-0"
               >
                 <Plus className="w-4 h-4" />
@@ -1296,7 +1607,10 @@ export const SeatCoverCostingPanel: React.FC = () => {
             {subTab === 'fichas' && (
               <button
                 type="button"
-                onClick={openCreateFichaModal}
+                onClick={() => {
+                  resetModalHelp(FICHA_HELP_KEYS);
+                  openCreateFichaModal();
+                }}
                 className="px-3.5 py-2 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap shrink-0"
               >
                 <Plus className="w-4 h-4" />
@@ -1307,7 +1621,10 @@ export const SeatCoverCostingPanel: React.FC = () => {
             {subTab === 'lotes' && (
               <button
                 type="button"
-                onClick={() => openCreateLoteModal()}
+                onClick={() => {
+                  resetModalHelp(LOTE_HELP_KEYS);
+                  openCreateLoteModal();
+                }}
                 disabled={fichasForros.length === 0}
                 className="px-3.5 py-2 rounded-lg bg-slate-900 hover:bg-slate-800 disabled:bg-slate-300 disabled:cursor-not-allowed text-white text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap shrink-0"
               >
@@ -1317,6 +1634,60 @@ export const SeatCoverCostingPanel: React.FC = () => {
             )}
           </div>
         </div>
+
+        {/* Click-to-toggle Quick Plain-Spanish Guide */}
+        {showOverviewGuide && (
+          <div className="px-4 sm:px-5 py-3.5 bg-sky-50/70 border-b border-sky-200 text-xs text-slate-700 space-y-2.5">
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <div className="font-bold text-slate-900">
+                  Guía rápida paso a paso (haz clic en el ícono ? de cualquier casilla para ver su
+                  explicación)
+                </div>
+                <p className="text-[11px] text-slate-600 mt-0.5">
+                  Sigue estos 3 pasos en orden para calcular costos reales, precios de venta y pagos
+                  semanales sin complicarte con términos técnicos:
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowOverviewGuide(false)}
+                className="p-1 rounded-md text-slate-500 hover:text-slate-900 hover:bg-sky-100 shrink-0"
+                aria-label="Cerrar guía rápida"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+              <div className="bg-white border border-sky-200/80 rounded-lg p-3 space-y-1">
+                <div className="font-semibold text-slate-900">1. Catálogo de Materia Prima</div>
+                <p className="text-[11px] leading-relaxed text-slate-600">
+                  Anota cuánto te cuestan tus telas (semicuero), conos de hilo, vivos, elásticos y
+                  bolsas. Si sube el precio del semicuero, solo lo cambias aquí y todos los modelos
+                  se actualizan solos.
+                </p>
+              </div>
+              <div className="bg-white border border-sky-200/80 rounded-lg p-3 space-y-1">
+                <div className="font-semibold text-slate-900">2. Fichas Técnicas (Recetas)</div>
+                <p className="text-[11px] leading-relaxed text-slate-600">
+                  Define cuánto gasta <strong>1 forro</strong> de cada modelo de moto (tela +
+                  merma/desperdicio + hilo + pago de corte + costura + gastos del taller) y obtén el
+                  precio sugerido según la ganancia que deseas.
+                </p>
+              </div>
+              <div className="bg-white border border-sky-200/80 rounded-lg p-3 space-y-1">
+                <div className="font-semibold text-slate-900">
+                  3. Órdenes de Producción y Destajo
+                </div>
+                <p className="text-[11px] leading-relaxed text-slate-600">
+                  Registra cada tanda fabricada (modelo, cantidad, quién cortó y quién cosió). El
+                  sistema resta el material gastado, suma los forros listos a tu tienda y calcula el
+                  pago semanal por pieza (destajo).
+                </p>
+              </div>
+            </div>
+          </div>
+        )}
 
         {/* ==================== VISTA 1: CATÁLOGO DE MATERIA PRIMA ==================== */}
         {subTab === 'insumos' && (
@@ -2238,26 +2609,48 @@ export const SeatCoverCostingPanel: React.FC = () => {
       {/* ==================== MODAL: CREAR / EDITAR MATERIA PRIMA ==================== */}
       {isInsumoModalOpen && (
         <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-[1px] flex items-center justify-center p-4">
-          <div className="bg-white border border-slate-200 rounded-2xl w-full max-w-lg shadow-xl overflow-hidden">
-            <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between">
-              <h3 className="text-base font-bold text-slate-900">
-                {editingInsumo ? 'Editar Materia Prima' : 'Nueva Materia Prima'}
-              </h3>
-              <button
-                type="button"
-                onClick={() => setIsInsumoModalOpen(false)}
-                className="p-1 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100"
-              >
-                <X className="w-5 h-5" />
-              </button>
+          <div className="bg-white border border-slate-200 rounded-2xl w-full max-w-lg max-h-[92vh] shadow-xl flex flex-col overflow-hidden">
+            <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between gap-2 shrink-0">
+              <div>
+                <h3 className="text-base font-bold text-slate-900">
+                  {editingInsumo ? 'Editar Materia Prima' : 'Nueva Materia Prima'}
+                </h3>
+                <p className="text-[11px] text-slate-500">
+                  Toca el botón <strong>Ayuda (?)</strong> en cualquier casilla para ver qué llenar.
+                </p>
+              </div>
+              <div className="flex items-center gap-1.5 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => toggleHelpGroup(INSUMO_HELP_KEYS)}
+                  className={`px-2.5 py-1.5 rounded-lg border text-[11px] font-semibold flex items-center gap-1 transition-colors ${
+                    isHelpGroupOpen(INSUMO_HELP_KEYS)
+                      ? 'bg-sky-50 border-sky-300 text-sky-800'
+                      : 'border-slate-200 text-slate-600 hover:bg-slate-50'
+                  }`}
+                >
+                  <HelpCircle className="w-3.5 h-3.5" />
+                  {isHelpGroupOpen(INSUMO_HELP_KEYS) ? 'Ocultar todas' : 'Ver todas'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setIsInsumoModalOpen(false)}
+                  className="p-1 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
             </div>
 
-            <form onSubmit={handleSaveInsumo} className="p-5 space-y-4">
+            <form onSubmit={handleSaveInsumo} className="flex-1 overflow-y-auto p-5 space-y-4">
               <div className="grid grid-cols-1 sm:grid-cols-12 gap-3">
                 <div className="sm:col-span-5">
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">
-                    Tipo / Categoría *
-                  </label>
+                  <FieldLabelHelp
+                    helpKey="ins_categoria"
+                    label="Tipo / Categoría *"
+                    openMap={openHelpMap}
+                    onToggle={toggleHelpKey}
+                  />
                   <select
                     value={insCategoria}
                     onChange={(e) => handleCategoriaChange(e.target.value as InsumoCategoria)}
@@ -2273,9 +2666,12 @@ export const SeatCoverCostingPanel: React.FC = () => {
                 </div>
 
                 <div className="sm:col-span-7">
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">
-                    Nombre del Insumo *
-                  </label>
+                  <FieldLabelHelp
+                    helpKey="ins_nombre"
+                    label="Nombre del Insumo *"
+                    openMap={openHelpMap}
+                    onToggle={toggleHelpKey}
+                  />
                   <input
                     type="text"
                     required
@@ -2287,11 +2683,14 @@ export const SeatCoverCostingPanel: React.FC = () => {
                 </div>
               </div>
 
-              <div className="grid grid-cols-3 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">
-                    Unidad Compra *
-                  </label>
+                  <FieldLabelHelp
+                    helpKey="ins_unidad"
+                    label="Unidad Compra *"
+                    openMap={openHelpMap}
+                    onToggle={toggleHelpKey}
+                  />
                   <select
                     value={insUnidad}
                     onChange={(e) => handleUnidadChange(e.target.value as InsumoUnidad)}
@@ -2304,9 +2703,12 @@ export const SeatCoverCostingPanel: React.FC = () => {
                 </div>
 
                 <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">
-                    Rendimiento *
-                  </label>
+                  <FieldLabelHelp
+                    helpKey="ins_rendimiento"
+                    label="Rendimiento *"
+                    openMap={openHelpMap}
+                    onToggle={toggleHelpKey}
+                  />
                   <input
                     type="number"
                     step="0.01"
@@ -2320,9 +2722,12 @@ export const SeatCoverCostingPanel: React.FC = () => {
                 </div>
 
                 <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">
-                    Costo (USD) *
-                  </label>
+                  <FieldLabelHelp
+                    helpKey="ins_costo"
+                    label="Costo (USD) *"
+                    openMap={openHelpMap}
+                    onToggle={toggleHelpKey}
+                  />
                   <input
                     type="number"
                     step="0.01"
@@ -2338,12 +2743,15 @@ export const SeatCoverCostingPanel: React.FC = () => {
 
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">
-                    Existencia ({getInsumoConsumoUnitLabel({
+                  <FieldLabelHelp
+                    helpKey="ins_stock"
+                    label={`Existencia (${getInsumoConsumoUnitLabel({
                       unidad: insUnidad,
                       rendimientoPorUnidad: parseFloat(insRendimiento) || 1,
-                    })})
-                  </label>
+                    })})`}
+                    openMap={openHelpMap}
+                    onToggle={toggleHelpKey}
+                  />
                   <input
                     type="number"
                     step="0.01"
@@ -2355,9 +2763,12 @@ export const SeatCoverCostingPanel: React.FC = () => {
                   />
                 </div>
                 <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">
-                    Alerta Mínimo
-                  </label>
+                  <FieldLabelHelp
+                    helpKey="ins_stock_min"
+                    label="Alerta Mínimo"
+                    openMap={openHelpMap}
+                    onToggle={toggleHelpKey}
+                  />
                   <input
                     type="number"
                     step="0.01"
@@ -2369,9 +2780,12 @@ export const SeatCoverCostingPanel: React.FC = () => {
                   />
                 </div>
                 <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">
-                    Proveedor (opc.)
-                  </label>
+                  <FieldLabelHelp
+                    helpKey="ins_proveedor"
+                    label="Proveedor (opc.)"
+                    openMap={openHelpMap}
+                    onToggle={toggleHelpKey}
+                  />
                   <input
                     type="text"
                     value={insProveedor}
@@ -2451,37 +2865,53 @@ export const SeatCoverCostingPanel: React.FC = () => {
             </div>
             <form onSubmit={handleConfirmRestock} className="p-5 space-y-4">
               {restockTarget.rendimientoPorUnidad > 1 && (
-                <div className="inline-flex w-full bg-slate-100 p-1 rounded-lg text-xs">
-                  <button
-                    type="button"
-                    onClick={() => setRestockMode('compra')}
-                    className={`flex-1 py-1.5 rounded-md font-semibold ${
-                      restockMode === 'compra' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600'
-                    }`}
-                  >
-                    Por {UNIDAD_LABELS[restockTarget.unidad]} ({restockTarget.rendimientoPorUnidad}{' '}
-                    {getInsumoConsumoUnitLabel(restockTarget)})
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setRestockMode('consumo')}
-                    className={`flex-1 py-1.5 rounded-md font-semibold ${
-                      restockMode === 'consumo' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600'
-                    }`}
-                  >
-                    Directo en {getInsumoConsumoUnitLabel(restockTarget)}
-                  </button>
+                <div>
+                  <FieldLabelHelp
+                    helpKey="restock_modo"
+                    label="Forma de ingreso"
+                    openMap={openHelpMap}
+                    onToggle={toggleHelpKey}
+                  />
+                  <div className="inline-flex w-full bg-slate-100 p-1 rounded-lg text-xs">
+                    <button
+                      type="button"
+                      onClick={() => setRestockMode('compra')}
+                      className={`flex-1 py-1.5 rounded-md font-semibold ${
+                        restockMode === 'compra'
+                          ? 'bg-white text-slate-900 shadow-xs'
+                          : 'text-slate-600'
+                      }`}
+                    >
+                      Por {UNIDAD_LABELS[restockTarget.unidad]} (
+                      {restockTarget.rendimientoPorUnidad}{' '}
+                      {getInsumoConsumoUnitLabel(restockTarget)})
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setRestockMode('consumo')}
+                      className={`flex-1 py-1.5 rounded-md font-semibold ${
+                        restockMode === 'consumo'
+                          ? 'bg-white text-slate-900 shadow-xs'
+                          : 'text-slate-600'
+                      }`}
+                    >
+                      Directo en {getInsumoConsumoUnitLabel(restockTarget)}
+                    </button>
+                  </div>
                 </div>
               )}
 
               <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">
-                  Cantidad a sumar (
-                  {restockMode === 'compra'
-                    ? `${UNIDAD_LABELS[restockTarget.unidad]}s`
-                    : getInsumoConsumoUnitLabel(restockTarget)}
-                  )
-                </label>
+                <FieldLabelHelp
+                  helpKey="restock_cantidad"
+                  label={`Cantidad a sumar (${
+                    restockMode === 'compra'
+                      ? `${UNIDAD_LABELS[restockTarget.unidad]}s`
+                      : getInsumoConsumoUnitLabel(restockTarget)
+                  })`}
+                  openMap={openHelpMap}
+                  onToggle={toggleHelpKey}
+                />
                 <input
                   type="number"
                   step="0.01"
@@ -2540,7 +2970,7 @@ export const SeatCoverCostingPanel: React.FC = () => {
       {isFichaModalOpen && (
         <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-[1px] flex items-center justify-center p-4">
           <div className="bg-white border border-slate-200 rounded-2xl w-full max-w-4xl max-h-[92vh] shadow-xl flex flex-col overflow-hidden">
-            <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between shrink-0">
+            <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between gap-2 shrink-0">
               <div>
                 <h3 className="text-base font-bold text-slate-900">
                   {editingFicha
@@ -2548,17 +2978,31 @@ export const SeatCoverCostingPanel: React.FC = () => {
                     : 'Nueva Ficha Técnica por Modelo'}
                 </h3>
                 <p className="text-xs text-slate-500">
-                  Define el consumo de semicuero, merma, hilo, mano de obra y margen de ganancia
-                  deseado.
+                  Haz clic en <strong>Ayuda (?)</strong> en cada casilla si deseas ver qué colocar
+                  con ejemplos claros.
                 </p>
               </div>
-              <button
-                type="button"
-                onClick={() => setIsFichaModalOpen(false)}
-                className="p-1 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100"
-              >
-                <X className="w-5 h-5" />
-              </button>
+              <div className="flex items-center gap-1.5 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => toggleHelpGroup(FICHA_HELP_KEYS)}
+                  className={`px-2.5 py-1.5 rounded-lg border text-[11px] font-semibold flex items-center gap-1 transition-colors ${
+                    isHelpGroupOpen(FICHA_HELP_KEYS)
+                      ? 'bg-sky-50 border-sky-300 text-sky-800'
+                      : 'border-slate-200 text-slate-600 hover:bg-slate-50'
+                  }`}
+                >
+                  <HelpCircle className="w-3.5 h-3.5" />
+                  {isHelpGroupOpen(FICHA_HELP_KEYS) ? 'Ocultar ayudas' : 'Ver todas las ayudas'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setIsFichaModalOpen(false)}
+                  className="p-1 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
             </div>
 
             <form
@@ -2568,9 +3012,12 @@ export const SeatCoverCostingPanel: React.FC = () => {
               {/* Left Form Inputs */}
               <div className="lg:col-span-7 space-y-4">
                 <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">
-                    Modelo de Moto / Forro *
-                  </label>
+                  <FieldLabelHelp
+                    helpKey="ficha_modelo"
+                    label="Modelo de Moto / Forro *"
+                    openMap={openHelpMap}
+                    onToggle={toggleHelpKey}
+                  />
                   <input
                     type="text"
                     required
@@ -2583,10 +3030,26 @@ export const SeatCoverCostingPanel: React.FC = () => {
 
                 {/* Materials Section */}
                 <div>
-                  <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
-                    <label className="text-xs font-semibold text-slate-700">
-                      Receta de Materia Prima
-                    </label>
+                  <div className="flex flex-wrap items-center justify-between gap-2 mb-1.5">
+                    <div className="flex items-center gap-1.5">
+                      <label className="text-xs font-semibold text-slate-700">
+                        Receta de Materia Prima
+                      </label>
+                      <button
+                        type="button"
+                        onClick={() => toggleHelpKey('ficha_materiales')}
+                        aria-expanded={Boolean(openHelpMap['ficha_materiales'])}
+                        className={`inline-flex items-center gap-1 rounded-md px-1 py-0.5 text-[10px] font-medium transition-colors ${
+                          openHelpMap['ficha_materiales']
+                            ? 'bg-sky-100 text-sky-800'
+                            : 'text-slate-400 hover:text-sky-700 hover:bg-sky-50'
+                        }`}
+                        title="Clic para ver explicación de la receta"
+                      >
+                        <HelpCircle className="w-3.5 h-3.5" />
+                        <span>{openHelpMap['ficha_materiales'] ? 'Ocultar' : 'Ayuda'}</span>
+                      </button>
+                    </div>
                     <div className="flex flex-wrap items-center gap-1.5">
                       <button
                         type="button"
@@ -2616,6 +3079,122 @@ export const SeatCoverCostingPanel: React.FC = () => {
                     </div>
                   </div>
 
+                  {openHelpMap['ficha_materiales'] && (
+                    <div className="mb-2 p-2.5 rounded-lg bg-sky-50/80 border border-sky-200 text-[11px] leading-relaxed text-slate-700 flex items-start justify-between gap-2">
+                      <div className="space-y-1">
+                        <p>{FIELD_HELP.ficha_materiales.description}</p>
+                        <p className="text-sky-900">
+                          <strong className="font-semibold">Ejemplo:</strong>{' '}
+                          {FIELD_HELP.ficha_materiales.example}
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => toggleHelpKey('ficha_materiales')}
+                        className="p-0.5 rounded text-slate-400 hover:text-slate-700 shrink-0"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  )}
+
+                  {/* Quick column term helpers for Cant. neta & Merma % */}
+                  {insumosForros.length > 0 && fichaMateriales.length > 0 && (
+                    <div className="mb-2 space-y-1.5">
+                      <div className="flex flex-wrap items-center gap-2 text-[11px] text-slate-500">
+                        <span>¿Dudas en las columnas?</span>
+                        <button
+                          type="button"
+                          onClick={() => toggleHelpKey('ficha_mat_insumo')}
+                          className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded font-medium transition-colors ${
+                            openHelpMap['ficha_mat_insumo']
+                              ? 'bg-sky-100 text-sky-800'
+                              : 'bg-slate-100 text-slate-600 hover:bg-sky-50 hover:text-sky-700'
+                          }`}
+                        >
+                          <HelpCircle className="w-3 h-3" />
+                          Insumo
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => toggleHelpKey('ficha_mat_cant')}
+                          className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded font-medium transition-colors ${
+                            openHelpMap['ficha_mat_cant']
+                              ? 'bg-sky-100 text-sky-800'
+                              : 'bg-slate-100 text-slate-600 hover:bg-sky-50 hover:text-sky-700'
+                          }`}
+                        >
+                          <HelpCircle className="w-3 h-3" />
+                          ¿Qué es Cant.?
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => toggleHelpKey('ficha_mat_merma')}
+                          className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded font-medium transition-colors ${
+                            openHelpMap['ficha_mat_merma']
+                              ? 'bg-sky-100 text-sky-800'
+                              : 'bg-slate-100 text-slate-600 hover:bg-sky-50 hover:text-sky-700'
+                          }`}
+                        >
+                          <HelpCircle className="w-3 h-3" />
+                          ¿Qué es Merma %?
+                        </button>
+                      </div>
+
+                      {openHelpMap['ficha_mat_insumo'] && (
+                        <div className="p-2 rounded-lg bg-sky-50/80 border border-sky-200 text-[11px] text-slate-700 flex items-start justify-between gap-2">
+                          <span>
+                            <strong className="text-slate-900">Insumo:</strong>{' '}
+                            {FIELD_HELP.ficha_mat_insumo.description}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => toggleHelpKey('ficha_mat_insumo')}
+                            className="p-0.5 text-slate-400 hover:text-slate-700 shrink-0"
+                          >
+                            <X className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      )}
+                      {openHelpMap['ficha_mat_cant'] && (
+                        <div className="p-2 rounded-lg bg-sky-50/80 border border-sky-200 text-[11px] text-slate-700 flex items-start justify-between gap-2">
+                          <div>
+                            <strong className="text-slate-900">Cantidad neta:</strong>{' '}
+                            {FIELD_HELP.ficha_mat_cant.description}{' '}
+                            <span className="text-sky-900">
+                              <strong>Ejemplo:</strong> {FIELD_HELP.ficha_mat_cant.example}
+                            </span>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => toggleHelpKey('ficha_mat_cant')}
+                            className="p-0.5 text-slate-400 hover:text-slate-700 shrink-0"
+                          >
+                            <X className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      )}
+                      {openHelpMap['ficha_mat_merma'] && (
+                        <div className="p-2 rounded-lg bg-sky-50/80 border border-sky-200 text-[11px] text-slate-700 flex items-start justify-between gap-2">
+                          <div>
+                            <strong className="text-slate-900">Merma %:</strong>{' '}
+                            {FIELD_HELP.ficha_mat_merma.description}{' '}
+                            <span className="text-sky-900">
+                              <strong>Ejemplo:</strong> {FIELD_HELP.ficha_mat_merma.example}
+                            </span>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => toggleHelpKey('ficha_mat_merma')}
+                            className="p-0.5 text-slate-400 hover:text-slate-700 shrink-0"
+                          >
+                            <X className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  )}
+
                   {insumosForros.length === 0 ? (
                     <div className="p-4 rounded-lg border border-dashed border-slate-300 text-center text-xs text-slate-500">
                       Primero registra materias primas en la pestaña Catálogo de Materia Prima.
@@ -2633,9 +3212,19 @@ export const SeatCoverCostingPanel: React.FC = () => {
                             className="grid grid-cols-12 gap-2 items-center bg-slate-50 border border-slate-200 rounded-lg p-2.5"
                           >
                             <div className="col-span-12 sm:col-span-5">
-                              <label className="block text-[10px] font-medium text-slate-500 mb-0.5">
-                                Insumo
-                              </label>
+                              <div className="flex items-center justify-between mb-0.5">
+                                <label className="block text-[10px] font-medium text-slate-500">
+                                  Insumo
+                                </label>
+                                <button
+                                  type="button"
+                                  onClick={() => toggleHelpKey('ficha_mat_insumo')}
+                                  className="text-slate-400 hover:text-sky-700"
+                                  title="¿Qué es Insumo?"
+                                >
+                                  <HelpCircle className="w-3 h-3" />
+                                </button>
+                              </div>
                               <select
                                 value={row.insumoId}
                                 onChange={(e) =>
@@ -2652,9 +3241,19 @@ export const SeatCoverCostingPanel: React.FC = () => {
                             </div>
 
                             <div className="col-span-5 sm:col-span-2">
-                              <label className="block text-[10px] font-medium text-slate-500 mb-0.5">
-                                Cant. ({unitLabel})
-                              </label>
+                              <div className="flex items-center justify-between mb-0.5">
+                                <label className="block text-[10px] font-medium text-slate-500">
+                                  Cant. ({unitLabel})
+                                </label>
+                                <button
+                                  type="button"
+                                  onClick={() => toggleHelpKey('ficha_mat_cant')}
+                                  className="text-slate-400 hover:text-sky-700"
+                                  title="¿Qué es Cantidad neta?"
+                                >
+                                  <HelpCircle className="w-3 h-3" />
+                                </button>
+                              </div>
                               <input
                                 type="number"
                                 step="0.01"
@@ -2668,9 +3267,19 @@ export const SeatCoverCostingPanel: React.FC = () => {
                             </div>
 
                             <div className="col-span-4 sm:col-span-2">
-                              <label className="block text-[10px] font-medium text-slate-500 mb-0.5">
-                                Merma %
-                              </label>
+                              <div className="flex items-center justify-between mb-0.5">
+                                <label className="block text-[10px] font-medium text-slate-500">
+                                  Merma %
+                                </label>
+                                <button
+                                  type="button"
+                                  onClick={() => toggleHelpKey('ficha_mat_merma')}
+                                  className="text-slate-400 hover:text-sky-700"
+                                  title="¿Qué es Merma %?"
+                                >
+                                  <HelpCircle className="w-3 h-3" />
+                                </button>
+                              </div>
                               <input
                                 type="number"
                                 step="1"
@@ -2711,9 +3320,12 @@ export const SeatCoverCostingPanel: React.FC = () => {
                 {/* Labor & CIF */}
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                   <div>
-                    <label className="block text-xs font-semibold text-slate-700 mb-1">
-                      Pago Corte / pza (USD)
-                    </label>
+                    <FieldLabelHelp
+                      helpKey="ficha_corte"
+                      label="Pago Corte / pza (USD)"
+                      openMap={openHelpMap}
+                      onToggle={toggleHelpKey}
+                    />
                     <input
                       type="number"
                       step="0.05"
@@ -2725,9 +3337,12 @@ export const SeatCoverCostingPanel: React.FC = () => {
                     />
                   </div>
                   <div>
-                    <label className="block text-xs font-semibold text-slate-700 mb-1">
-                      Pago Costura / pza (USD)
-                    </label>
+                    <FieldLabelHelp
+                      helpKey="ficha_costura"
+                      label="Pago Costura / pza (USD)"
+                      openMap={openHelpMap}
+                      onToggle={toggleHelpKey}
+                    />
                     <input
                       type="number"
                       step="0.05"
@@ -2739,9 +3354,12 @@ export const SeatCoverCostingPanel: React.FC = () => {
                     />
                   </div>
                   <div>
-                    <label className="block text-xs font-semibold text-slate-700 mb-1">
-                      CIF / Indirecto (USD)
-                    </label>
+                    <FieldLabelHelp
+                      helpKey="ficha_cif"
+                      label="CIF / Indirecto (USD)"
+                      openMap={openHelpMap}
+                      onToggle={toggleHelpKey}
+                    />
                     <input
                       type="number"
                       step="0.05"
@@ -2756,15 +3374,20 @@ export const SeatCoverCostingPanel: React.FC = () => {
 
                 {/* Link to Store Inventory Product */}
                 <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">
-                    Vincular con Producto Terminado en Inventario (opcional)
-                  </label>
+                  <FieldLabelHelp
+                    helpKey="ficha_producto"
+                    label="Vincular con Producto Terminado en Inventario (opcional)"
+                    openMap={openHelpMap}
+                    onToggle={toggleHelpKey}
+                  />
                   <select
                     value={fichaProductoId}
                     onChange={(e) => setFichaProductoId(e.target.value)}
                     className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg bg-white focus:outline-none focus:border-slate-500"
                   >
-                    <option value="">-- Sin vincular aún (puedes crearlo al fabricar lote) --</option>
+                    <option value="">
+                      -- Sin vincular aún (puedes crearlo al fabricar lote) --
+                    </option>
                     {sortedFinishedProducts.map((p) => (
                       <option key={p.id} value={p.id}>
                         {p.name} · Stock: {p.stock} · PVP: {formatUSD(p.salePrice)}
@@ -2774,9 +3397,12 @@ export const SeatCoverCostingPanel: React.FC = () => {
                 </div>
 
                 <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">
-                    Notas de Confección (opcional)
-                  </label>
+                  <FieldLabelHelp
+                    helpKey="ficha_notas"
+                    label="Notas de Confección (opcional)"
+                    openMap={openHelpMap}
+                    onToggle={toggleHelpKey}
+                  />
                   <input
                     type="text"
                     value={fichaNotas}
@@ -2861,10 +3487,25 @@ export const SeatCoverCostingPanel: React.FC = () => {
 
                     {/* Margin & Suggested Sale Price Calculator */}
                     <div className="pt-3 border-t border-slate-200 space-y-2.5">
-                      <div className="flex items-center justify-between">
-                        <span className="text-xs font-semibold text-slate-700">
-                          Precio de Venta Sugerido
-                        </span>
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-1.5">
+                          <span className="text-xs font-semibold text-slate-700">
+                            Precio de Venta Sugerido
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => toggleHelpKey('ficha_margen')}
+                            aria-expanded={Boolean(openHelpMap['ficha_margen'])}
+                            className={`inline-flex items-center gap-1 rounded-md px-1 py-0.5 text-[10px] font-medium transition-colors ${
+                              openHelpMap['ficha_margen']
+                                ? 'bg-sky-100 text-sky-800'
+                                : 'text-slate-400 hover:text-sky-700 hover:bg-sky-50'
+                            }`}
+                            title="¿Cómo funciona el margen y precio sugerido?"
+                          >
+                            <HelpCircle className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
                         <button
                           type="button"
                           onClick={() => setFichaAutoPriceFromMargin((v) => !v)}
@@ -2873,6 +3514,25 @@ export const SeatCoverCostingPanel: React.FC = () => {
                           {fichaAutoPriceFromMargin ? 'Ingresar manual' : 'Calcular por margen'}
                         </button>
                       </div>
+
+                      {openHelpMap['ficha_margen'] && (
+                        <div className="p-2.5 rounded-lg bg-sky-50/80 border border-sky-200 text-[11px] leading-relaxed text-slate-700 flex items-start justify-between gap-2">
+                          <div className="space-y-1">
+                            <p>{FIELD_HELP.ficha_margen.description}</p>
+                            <p className="text-sky-900">
+                              <strong className="font-semibold">Ejemplo:</strong>{' '}
+                              {FIELD_HELP.ficha_margen.example}
+                            </p>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => toggleHelpKey('ficha_margen')}
+                            className="p-0.5 rounded text-slate-400 hover:text-slate-700 shrink-0"
+                          >
+                            <X className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      )}
 
                       {fichaAutoPriceFromMargin ? (
                         <div className="space-y-2">
@@ -2965,31 +3625,47 @@ export const SeatCoverCostingPanel: React.FC = () => {
       {isLoteModalOpen && (
         <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-[1px] flex items-center justify-center p-4">
           <div className="bg-white border border-slate-200 rounded-2xl w-full max-w-2xl max-h-[92vh] shadow-xl flex flex-col overflow-hidden">
-            <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between shrink-0">
+            <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between gap-2 shrink-0">
               <div>
                 <h3 className="text-base font-bold text-slate-900">
                   Registrar Orden de Producción (Lote)
                 </h3>
                 <p className="text-xs text-slate-500">
-                  Descuenta materia prima, ingresa forros terminados al inventario y acumula el
-                  pago por destajo.
+                  Toca <strong>Ayuda (?)</strong> en cualquier casilla para ver qué debes llenar.
                 </p>
               </div>
-              <button
-                type="button"
-                onClick={() => setIsLoteModalOpen(false)}
-                className="p-1 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100"
-              >
-                <X className="w-5 h-5" />
-              </button>
+              <div className="flex items-center gap-1.5 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => toggleHelpGroup(LOTE_HELP_KEYS)}
+                  className={`px-2.5 py-1.5 rounded-lg border text-[11px] font-semibold flex items-center gap-1 transition-colors ${
+                    isHelpGroupOpen(LOTE_HELP_KEYS)
+                      ? 'bg-sky-50 border-sky-300 text-sky-800'
+                      : 'border-slate-200 text-slate-600 hover:bg-slate-50'
+                  }`}
+                >
+                  <HelpCircle className="w-3.5 h-3.5" />
+                  {isHelpGroupOpen(LOTE_HELP_KEYS) ? 'Ocultar ayudas' : 'Ver todas las ayudas'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setIsLoteModalOpen(false)}
+                  className="p-1 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
             </div>
 
             <form onSubmit={handleSaveLote} className="flex-1 overflow-y-auto p-5 space-y-4">
               <div className="grid grid-cols-1 sm:grid-cols-12 gap-3">
                 <div className="sm:col-span-4">
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">
-                    Fecha *
-                  </label>
+                  <FieldLabelHelp
+                    helpKey="lote_fecha"
+                    label="Fecha *"
+                    openMap={openHelpMap}
+                    onToggle={toggleHelpKey}
+                  />
                   <input
                     type="date"
                     required
@@ -2999,9 +3675,12 @@ export const SeatCoverCostingPanel: React.FC = () => {
                   />
                 </div>
                 <div className="sm:col-span-5">
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">
-                    Ficha Técnica / Modelo *
-                  </label>
+                  <FieldLabelHelp
+                    helpKey="lote_ficha"
+                    label="Ficha Técnica / Modelo *"
+                    openMap={openHelpMap}
+                    onToggle={toggleHelpKey}
+                  />
                   <select
                     required
                     value={loteFichaId}
@@ -3017,9 +3696,12 @@ export const SeatCoverCostingPanel: React.FC = () => {
                   </select>
                 </div>
                 <div className="sm:col-span-3">
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">
-                    Cantidad *
-                  </label>
+                  <FieldLabelHelp
+                    helpKey="lote_cantidad"
+                    label="Cantidad *"
+                    openMap={openHelpMap}
+                    onToggle={toggleHelpKey}
+                  />
                   <input
                     type="number"
                     min="1"
@@ -3039,6 +3721,19 @@ export const SeatCoverCostingPanel: React.FC = () => {
                     <span className="flex items-center gap-1.5">
                       <Scissors className="w-3.5 h-3.5 text-slate-500" />
                       Cortador *
+                      <button
+                        type="button"
+                        onClick={() => toggleHelpKey('lote_cortador')}
+                        aria-expanded={Boolean(openHelpMap['lote_cortador'])}
+                        className={`inline-flex items-center rounded p-0.5 transition-colors ${
+                          openHelpMap['lote_cortador']
+                            ? 'bg-sky-100 text-sky-800'
+                            : 'text-slate-400 hover:text-sky-700'
+                        }`}
+                        title="¿Qué llenar en Cortador?"
+                      >
+                        <HelpCircle className="w-3.5 h-3.5" />
+                      </button>
                     </span>
                     {selectedLotePreview && (
                       <span className="font-mono tabular-nums text-slate-700">
@@ -3046,6 +3741,18 @@ export const SeatCoverCostingPanel: React.FC = () => {
                       </span>
                     )}
                   </div>
+                  {openHelpMap['lote_cortador'] && (
+                    <div className="p-2 rounded-lg bg-sky-50/90 border border-sky-200 text-[11px] leading-relaxed text-slate-700 flex items-start justify-between gap-2">
+                      <span>{FIELD_HELP.lote_cortador.description}</span>
+                      <button
+                        type="button"
+                        onClick={() => toggleHelpKey('lote_cortador')}
+                        className="p-0.5 text-slate-400 hover:text-slate-700 shrink-0"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  )}
                   {activeTechnicians.length > 0 && (
                     <select
                       value={loteCortadorId}
@@ -3081,6 +3788,19 @@ export const SeatCoverCostingPanel: React.FC = () => {
                     <span className="flex items-center gap-1.5">
                       <Layers className="w-3.5 h-3.5 text-slate-500" />
                       Costurero *
+                      <button
+                        type="button"
+                        onClick={() => toggleHelpKey('lote_costurero')}
+                        aria-expanded={Boolean(openHelpMap['lote_costurero'])}
+                        className={`inline-flex items-center rounded p-0.5 transition-colors ${
+                          openHelpMap['lote_costurero']
+                            ? 'bg-sky-100 text-sky-800'
+                            : 'text-slate-400 hover:text-sky-700'
+                        }`}
+                        title="¿Qué llenar en Costurero?"
+                      >
+                        <HelpCircle className="w-3.5 h-3.5" />
+                      </button>
                     </span>
                     {selectedLotePreview && (
                       <span className="font-mono tabular-nums text-slate-700">
@@ -3088,6 +3808,18 @@ export const SeatCoverCostingPanel: React.FC = () => {
                       </span>
                     )}
                   </div>
+                  {openHelpMap['lote_costurero'] && (
+                    <div className="p-2 rounded-lg bg-sky-50/90 border border-sky-200 text-[11px] leading-relaxed text-slate-700 flex items-start justify-between gap-2">
+                      <span>{FIELD_HELP.lote_costurero.description}</span>
+                      <button
+                        type="button"
+                        onClick={() => toggleHelpKey('lote_costurero')}
+                        className="p-0.5 text-slate-400 hover:text-slate-700 shrink-0"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  )}
                   {activeTechnicians.length > 0 && (
                     <select
                       value={loteCostureroId}
@@ -3121,9 +3853,37 @@ export const SeatCoverCostingPanel: React.FC = () => {
 
               {/* Automatic Inventory & Commission Integrations */}
               <div className="p-3.5 rounded-xl border border-slate-200 bg-slate-50/60 space-y-2.5">
-                <div className="text-xs font-semibold text-slate-800">
-                  Integración Automática con Inventario y Nómina
+                <div className="flex items-center justify-between gap-2">
+                  <div className="text-xs font-semibold text-slate-800">
+                    Integración Automática con Inventario y Nómina
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => toggleHelpKey('lote_integracion')}
+                    aria-expanded={Boolean(openHelpMap['lote_integracion'])}
+                    className={`inline-flex items-center gap-1 rounded-md px-1 py-0.5 text-[10px] font-medium transition-colors ${
+                      openHelpMap['lote_integracion']
+                        ? 'bg-sky-100 text-sky-800'
+                        : 'text-slate-400 hover:text-sky-700 hover:bg-sky-50'
+                    }`}
+                  >
+                    <HelpCircle className="w-3.5 h-3.5" />
+                    <span>{openHelpMap['lote_integracion'] ? 'Ocultar' : 'Ayuda'}</span>
+                  </button>
                 </div>
+
+                {openHelpMap['lote_integracion'] && (
+                  <div className="p-2.5 rounded-lg bg-sky-50/90 border border-sky-200 text-[11px] leading-relaxed text-slate-700 flex items-start justify-between gap-2">
+                    <span>{FIELD_HELP.lote_integracion.description}</span>
+                    <button
+                      type="button"
+                      onClick={() => toggleHelpKey('lote_integracion')}
+                      className="p-0.5 text-slate-400 hover:text-slate-700 shrink-0"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                )}
 
                 <label className="flex items-center gap-2.5 text-xs text-slate-700 cursor-pointer select-none">
                   <input
@@ -3270,9 +4030,12 @@ export const SeatCoverCostingPanel: React.FC = () => {
               )}
 
               <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">
-                  Observaciones del lote (opcional)
-                </label>
+                <FieldLabelHelp
+                  helpKey="lote_notas"
+                  label="Observaciones del lote (opcional)"
+                  openMap={openHelpMap}
+                  onToggle={toggleHelpKey}
+                />
                 <input
                   type="text"
                   value={loteNotas}

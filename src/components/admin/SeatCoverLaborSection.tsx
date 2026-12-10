@@ -1,6 +1,11 @@
 import React, { useMemo } from 'react';
-import { Scissors, Sparkles, DollarSign, UserCheck, Calculator, Info } from 'lucide-react';
-import { SeatCoverFabricationLabor, Technician } from '../../types';
+import { Scissors, Sparkles, DollarSign, UserCheck, Calculator, Info, Layers } from 'lucide-react';
+import {
+  SeatCoverFabricationLabor,
+  Technician,
+  calculateFichaForroBreakdown,
+} from '../../types';
+import { useApp } from '../../context/AppContext';
 
 export interface SeatCoverLaborDraft {
   cutterTechnicianId: string;
@@ -79,6 +84,24 @@ export const SeatCoverLaborSection: React.FC<SeatCoverLaborSectionProps> = ({
   compact = false,
   title = 'Corte y Costura del Forro (Incluido en el Costo del Forro)',
 }) => {
+  const { fichasForros, insumosForros } = useApp();
+
+  const handleApplyFichaForro = (fichaId: string) => {
+    if (!fichaId) return;
+    const ficha = fichasForros.find((f) => f.id === fichaId);
+    if (!ficha) return;
+    const breakdown = calculateFichaForroBreakdown(ficha, insumosForros);
+    const matAndIndirect =
+      Math.round((breakdown.costoMaterialesUSD + breakdown.costoIndirectoUSD) * 100) / 100;
+    onChange({
+      ...value,
+      materialCostUSD: matAndIndirect > 0 ? String(matAndIndirect) : value.materialCostUSD,
+      cutterPayUSD: breakdown.pagoCorteUSD > 0 ? String(breakdown.pagoCorteUSD) : value.cutterPayUSD,
+      sewerPayUSD:
+        breakdown.pagoCosturaUSD > 0 ? String(breakdown.pagoCosturaUSD) : value.sewerPayUSD,
+    });
+  };
+
   const sortedTechnicians = useMemo(() => {
     const active = technicians.filter((t) => t.active !== false);
     const inactive = technicians.filter((t) => t.active === false);
@@ -194,6 +217,34 @@ export const SeatCoverLaborSection: React.FC<SeatCoverLaborSectionProps> = ({
           </button>
         )}
       </div>
+
+      {/* Selector rápido desde Fichas Técnicas / Escandallo */}
+      {fichasForros.length > 0 && (
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 bg-white border border-amber-200/80 rounded-xl px-3 py-2">
+          <span className="text-[11px] font-bold text-slate-700 flex items-center gap-1.5 shrink-0">
+            <Layers className="w-3.5 h-3.5 text-amber-600" />
+            Cargar costos desde Escandallo:
+          </span>
+          <select
+            defaultValue=""
+            onChange={(e) => {
+              handleApplyFichaForro(e.target.value);
+              e.target.value = '';
+            }}
+            className="w-full sm:w-auto sm:min-w-[230px] px-2.5 py-1.5 text-xs font-semibold border border-slate-300 rounded-lg bg-slate-50 text-slate-800 focus:ring-2 focus:ring-amber-500 outline-none"
+          >
+            <option value="">-- Elegir modelo de ficha técnica --</option>
+            {fichasForros.map((f) => {
+              const bd = calculateFichaForroBreakdown(f, insumosForros);
+              return (
+                <option key={f.id} value={f.id}>
+                  {f.modeloMoto} (Costo: ${bd.costoTotalCalculadoUSD.toFixed(2)})
+                </option>
+              );
+            })}
+          </select>
+        </div>
+      )}
 
       {/* Cortador y Cosedor */}
       <div className={`grid grid-cols-1 ${compact ? 'gap-2.5' : 'md:grid-cols-2 gap-3.5'}`}>

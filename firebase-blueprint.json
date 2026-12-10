@@ -228,7 +228,10 @@
         "treasuryMovements": { "type": "array", "description": "IDs de movimientos de tesorería eliminados" },
         "treasuryDebts": { "type": "array", "description": "IDs de deudas de tesorería eliminadas" },
         "openAccounts": { "type": "array", "description": "IDs de cuentas abiertas del día eliminadas o anuladas" },
-        "adminTasks": { "type": "array", "description": "IDs de tareas pendientes administrativas eliminadas" }
+        "adminTasks": { "type": "array", "description": "IDs de tareas pendientes administrativas eliminadas" },
+        "insumosForros": { "type": "array", "description": "IDs de insumos de tapicería eliminados" },
+        "fichasForros": { "type": "array", "description": "IDs de fichas técnicas de forros eliminadas" },
+        "ordenesFabricacionForros": { "type": "array", "description": "IDs de órdenes de fabricación por lote eliminadas" }
       }
     },
     "Technician": {
@@ -562,6 +565,76 @@
         "createdAt": { "type": "string" }
       },
       "required": ["id", "recipientUserId", "recipientUserName", "senderName", "title", "message", "type", "priority", "createdAt"]
+    },
+    "Insumo": {
+      "title": "Insumo",
+      "description": "Materia prima o insumo de tapicería (semicuero, hilo, etc.) cuyo costo recalcula automáticamente las fichas técnicas de forros",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "description": "ID único del insumo" },
+        "nombre": { "type": "string", "description": "Nombre del insumo (ej. Semicuero Negro Antideslizante, Hilo Nylon #40)" },
+        "unidad": { "type": "string", "enum": ["metro", "cono", "unidad"], "description": "Unidad de compra del insumo" },
+        "rendimientoPorUnidad": { "type": "number", "description": "Rendimiento por unidad comprada (ej. 1 para metro, 1500 para cono de hilo)" },
+        "costoUnitarioUSD": { "type": "number", "description": "Costo unitario de compra en USD" },
+        "categoria": { "type": "string", "description": "Clasificación: semicuero, hilo, vivo, elastico, empaque, otro" },
+        "stockDisponible": { "type": "number", "description": "Existencia disponible en unidades de consumo (metros o unidades)" },
+        "stockMinimo": { "type": "number", "description": "Umbral de alerta de stock bajo" },
+        "proveedor": { "type": "string" },
+        "createdAt": { "type": "string" },
+        "updatedAt": { "type": "string" }
+      },
+      "required": ["id", "nombre", "unidad", "rendimientoPorUnidad", "costoUnitarioUSD"]
+    },
+    "FichaForro": {
+      "title": "FichaForro",
+      "description": "Ficha técnica / escandallo de receta y costos de fabricación por modelo de moto",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "description": "ID único de la ficha técnica" },
+        "modeloMoto": { "type": "string", "description": "Modelo de moto del forro (ej. Bera SBR 150, Empire TX 200 Bicolor)" },
+        "materiales": { "type": "array", "description": "Lista de insumos con cantidadNeta y porcentajeMerma" },
+        "pagoCorteUSD": { "type": "number", "description": "Pago de corte por unidad en USD" },
+        "pagoCosturaUSD": { "type": "number", "description": "Pago de costura por unidad en USD" },
+        "costoIndirectoUSD": { "type": "number", "description": "Costos indirectos por unidad (luz, agujas, desgaste) en USD" },
+        "costoTotalCalculadoUSD": { "type": "number", "description": "Costo total calculado automáticamente a partir de insumos y mano de obra" },
+        "margenGananciaPct": { "type": "number", "description": "Porcentaje de margen de ganancia deseado sobre el precio de venta" },
+        "precioVentaSugeridoUSD": { "type": "number", "description": "Precio de venta sugerido opcional para referencia de margen" },
+        "productoInventarioId": { "type": "string", "description": "ID del producto terminado vinculado en el inventario de tienda" },
+        "notas": { "type": "string" },
+        "createdAt": { "type": "string" },
+        "updatedAt": { "type": "string" }
+      },
+      "required": ["id", "modeloMoto", "materiales", "pagoCorteUSD", "pagoCosturaUSD", "costoIndirectoUSD", "costoTotalCalculadoUSD"]
+    },
+    "OrdenFabricacion": {
+      "title": "OrdenFabricacion",
+      "description": "Orden de producción por lote de forros de asiento con costo total y responsables de corte y costura",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "description": "ID único de la orden de fabricación" },
+        "fecha": { "type": "string", "description": "Fecha de fabricación del lote" },
+        "fichaForroId": { "type": "string", "description": "ID de la FichaForro utilizada" },
+        "cantidadFabricada": { "type": "number", "description": "Cantidad de forros fabricados en el lote" },
+        "cortadorNombre": { "type": "string", "description": "Nombre del cortador" },
+        "costureroNombre": { "type": "string", "description": "Nombre del costurero" },
+        "costoTotalLoteUSD": { "type": "number", "description": "Costo total del lote en USD" },
+        "cortadorId": { "type": "string" },
+        "costureroId": { "type": "string" },
+        "modeloMotoSnapshot": { "type": "string" },
+        "costoUnitarioSnapshotUSD": { "type": "number" },
+        "pagoCorteTotalUSD": { "type": "number" },
+        "pagoCosturaTotalUSD": { "type": "number" },
+        "syncCommissions": { "type": "boolean" },
+        "materiaPrimaDescontada": { "type": "boolean" },
+        "insumosDescontados": { "type": "array", "description": "Detalle de insumos descontados del inventario al producir el lote" },
+        "productoInventarioId": { "type": "string" },
+        "productoNombreSnapshot": { "type": "string" },
+        "inventarioProductosSumado": { "type": "boolean" },
+        "notas": { "type": "string" },
+        "createdAt": { "type": "string" },
+        "updatedAt": { "type": "string" }
+      },
+      "required": ["id", "fecha", "fichaForroId", "cantidadFabricada", "cortadorNombre", "costureroNombre", "costoTotalLoteUSD"]
     }
   },
   "firestore": {
@@ -652,6 +725,18 @@
     "/staffNotifications/{notificationId}": {
       "schema": { "$ref": "#/entities/StaffNotification" },
       "description": "Notificaciones internas enviadas a los trabajadores dentro del sistema"
+    },
+    "/insumosForros/{insumoId}": {
+      "schema": { "$ref": "#/entities/Insumo" },
+      "description": "Catálogo de insumos y materias primas para fabricación de forros"
+    },
+    "/fichasForros/{fichaId}": {
+      "schema": { "$ref": "#/entities/FichaForro" },
+      "description": "Fichas técnicas / escandallos por modelo de moto con cálculo automático de costos"
+    },
+    "/ordenesFabricacionForros/{ordenId}": {
+      "schema": { "$ref": "#/entities/OrdenFabricacion" },
+      "description": "Órdenes de producción por lote de forros de asiento"
     }
   }
 }

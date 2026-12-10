@@ -1729,4 +1729,212 @@ export interface StaffNotification {
   createdAt: string;
 }
 
+// --- Sistema de Escandallo, Costeo de Insumos y Producción de Forros por Lote ---
+
+// 1. Catálogo de Insumos (Actualizas el precio aquí y recalcula todos los forros)
+export type InsumoUnidad = 'metro' | 'cono' | 'unidad';
+export type InsumoCategoria = 'semicuero' | 'hilo' | 'vivo' | 'elastico' | 'empaque' | 'otro';
+
+export interface Insumo {
+  id: string;
+  nombre: string; // Ej: "Semicuero Negro Antideslizante", "Hilo Nylon #40"
+  unidad: InsumoUnidad;
+  rendimientoPorUnidad: number; // Ej: 1 para metro, 1500 para cono de hilo
+  costoUnitarioUSD: number;
+  categoria?: InsumoCategoria; // Clasificación: semicuero, hilo, vivo, elastico, empaque, otro
+  stockDisponible?: number; // Existencia actual en unidades de consumo (metros o unidades)
+  stockMinimo?: number; // Umbral de alerta de reposición en unidades de consumo
+  proveedor?: string; // Proveedor o referencia opcional
+  createdAt?: string;
+  updatedAt?: string;
+}
+
+export interface FichaForroMaterial {
+  insumoId: string;
+  cantidadNeta: number; // Ej: 0.35 metros de semicuero, 18 metros de hilo
+  porcentajeMerma: number; // Ej: 10 (para 10%)
+}
+
+// 2. Ficha Técnica / Escandallo por Modelo de Moto
+export interface FichaForro {
+  id: string;
+  modeloMoto: string; // Ej: "Bera SBR 150", "Empire TX 200 Bicolor"
+  materiales: FichaForroMaterial[];
+  pagoCorteUSD: number;
+  pagoCosturaUSD: number;
+  costoIndirectoUSD: number;
+  costoTotalCalculadoUSD: number; // Campo calculado automáticamente
+  margenGananciaPct?: number; // Margen de ganancia deseado sobre precio de venta (ej: 45%)
+  precioVentaSugeridoUSD?: number; // Precio sugerido calculado o personalizado en USD
+  productoInventarioId?: string; // Producto terminado vinculado en el inventario de la tienda
+  notas?: string;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
+export interface OrdenFabricacionInsumoDescontado {
+  insumoId: string;
+  nombre: string;
+  cantidadDescontada: number;
+  unidadConsumo: string;
+}
+
+// 3. Orden de Producción (Cuando fabricas un lote)
+export interface OrdenFabricacion {
+  id: string;
+  fecha: string;
+  fichaForroId: string;
+  cantidadFabricada: number;
+  cortadorNombre: string;
+  costureroNombre: string;
+  costoTotalLoteUSD: number;
+  cortadorId?: string;
+  costureroId?: string;
+  modeloMotoSnapshot?: string;
+  costoUnitarioSnapshotUSD?: number;
+  pagoCorteTotalUSD?: number;
+  pagoCosturaTotalUSD?: number;
+  syncCommissions?: boolean;
+  materiaPrimaDescontada?: boolean;
+  insumosDescontados?: OrdenFabricacionInsumoDescontado[];
+  productoInventarioId?: string;
+  productoNombreSnapshot?: string;
+  inventarioProductosSumado?: boolean;
+  notas?: string;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
+export function getInsumoCostoPorConsumoUSD(
+  insumo: Pick<Insumo, 'costoUnitarioUSD' | 'rendimientoPorUnidad'>
+): number {
+  const costo = Math.max(0, Number(insumo.costoUnitarioUSD) || 0);
+  const rendimiento = Number(insumo.rendimientoPorUnidad) || 1;
+  return rendimiento > 0 ? costo / rendimiento : costo;
+}
+
+export function getInsumoConsumoUnitLabel(insumo: Pick<Insumo, 'unidad' | 'rendimientoPorUnidad'>): string {
+  if (insumo.unidad === 'metro') return 'm';
+  if (insumo.unidad === 'cono') return insumo.rendimientoPorUnidad > 1 ? 'm' : 'cono';
+  return 'ud';
+}
+
+export function calculateSuggestedSalePriceFromMargin(
+  costoUSD: number,
+  margenGananciaPct: number
+): number {
+  const safeCost = Math.max(0, Number(costoUSD) || 0);
+  if (safeCost <= 0) return 0;
+  const clampedMargin = Math.min(95, Math.max(0, Number(margenGananciaPct) || 0));
+  if (clampedMargin <= 0) return Math.round(safeCost * 100) / 100;
+  const suggested = safeCost / (1 - clampedMargin / 100);
+  return Math.round(suggested * 100) / 100;
+}
+
+export interface FichaForroMaterialBreakdownLine {
+  insumoId: string;
+  insumoNombre: string;
+  categoria: InsumoCategoria;
+  unidad: InsumoUnidad;
+  consumoUnitLabel: string;
+  cantidadNeta: number;
+  porcentajeMerma: number;
+  cantidadBruta: number;
+  costoPorConsumoUSD: number;
+  costoLineaUSD: number;
+  missingInsumo: boolean;
+}
+
+export interface FichaForroBreakdown {
+  lines: FichaForroMaterialBreakdownLine[];
+  costoMaterialesUSD: number;
+  pagoCorteUSD: number;
+  pagoCosturaUSD: number;
+  costoIndirectoUSD: number;
+  costoTotalCalculadoUSD: number;
+  pctMateriales: number;
+  pctCorte: number;
+  pctCostura: number;
+  pctIndirecto: number;
+}
+
+export function calculateFichaForroBreakdown(
+  ficha: Pick<FichaForro, 'materiales' | 'pagoCorteUSD' | 'pagoCosturaUSD' | 'costoIndirectoUSD'>,
+  insumos: Insumo[]
+): FichaForroBreakdown {
+  const insumoMap = new Map<string, Insumo>(insumos.map((i) => [i.id, i]));
+  const lines: FichaForroMaterialBreakdownLine[] = (ficha.materiales || []).map((mat) => {
+    const insumo = insumoMap.get(mat.insumoId);
+    const cantidadNeta = Math.max(0, Number(mat.cantidadNeta) || 0);
+    const porcentajeMerma = Math.max(0, Number(mat.porcentajeMerma) || 0);
+    const cantidadBruta = cantidadNeta * (1 + porcentajeMerma / 100);
+    const costoPorConsumoUSD = insumo ? getInsumoCostoPorConsumoUSD(insumo) : 0;
+    const costoLineaUSD = cantidadBruta * costoPorConsumoUSD;
+    return {
+      insumoId: mat.insumoId,
+      insumoNombre: insumo?.nombre || 'Insumo eliminado',
+      categoria: insumo?.categoria || 'otro',
+      unidad: insumo?.unidad || 'unidad',
+      consumoUnitLabel: insumo ? getInsumoConsumoUnitLabel(insumo) : 'ud',
+      cantidadNeta,
+      porcentajeMerma,
+      cantidadBruta,
+      costoPorConsumoUSD,
+      costoLineaUSD,
+      missingInsumo: !insumo,
+    };
+  });
+
+  const rawMateriales = lines.reduce((sum, l) => sum + l.costoLineaUSD, 0);
+  const costoMaterialesUSD = Math.round(rawMateriales * 100) / 100;
+  const pagoCorteUSD = Math.max(0, Math.round((Number(ficha.pagoCorteUSD) || 0) * 100) / 100);
+  const pagoCosturaUSD = Math.max(0, Math.round((Number(ficha.pagoCosturaUSD) || 0) * 100) / 100);
+  const costoIndirectoUSD = Math.max(0, Math.round((Number(ficha.costoIndirectoUSD) || 0) * 100) / 100);
+  const rawTotal = rawMateriales + pagoCorteUSD + pagoCosturaUSD + costoIndirectoUSD;
+  const costoTotalCalculadoUSD = Math.round(rawTotal * 100) / 100;
+
+  const pct = (part: number) =>
+    rawTotal > 0 ? Math.round((part / rawTotal) * 1000) / 10 : 0;
+
+  return {
+    lines,
+    costoMaterialesUSD,
+    pagoCorteUSD,
+    pagoCosturaUSD,
+    costoIndirectoUSD,
+    costoTotalCalculadoUSD,
+    pctMateriales: pct(rawMateriales),
+    pctCorte: pct(pagoCorteUSD),
+    pctCostura: pct(pagoCosturaUSD),
+    pctIndirecto: pct(costoIndirectoUSD),
+  };
+}
+
+export function recalculateFichaForroCost(ficha: FichaForro, insumos: Insumo[]): FichaForro {
+  const { costoTotalCalculadoUSD } = calculateFichaForroBreakdown(ficha, insumos);
+  const nextSuggestedPrice =
+    typeof ficha.margenGananciaPct === 'number' && ficha.margenGananciaPct > 0
+      ? calculateSuggestedSalePriceFromMargin(costoTotalCalculadoUSD, ficha.margenGananciaPct)
+      : ficha.precioVentaSugeridoUSD;
+
+  const costUnchanged = Math.abs((ficha.costoTotalCalculadoUSD || 0) - costoTotalCalculadoUSD) < 0.001;
+  const priceUnchanged =
+    nextSuggestedPrice === ficha.precioVentaSugeridoUSD ||
+    (typeof nextSuggestedPrice === 'number' &&
+      typeof ficha.precioVentaSugeridoUSD === 'number' &&
+      Math.abs(nextSuggestedPrice - ficha.precioVentaSugeridoUSD) < 0.001);
+
+  if (costUnchanged && priceUnchanged) {
+    return ficha;
+  }
+
+  return {
+    ...ficha,
+    costoTotalCalculadoUSD,
+    ...(nextSuggestedPrice !== undefined ? { precioVentaSugeridoUSD: nextSuggestedPrice } : {}),
+  };
+}
+
+
+
 

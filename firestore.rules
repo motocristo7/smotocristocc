@@ -146,5 +146,79 @@ service cloud.firestore {
       allow list: if true;
       allow get, create, update, delete: if isValidId(notificationId);
     }
+
+    function isValidInsumo(data) {
+      return data.keys().hasAll(['id', 'nombre', 'unidad', 'rendimientoPorUnidad', 'costoUnitarioUSD'])
+        && data.keys().hasOnly([
+          'id', 'nombre', 'unidad', 'rendimientoPorUnidad', 'costoUnitarioUSD',
+          'categoria', 'stockDisponible', 'stockMinimo', 'proveedor',
+          'createdAt', 'updatedAt'
+        ])
+        && data.id is string && data.id.size() > 0 && data.id.size() <= 128
+        && data.nombre is string && data.nombre.size() > 0 && data.nombre.size() <= 160
+        && data.unidad in ['metro', 'cono', 'unidad']
+        && data.rendimientoPorUnidad is number && data.rendimientoPorUnidad > 0
+        && data.costoUnitarioUSD is number && data.costoUnitarioUSD >= 0
+        && (!('categoria' in data) || data.categoria in ['semicuero', 'hilo', 'vivo', 'elastico', 'empaque', 'otro'])
+        && (!('stockDisponible' in data) || (data.stockDisponible is number && data.stockDisponible >= 0))
+        && (!('stockMinimo' in data) || (data.stockMinimo is number && data.stockMinimo >= 0));
+    }
+
+    function isValidFichaForro(data) {
+      return data.keys().hasAll(['id', 'modeloMoto', 'materiales', 'pagoCorteUSD', 'pagoCosturaUSD', 'costoIndirectoUSD', 'costoTotalCalculadoUSD'])
+        && data.keys().hasOnly([
+          'id', 'modeloMoto', 'materiales', 'pagoCorteUSD', 'pagoCosturaUSD', 'costoIndirectoUSD',
+          'costoTotalCalculadoUSD', 'margenGananciaPct', 'precioVentaSugeridoUSD',
+          'productoInventarioId', 'notas', 'createdAt', 'updatedAt'
+        ])
+        && data.id is string && data.id.size() > 0 && data.id.size() <= 128
+        && data.modeloMoto is string && data.modeloMoto.size() > 0 && data.modeloMoto.size() <= 160
+        && data.materiales is list && data.materiales.size() <= 50
+        && data.pagoCorteUSD is number && data.pagoCorteUSD >= 0
+        && data.pagoCosturaUSD is number && data.pagoCosturaUSD >= 0
+        && data.costoIndirectoUSD is number && data.costoIndirectoUSD >= 0
+        && data.costoTotalCalculadoUSD is number && data.costoTotalCalculadoUSD >= 0
+        && (!('margenGananciaPct' in data) || (data.margenGananciaPct is number && data.margenGananciaPct >= 0 && data.margenGananciaPct <= 95));
+    }
+
+    function isValidOrdenFabricacion(data) {
+      return data.keys().hasAll(['id', 'fecha', 'fichaForroId', 'cantidadFabricada', 'cortadorNombre', 'costureroNombre', 'costoTotalLoteUSD'])
+        && data.keys().hasOnly([
+          'id', 'fecha', 'fichaForroId', 'cantidadFabricada', 'cortadorNombre', 'costureroNombre',
+          'costoTotalLoteUSD', 'cortadorId', 'costureroId', 'modeloMotoSnapshot',
+          'costoUnitarioSnapshotUSD', 'pagoCorteTotalUSD', 'pagoCosturaTotalUSD',
+          'syncCommissions', 'materiaPrimaDescontada', 'insumosDescontados',
+          'productoInventarioId', 'productoNombreSnapshot', 'inventarioProductosSumado',
+          'notas', 'createdAt', 'updatedAt'
+        ])
+        && data.id is string && data.id.size() > 0 && data.id.size() <= 128
+        && data.fecha is string && data.fecha.size() > 0 && data.fecha.size() <= 40
+        && data.fichaForroId is string && data.fichaForroId.size() > 0 && data.fichaForroId.size() <= 128
+        && data.cantidadFabricada is number && data.cantidadFabricada > 0
+        && data.cortadorNombre is string && data.cortadorNombre.size() <= 140
+        && data.costureroNombre is string && data.costureroNombre.size() <= 140
+        && data.costoTotalLoteUSD is number && data.costoTotalLoteUSD >= 0;
+    }
+
+    // Tapicería: Catálogo de Insumos para Forros
+    match /insumosForros/{insumoId} {
+      allow list: if true;
+      allow get, delete: if isValidId(insumoId);
+      allow create, update: if isValidId(insumoId) && isValidInsumo(request.resource.data);
+    }
+
+    // Tapicería: Fichas Técnicas / Escandallos por Modelo de Moto
+    match /fichasForros/{fichaId} {
+      allow list: if true;
+      allow get, delete: if isValidId(fichaId);
+      allow create, update: if isValidId(fichaId) && isValidFichaForro(request.resource.data);
+    }
+
+    // Tapicería: Órdenes de Fabricación por Lote
+    match /ordenesFabricacionForros/{ordenId} {
+      allow list: if true;
+      allow get, delete: if isValidId(ordenId);
+      allow create, update: if isValidId(ordenId) && isValidOrdenFabricacion(request.resource.data);
+    }
   }
 }

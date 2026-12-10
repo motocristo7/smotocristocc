@@ -41,6 +41,9 @@ import {
   AdminTask,
   StaffAttendanceRecord,
   StaffNotification,
+  Insumo,
+  FichaForro,
+  OrdenFabricacion,
 } from '../types';
 
 export interface SnapshotSyncMeta {
@@ -69,6 +72,9 @@ export interface DeletedIdsMap {
   users: string[];
   staffAttendance: string[];
   staffNotifications: string[];
+  insumosForros: string[];
+  fichasForros: string[];
+  ordenesFabricacionForros: string[];
 }
 
 export const EMPTY_DELETED_IDS: DeletedIdsMap = {
@@ -92,6 +98,9 @@ export const EMPTY_DELETED_IDS: DeletedIdsMap = {
   users: [],
   staffAttendance: [],
   staffNotifications: [],
+  insumosForros: [],
+  fichasForros: [],
+  ordenesFabricacionForros: [],
 };
 
 // Recursively remove undefined values because Firestore throws on undefined fields
@@ -752,6 +761,11 @@ export async function fetchDeletedIdsFromFirestore(): Promise<DeletedIdsMap | nu
       users: Array.isArray(data.users) ? data.users : [],
       staffAttendance: Array.isArray(data.staffAttendance) ? data.staffAttendance : [],
       staffNotifications: Array.isArray(data.staffNotifications) ? data.staffNotifications : [],
+      insumosForros: Array.isArray(data.insumosForros) ? data.insumosForros : [],
+      fichasForros: Array.isArray(data.fichasForros) ? data.fichasForros : [],
+      ordenesFabricacionForros: Array.isArray(data.ordenesFabricacionForros)
+        ? data.ordenesFabricacionForros
+        : [],
     };
   } catch (error) {
     console.warn('Error fetching deletedIds registry:', error);
@@ -789,6 +803,11 @@ export function subscribeToDeletedIds(callback: (deletedIds: DeletedIdsMap) => v
             users: Array.isArray(data.users) ? data.users : [],
             staffAttendance: Array.isArray(data.staffAttendance) ? data.staffAttendance : [],
             staffNotifications: Array.isArray(data.staffNotifications) ? data.staffNotifications : [],
+            insumosForros: Array.isArray(data.insumosForros) ? data.insumosForros : [],
+            fichasForros: Array.isArray(data.fichasForros) ? data.fichasForros : [],
+            ordenesFabricacionForros: Array.isArray(data.ordenesFabricacionForros)
+              ? data.ordenesFabricacionForros
+              : [],
           });
         }
       },
@@ -1356,6 +1375,136 @@ export async function removeStaffNotificationFromFirestore(notificationId: strin
     await deleteDoc(doc(db, 'staffNotifications', notificationId));
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, `staffNotifications/${notificationId}`);
+  }
+}
+
+// --- Escandallo de Forros: Insumos, Fichas Técnicas y Órdenes de Fabricación ---
+export function subscribeToInsumosForros(
+  callback: (items: Insumo[], meta: SnapshotSyncMeta) => void
+) {
+  try {
+    const colRef = collection(db, 'insumosForros');
+    return onSnapshot(
+      colRef,
+      (snapshot) => {
+        const list: Insumo[] = [];
+        snapshot.forEach((docSnap) => {
+          list.push({ ...(docSnap.data() as Insumo), id: docSnap.id });
+        });
+        callback(list, {
+          hasPendingWrites: snapshot.metadata.hasPendingWrites,
+          fromCache: snapshot.metadata.fromCache,
+        });
+      },
+      (error) => {
+        logFirestoreError(error, OperationType.GET, 'insumosForros');
+      }
+    );
+  } catch (error) {
+    console.warn('Error starting insumosForros listener:', error);
+    return () => {};
+  }
+}
+
+export async function syncInsumoForroToFirestore(insumo: Insumo): Promise<void> {
+  try {
+    await setDoc(doc(db, 'insumosForros', insumo.id), stripUndefined(insumo));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, `insumosForros/${insumo.id}`);
+  }
+}
+
+export async function removeInsumoForroFromFirestore(insumoId: string): Promise<void> {
+  try {
+    await deleteDoc(doc(db, 'insumosForros', insumoId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, `insumosForros/${insumoId}`);
+  }
+}
+
+export function subscribeToFichasForros(
+  callback: (items: FichaForro[], meta: SnapshotSyncMeta) => void
+) {
+  try {
+    const colRef = collection(db, 'fichasForros');
+    return onSnapshot(
+      colRef,
+      (snapshot) => {
+        const list: FichaForro[] = [];
+        snapshot.forEach((docSnap) => {
+          list.push({ ...(docSnap.data() as FichaForro), id: docSnap.id });
+        });
+        callback(list, {
+          hasPendingWrites: snapshot.metadata.hasPendingWrites,
+          fromCache: snapshot.metadata.fromCache,
+        });
+      },
+      (error) => {
+        logFirestoreError(error, OperationType.GET, 'fichasForros');
+      }
+    );
+  } catch (error) {
+    console.warn('Error starting fichasForros listener:', error);
+    return () => {};
+  }
+}
+
+export async function syncFichaForroToFirestore(ficha: FichaForro): Promise<void> {
+  try {
+    await setDoc(doc(db, 'fichasForros', ficha.id), stripUndefined(ficha));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, `fichasForros/${ficha.id}`);
+  }
+}
+
+export async function removeFichaForroFromFirestore(fichaId: string): Promise<void> {
+  try {
+    await deleteDoc(doc(db, 'fichasForros', fichaId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, `fichasForros/${fichaId}`);
+  }
+}
+
+export function subscribeToOrdenesFabricacionForros(
+  callback: (items: OrdenFabricacion[], meta: SnapshotSyncMeta) => void
+) {
+  try {
+    const colRef = collection(db, 'ordenesFabricacionForros');
+    return onSnapshot(
+      colRef,
+      (snapshot) => {
+        const list: OrdenFabricacion[] = [];
+        snapshot.forEach((docSnap) => {
+          list.push({ ...(docSnap.data() as OrdenFabricacion), id: docSnap.id });
+        });
+        callback(list, {
+          hasPendingWrites: snapshot.metadata.hasPendingWrites,
+          fromCache: snapshot.metadata.fromCache,
+        });
+      },
+      (error) => {
+        logFirestoreError(error, OperationType.GET, 'ordenesFabricacionForros');
+      }
+    );
+  } catch (error) {
+    console.warn('Error starting ordenesFabricacionForros listener:', error);
+    return () => {};
+  }
+}
+
+export async function syncOrdenFabricacionForroToFirestore(orden: OrdenFabricacion): Promise<void> {
+  try {
+    await setDoc(doc(db, 'ordenesFabricacionForros', orden.id), stripUndefined(orden));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, `ordenesFabricacionForros/${orden.id}`);
+  }
+}
+
+export async function removeOrdenFabricacionForroFromFirestore(ordenId: string): Promise<void> {
+  try {
+    await deleteDoc(doc(db, 'ordenesFabricacionForros', ordenId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, `ordenesFabricacionForros/${ordenId}`);
   }
 }
 

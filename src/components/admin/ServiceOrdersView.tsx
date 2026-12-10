@@ -45,6 +45,7 @@ import {
   UnifiedMotorcycleRecord,
 } from './WorkshopMotorcyclesPanel';
 import { SeatCoverOrdersPanel } from './SeatCoverOrdersPanel';
+import { SeatCoverCostingPanel } from './SeatCoverCostingPanel';
 import {
   SeatCoverLaborSection,
   SeatCoverLaborSummaryBadge,
@@ -108,6 +109,7 @@ import {
   History,
   Package,
   ShieldCheck,
+  Layers,
 } from 'lucide-react';
 
 const SERVICE_PAYMENT_METHODS: PaymentMethod[] = [
@@ -2445,10 +2447,13 @@ export const ServiceOrdersView: React.FC<ServiceOrdersViewProps> = ({ mode = 'AL
     settings,
     updateSettings,
     setWhatsappModalData,
+    fichasForros,
   } = useApp();
 
   const [activeWorkshopTab, setActiveWorkshopTab] = useState<'orders' | 'motorcycles'>('orders');
-  const [activeUpholsteryTab, setActiveUpholsteryTab] = useState<'asientos' | 'forros'>('asientos');
+  const [activeUpholsteryTab, setActiveUpholsteryTab] = useState<
+    'asientos' | 'forros' | 'escandallo'
+  >('asientos');
   const [forroCreateSignal, setForroCreateSignal] = useState(0);
   const [historyModalPlate, setHistoryModalPlate] = useState<string | null>(null);
   const [editingMotoFromHistory, setEditingMotoFromHistory] =
@@ -4926,6 +4931,32 @@ export const ServiceOrdersView: React.FC<ServiceOrdersViewProps> = ({ mode = 'AL
               {coverOnlyOrdersCount}
             </span>
           </button>
+
+          <button
+            type="button"
+            onClick={() => setActiveUpholsteryTab('escandallo')}
+            className={`px-4 py-2 rounded-xl text-xs font-bold inline-flex items-center gap-2 transition-colors cursor-pointer ${
+              activeUpholsteryTab === 'escandallo'
+                ? 'bg-slate-900 text-white shadow-xs'
+                : 'bg-white border border-slate-200 text-slate-600 hover:bg-slate-50 hover:text-slate-900'
+            }`}
+          >
+            <Layers
+              className={`w-3.5 h-3.5 ${
+                activeUpholsteryTab === 'escandallo' ? 'text-amber-300' : 'text-slate-400'
+              }`}
+            />
+            <span>Insumos, Recetas y Lotes</span>
+            <span
+              className={`px-1.5 py-0.5 rounded-md font-mono text-[10px] font-bold ${
+                activeUpholsteryTab === 'escandallo'
+                  ? 'bg-slate-800 text-amber-300'
+                  : 'bg-slate-100 text-slate-600'
+              }`}
+            >
+              {fichasForros.length}
+            </span>
+          </button>
         </div>
       )}
 
@@ -4945,6 +4976,8 @@ export const ServiceOrdersView: React.FC<ServiceOrdersViewProps> = ({ mode = 'AL
         />
       ) : isLockedUpholstery && activeUpholsteryTab === 'forros' ? (
         <SeatCoverOrdersPanel openCreateSignal={forroCreateSignal} />
+      ) : isLockedUpholstery && activeUpholsteryTab === 'escandallo' ? (
+        <SeatCoverCostingPanel />
       ) : (
         <>
       {/* Filter and Search Bar */}

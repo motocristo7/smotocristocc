@@ -82,6 +82,13 @@ import {
   StaffNotificationType,
   StaffNotificationPriority,
   StaffNotification,
+  Insumo,
+  FichaForro,
+  OrdenFabricacion,
+  OrdenFabricacionInsumoDescontado,
+  calculateFichaForroBreakdown,
+  calculateSuggestedSalePriceFromMargin,
+  recalculateFichaForroCost,
 } from '../types';
 import {
   INITIAL_SETTINGS,
@@ -183,6 +190,15 @@ import {
   subscribeToStaffNotifications,
   syncStaffNotificationToFirestore,
   removeStaffNotificationFromFirestore,
+  subscribeToInsumosForros,
+  syncInsumoForroToFirestore,
+  removeInsumoForroFromFirestore,
+  subscribeToFichasForros,
+  syncFichaForroToFirestore,
+  removeFichaForroFromFirestore,
+  subscribeToOrdenesFabricacionForros,
+  syncOrdenFabricacionForroToFirestore,
+  removeOrdenFabricacionForroFromFirestore,
   recordDeletedIdsInFirestore,
   clearDeletedIdsInFirestore,
   uploadAllToFirestore,
@@ -287,6 +303,11 @@ function mergeDeletedMaps(a?: Partial<DeletedIdsMap>, b?: Partial<DeletedIdsMap>
     users: Array.from(new Set([...(a?.users || []), ...(b?.users || [])])),
     staffAttendance: Array.from(new Set([...(a?.staffAttendance || []), ...(b?.staffAttendance || [])])),
     staffNotifications: Array.from(new Set([...(a?.staffNotifications || []), ...(b?.staffNotifications || [])])),
+    insumosForros: Array.from(new Set([...(a?.insumosForros || []), ...(b?.insumosForros || [])])),
+    fichasForros: Array.from(new Set([...(a?.fichasForros || []), ...(b?.fichasForros || [])])),
+    ordenesFabricacionForros: Array.from(
+      new Set([...(a?.ordenesFabricacionForros || []), ...(b?.ordenesFabricacionForros || [])])
+    ),
   };
 }
 
@@ -1163,6 +1184,36 @@ interface AppContextType {
   markAllStaffNotificationsRead: (userId?: string) => void;
   deleteStaffNotification: (notificationId: string) => boolean;
 
+  // Costeo / Escandallo de Forros de Asiento (Insumos, Fichas Técnicas y Lotes de Producción)
+  insumosForros: Insumo[];
+  fichasForros: FichaForro[];
+  ordenesFabricacionForros: OrdenFabricacion[];
+  addInsumo: (data: Omit<Insumo, 'id' | 'createdAt' | 'updatedAt'>) => Insumo;
+  updateInsumo: (
+    id: string,
+    updates: Partial<Omit<Insumo, 'id'>>
+  ) => { updatedInsumo: Insumo; recalculatedFichasCount: number } | null;
+  adjustInsumoStock: (id: string, deltaConsumo: number) => Insumo | null;
+  deleteInsumo: (id: string) => void;
+  addFichaForro: (
+    data: Omit<FichaForro, 'id' | 'costoTotalCalculadoUSD' | 'createdAt' | 'updatedAt'>
+  ) => FichaForro;
+  updateFichaForro: (
+    id: string,
+    updates: Partial<Omit<FichaForro, 'id'>>
+  ) => FichaForro | null;
+  syncFichaToProductInventory: (fichaId: string, createIfMissing?: boolean) => Product | null;
+  deleteFichaForro: (id: string) => void;
+  addOrdenFabricacion: (
+    data: Omit<OrdenFabricacion, 'id' | 'costoTotalLoteUSD' | 'createdAt' | 'updatedAt'> & {
+      costoTotalLoteUSD?: number;
+      descontarMateriaPrima?: boolean;
+      sumarInventarioProductos?: boolean;
+      crearProductoSiNoExiste?: boolean;
+    }
+  ) => OrdenFabricacion | null;
+  deleteOrdenFabricacion: (id: string) => void;
+
   // Firebase Real-time Synchronization
   isFirebaseConnected: boolean;
   firebaseSyncStatus: 'synced' | 'syncing' | 'error' | 'idle';
@@ -1193,6 +1244,9 @@ const STORAGE_KEYS = {
   STAFF_USERS: 'servimotos_staff_users_ve_v1',
   STAFF_ATTENDANCE: 'servimotos_staff_attendance_ve_v1',
   STAFF_NOTIFICATIONS: 'servimotos_staff_notifications_ve_v1',
+  INSUMOS_FORROS: 'servimotos_insumos_forros_ve_v1',
+  FICHAS_FORROS: 'servimotos_fichas_forros_ve_v1',
+  ORDENES_FABRICACION_FORROS: 'servimotos_ordenes_fabricacion_forros_ve_v1',
   DEBT_CATEGORIES: 'servimotos_debt_categories_ve_v1',
   CART: 'servimotos_cart_ve_v2',
   ML_ENTRIES: 'servimotos_ml_entries_ve_v2',
@@ -2416,6 +2470,42 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
     return [];
   });
 
+  const [insumosForros, setInsumosForros] = useState<Insumo[]>(() => {
+    try {
+      const delSet = new Set(deletedIdsRef.current.insumosForros);
+      const stored = localStorage.getItem(STORAGE_KEYS.INSUMOS_FORROS);
+      if (stored) {
+        const parsed: Insumo[] = JSON.parse(stored);
+        return Array.isArray(parsed) ? parsed.filter((i) => !delSet.has(i.id)) : [];
+      }
+    } catch {}
+    return [];
+  });
+
+  const [fichasForros, setFichasForros] = useState<FichaForro[]>(() => {
+    try {
+      const delSet = new Set(deletedIdsRef.current.fichasForros);
+      const stored = localStorage.getItem(STORAGE_KEYS.FICHAS_FORROS);
+      if (stored) {
+        const parsed: FichaForro[] = JSON.parse(stored);
+        return Array.isArray(parsed) ? parsed.filter((f) => !delSet.has(f.id)) : [];
+      }
+    } catch {}
+    return [];
+  });
+
+  const [ordenesFabricacionForros, setOrdenesFabricacionForros] = useState<OrdenFabricacion[]>(() => {
+    try {
+      const delSet = new Set(deletedIdsRef.current.ordenesFabricacionForros);
+      const stored = localStorage.getItem(STORAGE_KEYS.ORDENES_FABRICACION_FORROS);
+      if (stored) {
+        const parsed: OrdenFabricacion[] = JSON.parse(stored);
+        return Array.isArray(parsed) ? parsed.filter((o) => !delSet.has(o.id)) : [];
+      }
+    } catch {}
+    return [];
+  });
+
   const [customDebtCategories, setCustomDebtCategories] = useState<string[]>(() => {
     try {
       const stored = localStorage.getItem(STORAGE_KEYS.DEBT_CATEGORIES);
@@ -2493,6 +2583,9 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
   const pendingSyncStaffUserIdsRef = useRef<Set<string>>(new Set());
   const pendingSyncStaffAttendanceIdsRef = useRef<Set<string>>(new Set());
   const pendingSyncStaffNotificationIdsRef = useRef<Set<string>>(new Set());
+  const pendingSyncInsumoIdsRef = useRef<Set<string>>(new Set());
+  const pendingSyncFichaForroIdsRef = useRef<Set<string>>(new Set());
+  const pendingSyncOrdenFabricacionIdsRef = useRef<Set<string>>(new Set());
   const pendingSyncCustomerIdsRef = useRef<Set<string>>(new Set());
   const pendingSyncServiceOrderIdsRef = useRef<Set<string>>(new Set());
 
@@ -2517,6 +2610,9 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
   const staffUsersRef = useRef<AppUser[]>(staffUsers);
   const staffAttendanceRef = useRef<StaffAttendanceRecord[]>(staffAttendance);
   const staffNotificationsRef = useRef<StaffNotification[]>(staffNotifications);
+  const insumosForrosRef = useRef<Insumo[]>(insumosForros);
+  const fichasForrosRef = useRef<FichaForro[]>(fichasForros);
+  const ordenesFabricacionForrosRef = useRef<OrdenFabricacion[]>(ordenesFabricacionForros);
   const settingsRef = useRef<BusinessSettings>(settings);
 
   const idbHydratedRef = useRef<boolean>(false);
@@ -2813,6 +2909,24 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
     staffNotificationsRef.current = staffNotifications;
     safeSetStorageItem(STORAGE_KEYS.STAFF_NOTIFICATIONS, JSON.stringify(staffNotifications));
   }, [staffNotifications]);
+
+  useEffect(() => {
+    insumosForrosRef.current = insumosForros;
+    safeSetStorageItem(STORAGE_KEYS.INSUMOS_FORROS, JSON.stringify(insumosForros));
+  }, [insumosForros]);
+
+  useEffect(() => {
+    fichasForrosRef.current = fichasForros;
+    safeSetStorageItem(STORAGE_KEYS.FICHAS_FORROS, JSON.stringify(fichasForros));
+  }, [fichasForros]);
+
+  useEffect(() => {
+    ordenesFabricacionForrosRef.current = ordenesFabricacionForros;
+    safeSetStorageItem(
+      STORAGE_KEYS.ORDENES_FABRICACION_FORROS,
+      JSON.stringify(ordenesFabricacionForros)
+    );
+  }, [ordenesFabricacionForros]);
 
   useEffect(() => {
     safeSetStorageItem(STORAGE_KEYS.DEBT_CATEGORIES, JSON.stringify(customDebtCategories));
@@ -3608,6 +3722,9 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
     staffUsers: false,
     staffAttendance: false,
     staffNotifications: false,
+    insumosForros: false,
+    fichasForros: false,
+    ordenesFabricacionForros: false,
   });
   const seenFirestoreIdsRef = useRef<{
     products: Set<string>;
@@ -3630,6 +3747,9 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
     staffUsers: Set<string>;
     staffAttendance: Set<string>;
     staffNotifications: Set<string>;
+    insumosForros: Set<string>;
+    fichasForros: Set<string>;
+    ordenesFabricacionForros: Set<string>;
   }>({
     products: new Set(),
     customers: new Set(),
@@ -3651,6 +3771,9 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
     staffUsers: new Set(),
     staffAttendance: new Set(),
     staffNotifications: new Set(),
+    insumosForros: new Set(),
+    fichasForros: new Set(),
+    ordenesFabricacionForros: new Set(),
   });
 
   useEffect(() => {
@@ -3678,6 +3801,9 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
       const delUsers = new Set(merged.users);
       const delStaffAttendance = new Set(merged.staffAttendance);
       const delStaffNotifications = new Set(merged.staffNotifications);
+      const delInsumosForros = new Set(merged.insumosForros);
+      const delFichasForros = new Set(merged.fichasForros);
+      const delOrdenesFabricacion = new Set(merged.ordenesFabricacionForros);
 
       setSales((prev) => prev.filter((s) => !delSales.has(s.id)));
       setProducts((prev) => prev.filter((p) => !delProds.has(p.id)));
@@ -3699,6 +3825,9 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
       setStaffUsers((prev) => prev.filter((u) => u.role === 'ADMIN' || !delUsers.has(u.id)));
       setStaffAttendance((prev) => prev.filter((a) => !delStaffAttendance.has(a.id)));
       setStaffNotifications((prev) => prev.filter((n) => !delStaffNotifications.has(n.id)));
+      setInsumosForros((prev) => prev.filter((i) => !delInsumosForros.has(i.id)));
+      setFichasForros((prev) => prev.filter((f) => !delFichasForros.has(f.id)));
+      setOrdenesFabricacionForros((prev) => prev.filter((o) => !delOrdenesFabricacion.has(o.id)));
     };
 
     async function initFirestore() {
@@ -5364,6 +5493,182 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
           }
         });
 
+        // 22. Real-time Insumos de Forros listener
+        const unsubInsumosForros = subscribeToInsumosForros((firestoreInsumos, meta) => {
+          if (!Array.isArray(firestoreInsumos)) return;
+          const delSet = new Set(deletedIdsRef.current.insumosForros);
+          const cleanItems = firestoreInsumos.filter((i) => !delSet.has(i.id));
+          const remoteById = new Map(cleanItems.map((i) => [i.id, i]));
+          const remoteIdSet = new Set(cleanItems.map((i) => i.id));
+          const prevSeen = seenFirestoreIdsRef.current.insumosForros;
+          const isServerConfirmed = !meta?.fromCache && !meta?.hasPendingWrites;
+
+          if (isServerConfirmed) {
+            remoteIdSet.forEach((id) => pendingSyncInsumoIdsRef.current.delete(id));
+          }
+
+          setInsumosForros((prev) => {
+            const toUpload: Insumo[] = [];
+            const mergedMap = new Map<string, Insumo>();
+            for (const ri of cleanItems) mergedMap.set(ri.id, ri);
+
+            for (const li of prev) {
+              if (delSet.has(li.id)) continue;
+              const ri = remoteById.get(li.id);
+              const isPendingLocal = pendingSyncInsumoIdsRef.current.has(li.id);
+              if (!ri) {
+                if (isPendingLocal || !isServerConfirmed || !prevSeen.has(li.id)) {
+                  mergedMap.set(li.id, li);
+                  toUpload.push(li);
+                }
+              } else if (isPendingLocal) {
+                mergedMap.set(li.id, li);
+                toUpload.push(li);
+              }
+            }
+
+            if (toUpload.length > 0 && isServerConfirmed) {
+              queueMicrotask(() => {
+                toUpload.forEach((item) => {
+                  pendingSyncInsumoIdsRef.current.add(item.id);
+                  syncInsumoForroToFirestore(item)
+                    .then(() => pendingSyncInsumoIdsRef.current.delete(item.id))
+                    .catch(() => {});
+                });
+              });
+            }
+
+            const merged = Array.from(mergedMap.values()).sort((a, b) =>
+              (a.nombre || '').localeCompare(b.nombre || '')
+            );
+            insumosForrosRef.current = merged;
+            return merged;
+          });
+
+          if (isServerConfirmed) {
+            seenFirestoreIdsRef.current.insumosForros = remoteIdSet;
+            firestoreSyncedFlags.current.insumosForros = true;
+          }
+        });
+
+        // 23. Real-time Fichas Técnicas de Forros listener
+        const unsubFichasForros = subscribeToFichasForros((firestoreFichas, meta) => {
+          if (!Array.isArray(firestoreFichas)) return;
+          const delSet = new Set(deletedIdsRef.current.fichasForros);
+          const cleanItems = firestoreFichas.filter((f) => !delSet.has(f.id));
+          const remoteById = new Map(cleanItems.map((f) => [f.id, f]));
+          const remoteIdSet = new Set(cleanItems.map((f) => f.id));
+          const prevSeen = seenFirestoreIdsRef.current.fichasForros;
+          const isServerConfirmed = !meta?.fromCache && !meta?.hasPendingWrites;
+
+          if (isServerConfirmed) {
+            remoteIdSet.forEach((id) => pendingSyncFichaForroIdsRef.current.delete(id));
+          }
+
+          setFichasForros((prev) => {
+            const toUpload: FichaForro[] = [];
+            const mergedMap = new Map<string, FichaForro>();
+            for (const rf of cleanItems) mergedMap.set(rf.id, rf);
+
+            for (const lf of prev) {
+              if (delSet.has(lf.id)) continue;
+              const rf = remoteById.get(lf.id);
+              const isPendingLocal = pendingSyncFichaForroIdsRef.current.has(lf.id);
+              if (!rf) {
+                if (isPendingLocal || !isServerConfirmed || !prevSeen.has(lf.id)) {
+                  mergedMap.set(lf.id, lf);
+                  toUpload.push(lf);
+                }
+              } else if (isPendingLocal) {
+                mergedMap.set(lf.id, lf);
+                toUpload.push(lf);
+              }
+            }
+
+            if (toUpload.length > 0 && isServerConfirmed) {
+              queueMicrotask(() => {
+                toUpload.forEach((item) => {
+                  pendingSyncFichaForroIdsRef.current.add(item.id);
+                  syncFichaForroToFirestore(item)
+                    .then(() => pendingSyncFichaForroIdsRef.current.delete(item.id))
+                    .catch(() => {});
+                });
+              });
+            }
+
+            const merged = Array.from(mergedMap.values()).sort((a, b) =>
+              (a.modeloMoto || '').localeCompare(b.modeloMoto || '')
+            );
+            fichasForrosRef.current = merged;
+            return merged;
+          });
+
+          if (isServerConfirmed) {
+            seenFirestoreIdsRef.current.fichasForros = remoteIdSet;
+            firestoreSyncedFlags.current.fichasForros = true;
+          }
+        });
+
+        // 24. Real-time Órdenes de Fabricación de Forros (Lotes) listener
+        const unsubOrdenesFabricacionForros = subscribeToOrdenesFabricacionForros(
+          (firestoreOrdenes, meta) => {
+            if (!Array.isArray(firestoreOrdenes)) return;
+            const delSet = new Set(deletedIdsRef.current.ordenesFabricacionForros);
+            const cleanItems = firestoreOrdenes.filter((o) => !delSet.has(o.id));
+            const remoteById = new Map(cleanItems.map((o) => [o.id, o]));
+            const remoteIdSet = new Set(cleanItems.map((o) => o.id));
+            const prevSeen = seenFirestoreIdsRef.current.ordenesFabricacionForros;
+            const isServerConfirmed = !meta?.fromCache && !meta?.hasPendingWrites;
+
+            if (isServerConfirmed) {
+              remoteIdSet.forEach((id) => pendingSyncOrdenFabricacionIdsRef.current.delete(id));
+            }
+
+            setOrdenesFabricacionForros((prev) => {
+              const toUpload: OrdenFabricacion[] = [];
+              const mergedMap = new Map<string, OrdenFabricacion>();
+              for (const ro of cleanItems) mergedMap.set(ro.id, ro);
+
+              for (const lo of prev) {
+                if (delSet.has(lo.id)) continue;
+                const ro = remoteById.get(lo.id);
+                const isPendingLocal = pendingSyncOrdenFabricacionIdsRef.current.has(lo.id);
+                if (!ro) {
+                  if (isPendingLocal || !isServerConfirmed || !prevSeen.has(lo.id)) {
+                    mergedMap.set(lo.id, lo);
+                    toUpload.push(lo);
+                  }
+                } else if (isPendingLocal) {
+                  mergedMap.set(lo.id, lo);
+                  toUpload.push(lo);
+                }
+              }
+
+              if (toUpload.length > 0 && isServerConfirmed) {
+                queueMicrotask(() => {
+                  toUpload.forEach((item) => {
+                    pendingSyncOrdenFabricacionIdsRef.current.add(item.id);
+                    syncOrdenFabricacionForroToFirestore(item)
+                      .then(() => pendingSyncOrdenFabricacionIdsRef.current.delete(item.id))
+                      .catch(() => {});
+                  });
+                });
+              }
+
+              const merged = Array.from(mergedMap.values()).sort((a, b) =>
+                (b.fecha || b.createdAt || '').localeCompare(a.fecha || a.createdAt || '')
+              );
+              ordenesFabricacionForrosRef.current = merged;
+              return merged;
+            });
+
+            if (isServerConfirmed) {
+              seenFirestoreIdsRef.current.ordenesFabricacionForros = remoteIdSet;
+              firestoreSyncedFlags.current.ordenesFabricacionForros = true;
+            }
+          }
+        );
+
         staffUnsubs = [
           unsubTechnicians,
           unsubCommissions,
@@ -5379,6 +5684,9 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
           unsubAdminTasks,
           unsubStaffAttendance,
           unsubStaffNotifications,
+          unsubInsumosForros,
+          unsubFichasForros,
+          unsubOrdenesFabricacionForros,
         ];
     } catch (err) {
       console.warn('Error starting staff Firestore real-time listeners:', err);
@@ -17820,6 +18128,647 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
   const cartTotalBs = cartWholesaleSummary.finalTotalBs;
   const cartItemCount = cart.reduce((sum, item) => sum + item.quantity, 0);
 
+  // ==================== COSTEO / ESCANDALLO DE FORROS DE ASIENTO ====================
+  const addInsumo = (data: Omit<Insumo, 'id' | 'createdAt' | 'updatedAt'>): Insumo => {
+    const now = new Date().toISOString();
+    const cleanStock =
+      data.stockDisponible !== undefined && Number.isFinite(Number(data.stockDisponible))
+        ? Math.max(0, Math.round(Number(data.stockDisponible) * 1000) / 1000)
+        : 0;
+    const cleanMinStock =
+      data.stockMinimo !== undefined && Number.isFinite(Number(data.stockMinimo))
+        ? Math.max(0, Math.round(Number(data.stockMinimo) * 1000) / 1000)
+        : undefined;
+
+    const newInsumo: Insumo = {
+      id: `ins-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      nombre: data.nombre.trim(),
+      unidad: data.unidad,
+      rendimientoPorUnidad: Math.max(0.0001, Number(data.rendimientoPorUnidad) || 1),
+      costoUnitarioUSD: Math.max(0, Math.round((Number(data.costoUnitarioUSD) || 0) * 10000) / 10000),
+      ...(data.categoria ? { categoria: data.categoria } : {}),
+      stockDisponible: cleanStock,
+      ...(cleanMinStock !== undefined ? { stockMinimo: cleanMinStock } : {}),
+      ...(data.proveedor?.trim() ? { proveedor: data.proveedor.trim() } : {}),
+      createdAt: now,
+      updatedAt: now,
+    };
+
+    const next = [...insumosForrosRef.current, newInsumo].sort((a, b) =>
+      a.nombre.localeCompare(b.nombre)
+    );
+    insumosForrosRef.current = next;
+    setInsumosForros(next);
+
+    pendingSyncInsumoIdsRef.current.add(newInsumo.id);
+    syncInsumoForroToFirestore(newInsumo)
+      .then(() => pendingSyncInsumoIdsRef.current.delete(newInsumo.id))
+      .catch((err) => console.warn('Error sincronizando insumo a Firestore:', err));
+
+    return newInsumo;
+  };
+
+  const updateInsumo = (
+    id: string,
+    updates: Partial<Omit<Insumo, 'id'>>
+  ): { updatedInsumo: Insumo; recalculatedFichasCount: number } | null => {
+    const existing = insumosForrosRef.current.find((i) => i.id === id);
+    if (!existing) return null;
+
+    const now = new Date().toISOString();
+    const updatedInsumo: Insumo = {
+      ...existing,
+      ...(updates.nombre !== undefined ? { nombre: updates.nombre.trim() } : {}),
+      ...(updates.unidad !== undefined ? { unidad: updates.unidad } : {}),
+      ...(updates.categoria !== undefined ? { categoria: updates.categoria } : {}),
+      ...(updates.rendimientoPorUnidad !== undefined
+        ? { rendimientoPorUnidad: Math.max(0.0001, Number(updates.rendimientoPorUnidad) || 1) }
+        : {}),
+      ...(updates.costoUnitarioUSD !== undefined
+        ? {
+            costoUnitarioUSD: Math.max(
+              0,
+              Math.round((Number(updates.costoUnitarioUSD) || 0) * 10000) / 10000
+            ),
+          }
+        : {}),
+      ...(updates.stockDisponible !== undefined
+        ? {
+            stockDisponible: Math.max(
+              0,
+              Math.round((Number(updates.stockDisponible) || 0) * 1000) / 1000
+            ),
+          }
+        : {}),
+      ...(updates.stockMinimo !== undefined
+        ? {
+            stockMinimo: Math.max(
+              0,
+              Math.round((Number(updates.stockMinimo) || 0) * 1000) / 1000
+            ),
+          }
+        : {}),
+      ...(updates.proveedor !== undefined
+        ? { proveedor: updates.proveedor?.trim() || undefined }
+        : {}),
+      updatedAt: now,
+    };
+
+    const nextInsumos = insumosForrosRef.current
+      .map((i) => (i.id === id ? updatedInsumo : i))
+      .sort((a, b) => a.nombre.localeCompare(b.nombre));
+    insumosForrosRef.current = nextInsumos;
+    setInsumosForros(nextInsumos);
+
+    pendingSyncInsumoIdsRef.current.add(updatedInsumo.id);
+    syncInsumoForroToFirestore(updatedInsumo)
+      .then(() => pendingSyncInsumoIdsRef.current.delete(updatedInsumo.id))
+      .catch((err) => console.warn('Error actualizando insumo en Firestore:', err));
+
+    // Recalcular automáticamente todas las fichas técnicas que usan este insumo
+    const changedFichas: FichaForro[] = [];
+    const nextFichas = fichasForrosRef.current.map((ficha) => {
+      const usesInsumo = ficha.materiales.some((m) => m.insumoId === id);
+      if (!usesInsumo) return ficha;
+      const recalculated = recalculateFichaForroCost(ficha, nextInsumos);
+      const costChanged =
+        Math.abs(recalculated.costoTotalCalculadoUSD - ficha.costoTotalCalculadoUSD) >= 0.005;
+      const priceChanged =
+        recalculated.precioVentaSugeridoUSD !== ficha.precioVentaSugeridoUSD;
+      if (!costChanged && !priceChanged) return ficha;
+      const updatedFicha: FichaForro = {
+        ...recalculated,
+        updatedAt: now,
+      };
+      changedFichas.push(updatedFicha);
+      return updatedFicha;
+    });
+
+    if (changedFichas.length > 0) {
+      fichasForrosRef.current = nextFichas;
+      setFichasForros(nextFichas);
+      changedFichas.forEach((f) => {
+        pendingSyncFichaForroIdsRef.current.add(f.id);
+        syncFichaForroToFirestore(f)
+          .then(() => pendingSyncFichaForroIdsRef.current.delete(f.id))
+          .catch((err) => console.warn('Error sincronizando ficha recalculada:', err));
+      });
+    }
+
+    return {
+      updatedInsumo,
+      recalculatedFichasCount: changedFichas.length,
+    };
+  };
+
+  const adjustInsumoStock = (id: string, deltaConsumo: number): Insumo | null => {
+    const existing = insumosForrosRef.current.find((i) => i.id === id);
+    if (!existing) return null;
+    const currentStock = Number(existing.stockDisponible) || 0;
+    const nextStock = Math.max(0, Math.round((currentStock + deltaConsumo) * 1000) / 1000);
+    const res = updateInsumo(id, { stockDisponible: nextStock });
+    return res?.updatedInsumo || null;
+  };
+
+  const deleteInsumo = (id: string) => {
+    const nextInsumos = insumosForrosRef.current.filter((i) => i.id !== id);
+    insumosForrosRef.current = nextInsumos;
+    setInsumosForros(nextInsumos);
+
+    recordDeleted('insumosForros', [id]);
+    removeInsumoForroFromFirestore(id).catch((err) =>
+      console.warn('Error eliminando insumo en Firestore:', err)
+    );
+
+    // Recalcular fichas que referenciaban el insumo eliminado
+    const now = new Date().toISOString();
+    const changedFichas: FichaForro[] = [];
+    const nextFichas = fichasForrosRef.current.map((ficha) => {
+      if (!ficha.materiales.some((m) => m.insumoId === id)) return ficha;
+      const cleanedFicha: FichaForro = {
+        ...ficha,
+        materiales: ficha.materiales.filter((m) => m.insumoId !== id),
+      };
+      const recalculated = recalculateFichaForroCost(cleanedFicha, nextInsumos);
+      const updatedFicha: FichaForro = {
+        ...recalculated,
+        updatedAt: now,
+      };
+      changedFichas.push(updatedFicha);
+      return updatedFicha;
+    });
+
+    if (changedFichas.length > 0) {
+      fichasForrosRef.current = nextFichas;
+      setFichasForros(nextFichas);
+      changedFichas.forEach((f) => {
+        pendingSyncFichaForroIdsRef.current.add(f.id);
+        syncFichaForroToFirestore(f)
+          .then(() => pendingSyncFichaForroIdsRef.current.delete(f.id))
+          .catch(() => {});
+      });
+    }
+  };
+
+  const addFichaForro = (
+    data: Omit<FichaForro, 'id' | 'costoTotalCalculadoUSD' | 'createdAt' | 'updatedAt'>
+  ): FichaForro => {
+    const now = new Date().toISOString();
+    const cleanMaterials = (data.materiales || [])
+      .filter((m) => Boolean(m.insumoId))
+      .map((m) => ({
+        insumoId: m.insumoId,
+        cantidadNeta: Math.max(0, Number(m.cantidadNeta) || 0),
+        porcentajeMerma: Math.max(0, Number(m.porcentajeMerma) || 0),
+      }));
+
+    const cleanMargin =
+      data.margenGananciaPct !== undefined && Number(data.margenGananciaPct) > 0
+        ? Math.min(95, Math.round(Number(data.margenGananciaPct) * 10) / 10)
+        : undefined;
+
+    const baseFicha: FichaForro = {
+      id: `fic-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      modeloMoto: data.modeloMoto.trim(),
+      materiales: cleanMaterials,
+      pagoCorteUSD: Math.max(0, Math.round((Number(data.pagoCorteUSD) || 0) * 100) / 100),
+      pagoCosturaUSD: Math.max(0, Math.round((Number(data.pagoCosturaUSD) || 0) * 100) / 100),
+      costoIndirectoUSD: Math.max(0, Math.round((Number(data.costoIndirectoUSD) || 0) * 100) / 100),
+      costoTotalCalculadoUSD: 0,
+      ...(cleanMargin !== undefined ? { margenGananciaPct: cleanMargin } : {}),
+      ...(data.precioVentaSugeridoUSD !== undefined && Number(data.precioVentaSugeridoUSD) > 0
+        ? {
+            precioVentaSugeridoUSD:
+              Math.round(Number(data.precioVentaSugeridoUSD) * 100) / 100,
+          }
+        : {}),
+      ...(data.productoInventarioId ? { productoInventarioId: data.productoInventarioId } : {}),
+      ...(data.notas?.trim() ? { notas: data.notas.trim() } : {}),
+      createdAt: now,
+      updatedAt: now,
+    };
+
+    const computedFicha = recalculateFichaForroCost(baseFicha, insumosForrosRef.current);
+    const next = [...fichasForrosRef.current, computedFicha].sort((a, b) =>
+      a.modeloMoto.localeCompare(b.modeloMoto)
+    );
+    fichasForrosRef.current = next;
+    setFichasForros(next);
+
+    pendingSyncFichaForroIdsRef.current.add(computedFicha.id);
+    syncFichaForroToFirestore(computedFicha)
+      .then(() => pendingSyncFichaForroIdsRef.current.delete(computedFicha.id))
+      .catch((err) => console.warn('Error sincronizando ficha de forro:', err));
+
+    return computedFicha;
+  };
+
+  const updateFichaForro = (
+    id: string,
+    updates: Partial<Omit<FichaForro, 'id'>>
+  ): FichaForro | null => {
+    const existing = fichasForrosRef.current.find((f) => f.id === id);
+    if (!existing) return null;
+
+    const now = new Date().toISOString();
+    const cleanMaterials =
+      updates.materiales !== undefined
+        ? updates.materiales
+            .filter((m) => Boolean(m.insumoId))
+            .map((m) => ({
+              insumoId: m.insumoId,
+              cantidadNeta: Math.max(0, Number(m.cantidadNeta) || 0),
+              porcentajeMerma: Math.max(0, Number(m.porcentajeMerma) || 0),
+            }))
+        : existing.materiales;
+
+    const merged: FichaForro = {
+      ...existing,
+      ...(updates.modeloMoto !== undefined ? { modeloMoto: updates.modeloMoto.trim() } : {}),
+      materiales: cleanMaterials,
+      ...(updates.pagoCorteUSD !== undefined
+        ? { pagoCorteUSD: Math.max(0, Math.round((Number(updates.pagoCorteUSD) || 0) * 100) / 100) }
+        : {}),
+      ...(updates.pagoCosturaUSD !== undefined
+        ? {
+            pagoCosturaUSD: Math.max(
+              0,
+              Math.round((Number(updates.pagoCosturaUSD) || 0) * 100) / 100
+            ),
+          }
+        : {}),
+      ...(updates.costoIndirectoUSD !== undefined
+        ? {
+            costoIndirectoUSD: Math.max(
+              0,
+              Math.round((Number(updates.costoIndirectoUSD) || 0) * 100) / 100
+            ),
+          }
+        : {}),
+      ...(updates.margenGananciaPct !== undefined
+        ? Number(updates.margenGananciaPct) > 0
+          ? {
+              margenGananciaPct: Math.min(
+                95,
+                Math.round(Number(updates.margenGananciaPct) * 10) / 10
+              ),
+            }
+          : { margenGananciaPct: undefined }
+        : {}),
+      ...(updates.precioVentaSugeridoUSD !== undefined
+        ? Number(updates.precioVentaSugeridoUSD) > 0
+          ? {
+              precioVentaSugeridoUSD:
+                Math.round(Number(updates.precioVentaSugeridoUSD) * 100) / 100,
+            }
+          : { precioVentaSugeridoUSD: undefined }
+        : {}),
+      ...(updates.productoInventarioId !== undefined
+        ? { productoInventarioId: updates.productoInventarioId || undefined }
+        : {}),
+      ...(updates.notas !== undefined ? { notas: updates.notas?.trim() || undefined } : {}),
+      updatedAt: now,
+    };
+
+    const computedFicha = recalculateFichaForroCost(merged, insumosForrosRef.current);
+    const next = fichasForrosRef.current
+      .map((f) => (f.id === id ? computedFicha : f))
+      .sort((a, b) => a.modeloMoto.localeCompare(b.modeloMoto));
+    fichasForrosRef.current = next;
+    setFichasForros(next);
+
+    pendingSyncFichaForroIdsRef.current.add(computedFicha.id);
+    syncFichaForroToFirestore(computedFicha)
+      .then(() => pendingSyncFichaForroIdsRef.current.delete(computedFicha.id))
+      .catch((err) => console.warn('Error actualizando ficha de forro:', err));
+
+    return computedFicha;
+  };
+
+  const syncFichaToProductInventory = (
+    fichaId: string,
+    createIfMissing = true
+  ): Product | null => {
+    const ficha = fichasForrosRef.current.find((f) => f.id === fichaId);
+    if (!ficha) return null;
+
+    const breakdown = calculateFichaForroBreakdown(ficha, insumosForrosRef.current);
+    const unitCost = breakdown.costoTotalCalculadoUSD;
+    const marginPct = ficha.margenGananciaPct && ficha.margenGananciaPct > 0 ? ficha.margenGananciaPct : 40;
+    const salePrice =
+      ficha.precioVentaSugeridoUSD && ficha.precioVentaSugeridoUSD > 0
+        ? ficha.precioVentaSugeridoUSD
+        : calculateSuggestedSalePriceFromMargin(unitCost, marginPct);
+    const bcv = settingsRef.current.bcvRate || 1;
+    const salePriceBsBcv = Math.round(salePrice * bcv * 100) / 100;
+
+    if (ficha.productoInventarioId) {
+      const existingProd = productsRef.current.find((p) => p.id === ficha.productoInventarioId);
+      if (existingProd) {
+        updateProduct(existingProd.id, {
+          costPrice: unitCost,
+          costCurrencyOrigin: 'DIVISAS',
+          salePrice,
+          salePriceRefUSD: salePrice,
+          salePriceBsBcv,
+          targetProfitPct: marginPct,
+        });
+        return {
+          ...existingProd,
+          costPrice: unitCost,
+          salePrice,
+          salePriceRefUSD: salePrice,
+          salePriceBsBcv,
+        };
+      }
+    }
+
+    if (!createIfMissing) return null;
+
+    const cleanSlug = ficha.modeloMoto
+      .toUpperCase()
+      .replace(/[^A-Z0-9]+/g, '-')
+      .replace(/^-|-$/g, '')
+      .slice(0, 14);
+    const sku = `FOR-${cleanSlug || 'MOTO'}-${Date.now().toString().slice(-4)}`;
+    const created = addProduct({
+      sku,
+      name: `Forro de Asiento ${ficha.modeloMoto}`,
+      category: 'Tapicería',
+      description: `Forro de asiento fabricado en taller para ${ficha.modeloMoto}.`,
+      costPrice: unitCost,
+      costCurrencyOrigin: 'DIVISAS',
+      salePrice,
+      salePriceRefUSD: salePrice,
+      salePriceBsBcv,
+      targetProfitPct: marginPct,
+      unitOfMeasure: 'UNIDAD',
+      tracksInventory: true,
+      stock: 0,
+      minStock: 3,
+      brand: 'Fabricación Propia',
+      compatibility: ficha.modeloMoto,
+      imageUrl: PRESET_PRODUCT_IMAGES.upholsterySeat,
+    });
+    updateFichaForro(ficha.id, { productoInventarioId: created.id });
+    return created;
+  };
+
+  const deleteFichaForro = (id: string) => {
+    const next = fichasForrosRef.current.filter((f) => f.id !== id);
+    fichasForrosRef.current = next;
+    setFichasForros(next);
+
+    recordDeleted('fichasForros', [id]);
+    removeFichaForroFromFirestore(id).catch((err) =>
+      console.warn('Error eliminando ficha de forro:', err)
+    );
+  };
+
+  const addOrdenFabricacion = (
+    data: Omit<OrdenFabricacion, 'id' | 'costoTotalLoteUSD' | 'createdAt' | 'updatedAt'> & {
+      costoTotalLoteUSD?: number;
+      descontarMateriaPrima?: boolean;
+      sumarInventarioProductos?: boolean;
+      crearProductoSiNoExiste?: boolean;
+    }
+  ): OrdenFabricacion | null => {
+    const ficha = fichasForrosRef.current.find((f) => f.id === data.fichaForroId);
+    if (!ficha) return null;
+
+    const cantidad = Math.max(1, Math.round(Number(data.cantidadFabricada) || 0));
+    const breakdown = calculateFichaForroBreakdown(ficha, insumosForrosRef.current);
+    const unitCost = breakdown.costoTotalCalculadoUSD;
+    const costoTotalLoteUSD =
+      data.costoTotalLoteUSD !== undefined && Number(data.costoTotalLoteUSD) >= 0
+        ? Math.round(Number(data.costoTotalLoteUSD) * 100) / 100
+        : Math.round(unitCost * cantidad * 100) / 100;
+    const pagoCorteTotalUSD = Math.round(breakdown.pagoCorteUSD * cantidad * 100) / 100;
+    const pagoCosturaTotalUSD = Math.round(breakdown.pagoCosturaUSD * cantidad * 100) / 100;
+
+    const now = new Date().toISOString();
+    const ordenId = `lote-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+
+    // 1. Descontar automáticamente materia prima (semicuero, hilo, vivos, elásticos, empaques)
+    const shouldDeductRaw = data.descontarMateriaPrima !== false;
+    const insumosDescontados: OrdenFabricacionInsumoDescontado[] = [];
+    if (shouldDeductRaw && breakdown.lines.length > 0) {
+      const deductMap = new Map<string, number>();
+      breakdown.lines.forEach((line) => {
+        if (line.missingInsumo || line.cantidadBruta <= 0) return;
+        const totalQty = Math.round(line.cantidadBruta * cantidad * 10000) / 10000;
+        deductMap.set(line.insumoId, (deductMap.get(line.insumoId) || 0) + totalQty);
+        insumosDescontados.push({
+          insumoId: line.insumoId,
+          nombre: line.insumoNombre,
+          cantidadDescontada: totalQty,
+          unidadConsumo: line.consumoUnitLabel,
+        });
+      });
+
+      if (deductMap.size > 0) {
+        const modifiedInsumos: Insumo[] = [];
+        const nextInsumos = insumosForrosRef.current.map((ins) => {
+          const toDeduct = deductMap.get(ins.id);
+          if (!toDeduct) return ins;
+          const prevStock = Number(ins.stockDisponible) || 0;
+          const nextStock = Math.max(0, Math.round((prevStock - toDeduct) * 1000) / 1000);
+          const updated: Insumo = { ...ins, stockDisponible: nextStock, updatedAt: now };
+          modifiedInsumos.push(updated);
+          return updated;
+        });
+
+        insumosForrosRef.current = nextInsumos;
+        setInsumosForros(nextInsumos);
+        modifiedInsumos.forEach((ins) => {
+          pendingSyncInsumoIdsRef.current.add(ins.id);
+          syncInsumoForroToFirestore(ins)
+            .then(() => pendingSyncInsumoIdsRef.current.delete(ins.id))
+            .catch(() => {});
+        });
+      }
+    }
+
+    // 2. Sumar forros terminados al inventario de productos listos para la venta
+    const shouldAddToProductInv = data.sumarInventarioProductos !== false;
+    let resolvedProductId = data.productoInventarioId || ficha.productoInventarioId;
+    let resolvedProductName: string | undefined;
+    let inventarioProductosSumado = false;
+
+    if (shouldAddToProductInv) {
+      let targetProduct = resolvedProductId
+        ? productsRef.current.find((p) => p.id === resolvedProductId)
+        : undefined;
+
+      if (!targetProduct && data.crearProductoSiNoExiste) {
+        const created = syncFichaToProductInventory(ficha.id, true);
+        if (created) {
+          targetProduct = created;
+          resolvedProductId = created.id;
+        }
+      }
+
+      if (targetProduct) {
+        const nextStock = Math.max(0, (Number(targetProduct.stock) || 0) + cantidad);
+        updateProduct(targetProduct.id, {
+          stock: nextStock,
+          costPrice: unitCost,
+          tracksInventory: true,
+        });
+        resolvedProductId = targetProduct.id;
+        resolvedProductName = targetProduct.name;
+        inventarioProductosSumado = true;
+
+        // Guardar vínculo en la ficha si aún no estaba enlazada
+        if (!ficha.productoInventarioId) {
+          updateFichaForro(ficha.id, { productoInventarioId: targetProduct.id });
+        }
+      }
+    }
+
+    const newOrden: OrdenFabricacion = {
+      id: ordenId,
+      fecha: data.fecha || getLocalTodayISO(),
+      fichaForroId: ficha.id,
+      cantidadFabricada: cantidad,
+      cortadorNombre: (data.cortadorNombre || '').trim(),
+      costureroNombre: (data.costureroNombre || '').trim(),
+      costoTotalLoteUSD,
+      ...(data.cortadorId ? { cortadorId: data.cortadorId } : {}),
+      ...(data.costureroId ? { costureroId: data.costureroId } : {}),
+      modeloMotoSnapshot: ficha.modeloMoto,
+      costoUnitarioSnapshotUSD: unitCost,
+      pagoCorteTotalUSD,
+      pagoCosturaTotalUSD,
+      syncCommissions: data.syncCommissions !== false,
+      materiaPrimaDescontada: shouldDeductRaw && insumosDescontados.length > 0,
+      ...(insumosDescontados.length > 0 ? { insumosDescontados } : {}),
+      ...(resolvedProductId ? { productoInventarioId: resolvedProductId } : {}),
+      ...(resolvedProductName ? { productoNombreSnapshot: resolvedProductName } : {}),
+      inventarioProductosSumado,
+      ...(data.notas?.trim() ? { notas: data.notas.trim() } : {}),
+      createdAt: now,
+      updatedAt: now,
+    };
+
+    const next = [newOrden, ...ordenesFabricacionForrosRef.current].sort((a, b) =>
+      (b.fecha || b.createdAt || '').localeCompare(a.fecha || a.createdAt || '')
+    );
+    ordenesFabricacionForrosRef.current = next;
+    setOrdenesFabricacionForros(next);
+
+    pendingSyncOrdenFabricacionIdsRef.current.add(newOrden.id);
+    syncOrdenFabricacionForroToFirestore(newOrden)
+      .then(() => pendingSyncOrdenFabricacionIdsRef.current.delete(newOrden.id))
+      .catch((err) => console.warn('Error sincronizando orden de fabricación:', err));
+
+    // 3. Sincronizar automáticamente comisiones fijas de corte y costura del lote si se habilitó
+    if (newOrden.syncCommissions) {
+      const loteCode = `LOTE-${ordenId.slice(-6).toUpperCase()}`;
+      if (pagoCorteTotalUSD > 0 && (newOrden.cortadorId || newOrden.cortadorNombre)) {
+        upsertDeterministicCoverLaborCommission({
+          commId: `comm-cut-lote-${ordenId}`,
+          roleTag: 'CORTE_FORRO',
+          orderNumber: loteCode,
+          technicianId: newOrden.cortadorId,
+          technicianName: newOrden.cortadorNombre,
+          payUSD: pagoCorteTotalUSD,
+          motorcycleLabel: ficha.modeloMoto,
+          customerName: 'Producción en Lote',
+          serviceDescription: `Corte de lote (${cantidad} und) · ${ficha.modeloMoto}`,
+          workDate: newOrden.fecha,
+          notes: `Lote ${loteCode} · $${breakdown.pagoCorteUSD.toFixed(2)} c/u × ${cantidad}`,
+        });
+      }
+      if (pagoCosturaTotalUSD > 0 && (newOrden.costureroId || newOrden.costureroNombre)) {
+        upsertDeterministicCoverLaborCommission({
+          commId: `comm-sew-lote-${ordenId}`,
+          roleTag: 'COSTURA_FORRO',
+          orderNumber: loteCode,
+          technicianId: newOrden.costureroId,
+          technicianName: newOrden.costureroNombre,
+          payUSD: pagoCosturaTotalUSD,
+          motorcycleLabel: ficha.modeloMoto,
+          customerName: 'Producción en Lote',
+          serviceDescription: `Costura de lote (${cantidad} und) · ${ficha.modeloMoto}`,
+          workDate: newOrden.fecha,
+          notes: `Lote ${loteCode} · $${breakdown.pagoCosturaUSD.toFixed(2)} c/u × ${cantidad}`,
+        });
+      }
+    }
+
+    return newOrden;
+  };
+
+  const deleteOrdenFabricacion = (id: string) => {
+    const existingOrden = ordenesFabricacionForrosRef.current.find((o) => o.id === id);
+    const next = ordenesFabricacionForrosRef.current.filter((o) => o.id !== id);
+    ordenesFabricacionForrosRef.current = next;
+    setOrdenesFabricacionForros(next);
+
+    recordDeleted('ordenesFabricacionForros', [id]);
+    removeOrdenFabricacionForroFromFirestore(id).catch((err) =>
+      console.warn('Error eliminando orden de fabricación:', err)
+    );
+
+    // 1. Revertir descuento de materia prima si fue descontada
+    if (
+      existingOrden?.materiaPrimaDescontada &&
+      Array.isArray(existingOrden.insumosDescontados) &&
+      existingOrden.insumosDescontados.length > 0
+    ) {
+      const restoreMap = new Map<string, number>();
+      existingOrden.insumosDescontados.forEach((item) => {
+        restoreMap.set(
+          item.insumoId,
+          (restoreMap.get(item.insumoId) || 0) + (Number(item.cantidadDescontada) || 0)
+        );
+      });
+      const now = new Date().toISOString();
+      const restoredInsumos: Insumo[] = [];
+      const nextInsumos = insumosForrosRef.current.map((ins) => {
+        const addBack = restoreMap.get(ins.id);
+        if (!addBack) return ins;
+        const nextStock = Math.round(((Number(ins.stockDisponible) || 0) + addBack) * 1000) / 1000;
+        const updated: Insumo = { ...ins, stockDisponible: nextStock, updatedAt: now };
+        restoredInsumos.push(updated);
+        return updated;
+      });
+      if (restoredInsumos.length > 0) {
+        insumosForrosRef.current = nextInsumos;
+        setInsumosForros(nextInsumos);
+        restoredInsumos.forEach((ins) => {
+          pendingSyncInsumoIdsRef.current.add(ins.id);
+          syncInsumoForroToFirestore(ins)
+            .then(() => pendingSyncInsumoIdsRef.current.delete(ins.id))
+            .catch(() => {});
+        });
+      }
+    }
+
+    // 2. Revertir suma de forros terminados al inventario de tienda si fue sumada
+    if (
+      existingOrden?.inventarioProductosSumado &&
+      existingOrden.productoInventarioId &&
+      existingOrden.cantidadFabricada > 0
+    ) {
+      adjustStock(existingOrden.productoInventarioId, -existingOrden.cantidadFabricada);
+    }
+
+    // 3. Remover comisiones asociadas no pagadas si existen
+    const commIds = [`comm-cut-lote-${id}`, `comm-sew-lote-${id}`];
+    const unpaidIds = commIds.filter((cid) => {
+      const existing = serviceCommissionsRef.current.find((c) => c.id === cid);
+      return existing && existing.paidAmountUSD <= 0.01;
+    });
+    if (unpaidIds.length > 0) {
+      unpaidIds.forEach((cid) => removeServiceCommissionFromFirestore(cid).catch(() => {}));
+      const nextComms = serviceCommissionsRef.current.filter((c) => !unpaidIds.includes(c.id));
+      serviceCommissionsRef.current = nextComms;
+      setServiceCommissions(nextComms);
+    }
+  };
+
   const resetAllData = () => {
     fetch('/api/data/reset', { method: 'POST' }).catch((err) => {
       console.warn('Error reiniciando datos en el servidor:', err);
@@ -17845,6 +18794,9 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
     setTreasuryDebts([]);
     setOpenAccounts([]);
     setAdminTasks([]);
+    setInsumosForros([]);
+    setFichasForros([]);
+    setOrdenesFabricacionForros([]);
     setCart([]);
     localStorage.clear();
     idbClear().catch(() => {});
@@ -18095,6 +19047,19 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
         markStaffNotificationRead,
         markAllStaffNotificationsRead,
         deleteStaffNotification,
+        insumosForros,
+        fichasForros,
+        ordenesFabricacionForros,
+        addInsumo,
+        updateInsumo,
+        adjustInsumoStock,
+        deleteInsumo,
+        addFichaForro,
+        updateFichaForro,
+        syncFichaToProductInventory,
+        deleteFichaForro,
+        addOrdenFabricacion,
+        deleteOrdenFabricacion,
         isFirebaseConnected,
         firebaseSyncStatus,
         syncAllToFirebase,

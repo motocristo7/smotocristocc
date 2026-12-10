@@ -15,7 +15,15 @@ import {
   mapSeatCoverStageToOrderStatus,
   isLegacyZoomTrackingUrl,
   sanitizeShippingTrackingUrl,
+  buildSeatCoverFabricationLabor,
 } from '../../types';
+import {
+  SeatCoverLaborSection,
+  SeatCoverLaborSummaryBadge,
+  SeatCoverLaborDraft,
+  EMPTY_SEAT_COVER_LABOR_DRAFT,
+  createSeatCoverLaborDraft,
+} from './SeatCoverLaborSection';
 import { formatUSD, formatBs, sanitizePhone } from '../../utils/whatsapp';
 import {
   uploadImageOrPdfToGoogleDrive,
@@ -209,6 +217,7 @@ export const SeatCoverOrdersPanel: React.FC<SeatCoverOrdersPanelProps> = ({
   const [totalCostUSD, setTotalCostUSD] = useState('');
   const [assignedTechnicianId, setAssignedTechnicianId] = useState('');
   const [notes, setNotes] = useState('');
+  const [coverLabor, setCoverLabor] = useState<SeatCoverLaborDraft>(EMPTY_SEAT_COVER_LABOR_DRAFT);
 
   const [isCut, setIsCut] = useState(false);
   const [isSewn, setIsSewn] = useState(false);
@@ -376,6 +385,7 @@ export const SeatCoverOrdersPanel: React.FC<SeatCoverOrdersPanelProps> = ({
     setTotalCostUSD('');
     setAssignedTechnicianId('');
     setNotes('');
+    setCoverLabor(EMPTY_SEAT_COVER_LABOR_DRAFT);
     setIsCut(false);
     setIsSewn(false);
     setIsDeliveredToAgency(false);
@@ -420,6 +430,7 @@ export const SeatCoverOrdersPanel: React.FC<SeatCoverOrdersPanelProps> = ({
     setTotalCostUSD(order.totalCost > 0 ? String(order.totalCost) : '');
     setAssignedTechnicianId(order.assignedTechnicianId || '');
     setNotes(order.notes || '');
+    setCoverLabor(createSeatCoverLaborDraft(order.coverFabricationLabor));
 
     setIsCut(Boolean(cp?.isCut));
     setIsSewn(Boolean(cp?.isSewn));
@@ -638,6 +649,10 @@ export const SeatCoverOrdersPanel: React.FC<SeatCoverOrdersPanelProps> = ({
     const reportedIssueSummary = `Fabricación de Solo Forro (${qtyNum > 1 ? `${qtyNum} uds · ` : ''}${cleanModel}${
       coverColorMaterial.trim() ? ` · ${coverColorMaterial.trim()}` : ''
     }) · Compra: ${SEAT_COVER_CHANNEL_LABELS[purchaseChannel]}`;
+    const builtCoverLabor = buildSeatCoverFabricationLabor({
+      ...coverLabor,
+      coverSalePriceUSD: parsedCost,
+    });
 
     if (editingOrder) {
       updateServiceOrder(editingOrder.id, {
@@ -656,6 +671,7 @@ export const SeatCoverOrdersPanel: React.FC<SeatCoverOrdersPanelProps> = ({
         serviceType: 'Tapicería y Asientos',
         reportedIssue: reportedIssueSummary,
         coverProduction: draftCoverData,
+        coverFabricationLabor: builtCoverLabor,
         laborCost: parsedCost,
         totalCost: parsedCost,
         totalCostBs: Math.round(parsedCost * rate * 100) / 100,
@@ -684,6 +700,7 @@ export const SeatCoverOrdersPanel: React.FC<SeatCoverOrdersPanelProps> = ({
         fuelLevel: 'Vacío',
         reportedIssue: reportedIssueSummary,
         coverProduction: draftCoverData,
+        coverFabricationLabor: builtCoverLabor,
         partsUsed: [],
         laborCost: parsedCost,
         servicesList: [
@@ -1563,6 +1580,30 @@ export const SeatCoverOrdersPanel: React.FC<SeatCoverOrdersPanelProps> = ({
                       <span className="text-[11px] text-slate-500 italic">{order.notes}</span>
                     )}
                   </div>
+
+                  {/* Cortador, Cosedor y Costo del Forro */}
+                  {order.coverFabricationLabor ? (
+                    <SeatCoverLaborSummaryBadge
+                      labor={order.coverFabricationLabor}
+                      bcvRate={rate}
+                      coverSalePriceUSD={order.totalCost}
+                      onEditClick={() => openEditModal(order)}
+                    />
+                  ) : (
+                    <div className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl border border-dashed border-amber-300 bg-amber-50/40 text-xs">
+                      <span className="text-amber-900 font-semibold flex items-center gap-1.5">
+                        <Scissors className="w-3.5 h-3.5 text-amber-600" />
+                        Sin cortador / cosedor asignado en el costo del forro
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => openEditModal(order)}
+                        className="px-2.5 py-1 bg-amber-600 hover:bg-amber-700 text-white rounded-lg text-[11px] font-bold cursor-pointer shrink-0"
+                      >
+                        Asignar corte y costura
+                      </button>
+                    </div>
+                  )}
 
                   {/* Interactive 3-Step Production Checklist (1-click toggle) */}
                   <div>
@@ -2463,6 +2504,16 @@ export const SeatCoverOrdersPanel: React.FC<SeatCoverOrdersPanelProps> = ({
                   />
                 </div>
               </div>
+
+              {/* Corte y Costura del Forro (Incluido en el Costo del Forro) */}
+              <SeatCoverLaborSection
+                value={coverLabor}
+                onChange={setCoverLabor}
+                technicians={technicians}
+                bcvRate={rate}
+                coverSalePriceUSD={parseFloat(totalCostUSD) || 0}
+                title="Corte y Costura del Forro (Incluido en el Costo del Forro)"
+              />
 
               {/* 5. Progreso del Trabajo */}
               <div className="rounded-xl border border-purple-200 bg-purple-50/40 p-3.5 space-y-2.5">

@@ -514,7 +514,7 @@ export interface Sale {
   paymentSplits?: SalePaymentSplit[]; // Desglose de pagos cuando paymentType === 'MIXTO'
   notes?: string;
   createdAt: string; // ISO date
-  source: 'POS' | 'TIENDA_ONLINE' | 'TAPICERIA';
+  source: 'POS' | 'TIENDA_ONLINE' | 'TALLER' | 'TAPICERIA';
 
   // Vinculación con orden de taller / tapicería (sincronización automática en Base de Datos de Ventas)
   serviceOrderId?: string;
@@ -559,6 +559,9 @@ export interface Sale {
   soldByUserId?: string;
   soldByUserName?: string;
   soldByUserRole?: UserRole;
+
+  // Mano de obra interna de fabricación del forro (cortador y cosedor incluidos en el costo del forro)
+  coverFabricationLabor?: SeatCoverFabricationLabor;
 }
 
 export function isUpholsterySale(
@@ -567,10 +570,27 @@ export function isUpholsterySale(
   if (!sale) return false;
   return (
     sale.source === 'TAPICERIA' ||
-    Boolean(sale.serviceOrderId) ||
     sale.serviceEntryType === 'ASIENTO' ||
     sale.serviceEntryType === 'FORRO'
   );
+}
+
+export function isMechanicWorkshopSale(
+  sale: Pick<Sale, 'source' | 'serviceOrderId' | 'serviceEntryType'> | null | undefined
+): boolean {
+  if (!sale) return false;
+  if (isUpholsterySale(sale)) return false;
+  return (
+    sale.source === 'TALLER' ||
+    sale.serviceEntryType === 'MOTOCICLETA' ||
+    Boolean(sale.serviceOrderId)
+  );
+}
+
+export function isWorkshopSale(
+  sale: Pick<Sale, 'source' | 'serviceOrderId' | 'serviceEntryType'> | null | undefined
+): boolean {
+  return isUpholsterySale(sale) || isMechanicWorkshopSale(sale);
 }
 
 export interface MercadoLibreEntry {
@@ -655,6 +675,93 @@ export interface SeatCoverProductionData {
   shipmentTracking?: ShipmentTrackingInfo; // Seguimiento de estatus de envío (5 etapas)
 }
 
+export interface SeatCoverFabricationLabor {
+  cutterTechnicianId?: string;
+  cutterName?: string;
+  cutterPayUSD: number;
+  sewerTechnicianId?: string;
+  sewerName?: string;
+  sewerPayUSD: number;
+  materialCostUSD?: number; // Costo base de tela/materiales del forro en USD (opcional)
+  totalCoverCostUSD?: number; // Costo total del forro = materialCostUSD + cutterPayUSD + sewerPayUSD
+  coverSalePriceUSD?: number; // Precio de venta del forro (referencia para margen neto)
+  updatedAt?: string;
+}
+
+export function isSeatCoverSaleItem(
+  item: { name?: string; category?: string } | null | undefined
+): boolean {
+  if (!item) return false;
+  const norm = (val?: string) =>
+    (val || '')
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .toLowerCase();
+  const name = norm(item.name);
+  const category = norm(item.category);
+  return (
+    name.includes('forro') ||
+    category.includes('forro') ||
+    category.includes('tapiceria')
+  );
+}
+
+export function hasSeatCoverFabricationLabor(
+  labor?: Partial<SeatCoverFabricationLabor> | null
+): boolean {
+  if (!labor) return false;
+  return Boolean(
+    (labor.cutterName || '').trim() ||
+      (labor.sewerName || '').trim() ||
+      (Number(labor.cutterPayUSD) || 0) > 0 ||
+      (Number(labor.sewerPayUSD) || 0) > 0 ||
+      (Number(labor.materialCostUSD) || 0) > 0
+  );
+}
+
+export function buildSeatCoverFabricationLabor(input: {
+  cutterTechnicianId?: string;
+  cutterName?: string;
+  cutterPayUSD?: number | string;
+  sewerTechnicianId?: string;
+  sewerName?: string;
+  sewerPayUSD?: number | string;
+  materialCostUSD?: number | string;
+  coverSalePriceUSD?: number;
+}): SeatCoverFabricationLabor | undefined {
+  const round2 = (v: number) => Math.max(0, Math.round((Number.isFinite(v) ? v : 0) * 100) / 100);
+  const cutterName = (input.cutterName || '').trim();
+  const sewerName = (input.sewerName || '').trim();
+  const cutterPayUSD = round2(parseFloat(String(input.cutterPayUSD ?? 0).replace(',', '.')) || 0);
+  const sewerPayUSD = round2(parseFloat(String(input.sewerPayUSD ?? 0).replace(',', '.')) || 0);
+  const materialCostUSD = round2(
+    parseFloat(String(input.materialCostUSD ?? 0).replace(',', '.')) || 0
+  );
+
+  if (!cutterName && !sewerName && cutterPayUSD <= 0 && sewerPayUSD <= 0 && materialCostUSD <= 0) {
+    return undefined;
+  }
+
+  const totalCoverCostUSD = round2(materialCostUSD + cutterPayUSD + sewerPayUSD);
+  const coverSalePriceUSD =
+    input.coverSalePriceUSD !== undefined && Number(input.coverSalePriceUSD) > 0
+      ? round2(Number(input.coverSalePriceUSD))
+      : undefined;
+
+  return {
+    ...(input.cutterTechnicianId ? { cutterTechnicianId: input.cutterTechnicianId } : {}),
+    ...(cutterName ? { cutterName } : {}),
+    cutterPayUSD,
+    ...(input.sewerTechnicianId ? { sewerTechnicianId: input.sewerTechnicianId } : {}),
+    ...(sewerName ? { sewerName } : {}),
+    sewerPayUSD,
+    ...(materialCostUSD > 0 ? { materialCostUSD } : {}),
+    totalCoverCostUSD,
+    ...(coverSalePriceUSD !== undefined ? { coverSalePriceUSD } : {}),
+    updatedAt: new Date().toISOString(),
+  };
+}
+
 export type ServiceOrderPaymentStatus = 'PENDIENTE' | 'ABONO' | 'PAGADO';
 
 export interface ServiceOrderPaymentRecord {
@@ -694,6 +801,7 @@ export interface ServiceOrder {
   seatIntakePhoto?: string; // Foto obligatoria de cómo se recibió el asiento (Data URL comprimido)
   seatDeliveryPhoto?: string; // Foto de cómo se entregó el asiento (Data URL comprimido)
   coverProduction?: SeatCoverProductionData; // Datos específicos de fabricación de Solo Forro y seguimiento de envío
+  coverFabricationLabor?: SeatCoverFabricationLabor; // Cortador, cosedor y pagos incluidos dentro del costo del forro
   partsUsed: SaleItem[]; // Repuestos sacados de inventario o agregados (en USD)
   laborCost: number; // Costo total de mano de obra en USD
   servicesList?: ServiceItem[]; // Servicios adicionales y reparaciones detalladas
@@ -1086,10 +1194,14 @@ export interface Technician {
 
 export type ServiceCommissionStatus = 'PENDIENTE' | 'PARCIAL' | 'PAGADO';
 
+export type ServiceCommissionRoleTag = 'GENERAL' | 'CORTE_FORRO' | 'COSTURA_FORRO';
+
 export interface ServiceCommission {
   id: string;
   serviceOrderId?: string;
-  orderNumber: string; // e.g., ORD-2026-0004 o MAN-0001
+  saleId?: string; // ID de venta POS vinculada (ej. venta directa de forro con corte y costura)
+  roleTag?: ServiceCommissionRoleTag; // Distingue comisiones fijas de corte/costura de forro de comisiones generales
+  orderNumber: string; // e.g., ORD-2026-0004 o FACT-2026-0191 o MAN-0001
   technicianId: string;
   technicianName: string;
   technicianPhone?: string;

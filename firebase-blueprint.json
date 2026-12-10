@@ -124,10 +124,11 @@
         "shippingAgency": { "type": "string", "description": "Agencia de encomienda (MRW, ZOOM, TEALCA, DOMESA, etc.)" },
         "shippingNotes": { "type": "string", "description": "Ciudad, agencia destino o referencia del envío" },
         "createdAt": { "type": "string", "description": "Fecha de creación ISO" },
-        "source": { "type": "string", "description": "POS, TIENDA_ONLINE o TAPICERIA" },
+        "source": { "type": "string", "description": "POS, TIENDA_ONLINE, TALLER o TAPICERIA" },
         "serviceOrderId": { "type": "string", "description": "ID de la orden de tapicería/taller vinculada" },
         "serviceOrderNumber": { "type": "string", "description": "Número correlativo de la orden vinculada (ej. ORD-2026-0045)" },
-        "serviceEntryType": { "type": "string", "description": "Tipo de ingreso de la orden vinculada: ASIENTO, FORRO o MOTOCICLETA" }
+        "serviceEntryType": { "type": "string", "description": "Tipo de ingreso de la orden vinculada: ASIENTO, FORRO o MOTOCICLETA" },
+        "coverFabricationLabor": { "type": "object", "description": "Asignación de cortador, cosedor y pagos incluidos dentro del costo del forro de asiento" }
       },
       "required": ["id", "invoiceNumber", "customerName", "total", "bcvRate", "createdAt"]
     },
@@ -148,6 +149,7 @@
         "reportedIssue": { "type": "string", "description": "Falla o solicitud del cliente / trabajo a realizar" },
         "seatIntakePhoto": { "type": "string", "description": "Foto comprimida de cómo se recibió el asiento" },
         "seatDeliveryPhoto": { "type": "string", "description": "Foto comprimida de cómo se entregó el asiento" },
+        "coverFabricationLabor": { "type": "object", "description": "Cortador, cosedor y sus pagos asignados dentro del costo del forro" },
         "totalCost": { "type": "number", "description": "Costo total en USD" },
         "totalCostBs": { "type": "number", "description": "Costo total en Bs." },
         "paymentStatus": { "type": "string", "description": "Estado de pago de la orden: PENDIENTE, ABONO o PAGADO" },
@@ -252,7 +254,9 @@
       "properties": {
         "id": { "type": "string", "description": "ID único de la comisión" },
         "serviceOrderId": { "type": "string", "description": "ID de orden de servicio vinculada" },
-        "orderNumber": { "type": "string", "description": "Número correlativo de la orden" },
+        "saleId": { "type": "string", "description": "ID de venta POS vinculada (cuando el forro se vendió directo en POS)" },
+        "roleTag": { "type": "string", "description": "Tipo de comisión: GENERAL, CORTE_FORRO o COSTURA_FORRO" },
+        "orderNumber": { "type": "string", "description": "Número correlativo de la orden o factura" },
         "technicianId": { "type": "string", "description": "ID del técnico" },
         "technicianName": { "type": "string", "description": "Nombre del técnico" },
         "baseAmountUSD": { "type": "number", "description": "Monto base comisionable en USD" },

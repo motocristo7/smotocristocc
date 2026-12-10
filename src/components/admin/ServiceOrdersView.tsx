@@ -23,6 +23,8 @@ import {
   getServiceOrderPaymentSummary,
   isSeatUpholsteryOrder,
   isSeatCoverOrder,
+  isSeatCoverSaleItem,
+  buildSeatCoverFabricationLabor,
   normalizeMotorcyclePlate,
   isRealMotorcyclePlate,
 } from '../../types';
@@ -43,6 +45,13 @@ import {
   UnifiedMotorcycleRecord,
 } from './WorkshopMotorcyclesPanel';
 import { SeatCoverOrdersPanel } from './SeatCoverOrdersPanel';
+import {
+  SeatCoverLaborSection,
+  SeatCoverLaborSummaryBadge,
+  SeatCoverLaborDraft,
+  EMPTY_SEAT_COVER_LABOR_DRAFT,
+  createSeatCoverLaborDraft,
+} from './SeatCoverLaborSection';
 import {
   normalizeImageUrl,
   isGoogleDriveUrl,
@@ -2593,6 +2602,7 @@ export const ServiceOrdersView: React.FC<ServiceOrdersViewProps> = ({ mode = 'AL
     initialPaymentReference: '',
     initialPaymentNotes: '',
     initialPaymentSyncTreasury: true,
+    coverLabor: { ...EMPTY_SEAT_COVER_LABOR_DRAFT } as SeatCoverLaborDraft,
   };
 
   const [orderForm, setOrderForm] = useState(initialOrderForm);
@@ -2640,6 +2650,7 @@ export const ServiceOrdersView: React.FC<ServiceOrdersViewProps> = ({ mode = 'AL
     selectedParts: [] as SaleItem[],
     servicesList: [] as ServiceItem[],
     laborCost: 0,
+    coverLabor: { ...EMPTY_SEAT_COVER_LABOR_DRAFT } as SeatCoverLaborDraft,
   });
 
   // New Order Services controls
@@ -4101,6 +4112,21 @@ export const ServiceOrdersView: React.FC<ServiceOrdersViewProps> = ({ mode = 'AL
       };
     }
 
+    const coverPartsInNew = orderForm.selectedParts.filter((p) => isSeatCoverSaleItem(p));
+    const coverRefPriceNew =
+      coverPartsInNew.length > 0
+        ? coverPartsInNew.reduce((s, p) => s + p.total, 0)
+        : isSeat
+          ? totalCostUSD
+          : 0;
+    const builtCoverLaborNew =
+      isSeat || coverPartsInNew.length > 0
+        ? buildSeatCoverFabricationLabor({
+            ...orderForm.coverLabor,
+            coverSalePriceUSD: coverRefPriceNew,
+          })
+        : undefined;
+
     const newOrder = createServiceOrder({
       entryType: orderForm.entryType,
       customerId: orderForm.customerId || '',
@@ -4130,6 +4156,7 @@ export const ServiceOrdersView: React.FC<ServiceOrdersViewProps> = ({ mode = 'AL
       seatDeliveryPhoto: orderForm.seatDeliveryPhoto
         ? normalizeImageUrl(orderForm.seatDeliveryPhoto)
         : undefined,
+      coverFabricationLabor: builtCoverLaborNew,
       partsUsed: orderForm.selectedParts,
       servicesList: orderForm.servicesList.length > 0 ? orderForm.servicesList : undefined,
       laborCost: laborTotalUSD,
@@ -4293,6 +4320,7 @@ export const ServiceOrdersView: React.FC<ServiceOrdersViewProps> = ({ mode = 'AL
       selectedParts: (order.partsUsed || []).map((p) => ({ ...p })),
       servicesList: initialServices,
       laborCost: order.laborCost,
+      coverLabor: createSeatCoverLaborDraft(order.coverFabricationLabor),
     });
 
     setEditServiceName('');
@@ -4606,6 +4634,21 @@ export const ServiceOrdersView: React.FC<ServiceOrdersViewProps> = ({ mode = 'AL
       assignedTechnicianPhone: editForm.assignedTechnicianPhone,
     });
 
+    const coverPartsInEdit = editForm.selectedParts.filter((p) => isSeatCoverSaleItem(p));
+    const coverRefPriceEdit =
+      coverPartsInEdit.length > 0
+        ? coverPartsInEdit.reduce((s, p) => s + p.total, 0)
+        : isSeat
+          ? totalCostUSD
+          : 0;
+    const builtCoverLaborEdit =
+      isSeat || coverPartsInEdit.length > 0 || Boolean(editingOrder?.coverFabricationLabor)
+        ? buildSeatCoverFabricationLabor({
+            ...editForm.coverLabor,
+            coverSalePriceUSD: coverRefPriceEdit,
+          })
+        : undefined;
+
     const updated = updateServiceOrder(editForm.id, {
       entryType: editForm.entryType,
       customerId: editForm.customerId || '',
@@ -4630,6 +4673,7 @@ export const ServiceOrdersView: React.FC<ServiceOrdersViewProps> = ({ mode = 'AL
       seatDeliveryPhoto: editForm.seatDeliveryPhoto
         ? normalizeImageUrl(editForm.seatDeliveryPhoto)
         : undefined,
+      coverFabricationLabor: builtCoverLaborEdit,
       status: editForm.status,
       assignedTechnician: assignedTechRecord?.name || editForm.assignedTechnician.trim() || undefined,
       assignedTechnicianId: assignedTechRecord?.id || editForm.assignedTechnicianId || undefined,
@@ -5586,6 +5630,38 @@ export const ServiceOrdersView: React.FC<ServiceOrdersViewProps> = ({ mode = 'AL
                     </div>
                   </div>
                 </div>
+
+                {/* Cortador, Cosedor y Costo del Forro en Órdenes de Tapicería de Asientos */}
+                {(isSeatOrder || order.coverFabricationLabor) && (
+                  <div className="mt-3.5">
+                    {order.coverFabricationLabor ? (
+                      <SeatCoverLaborSummaryBadge
+                        labor={order.coverFabricationLabor}
+                        bcvRate={rate}
+                        coverSalePriceUSD={
+                          order.partsUsed.filter((p) => isSeatCoverSaleItem(p)).reduce((s, p) => s + p.total, 0) ||
+                          order.coverFabricationLabor.coverSalePriceUSD ||
+                          order.totalCost
+                        }
+                        onEditClick={() => handleOpenEditModal(order)}
+                      />
+                    ) : (
+                      <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-xl border border-dashed border-amber-300 bg-amber-50/40 text-xs">
+                        <span className="text-amber-900 font-semibold flex items-center gap-1.5">
+                          <Scissors className="w-3.5 h-3.5 text-amber-600" />
+                          Sin cortador / cosedor asignado en el costo del forro
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => handleOpenEditModal(order)}
+                          className="px-2.5 py-1 bg-amber-600 hover:bg-amber-700 text-white rounded-lg text-[11px] font-bold cursor-pointer shrink-0"
+                        >
+                          Asignar corte y costura
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                )}
 
                 {/* Before & After Photos Strip (Intake & Delivery) */}
                 {(isSeatOrder || order.seatIntakePhoto || order.seatDeliveryPhoto) && (
@@ -6878,6 +6954,37 @@ export const ServiceOrdersView: React.FC<ServiceOrdersViewProps> = ({ mode = 'AL
                 </div>
               </div>
 
+              {/* Corte y Costura del Forro (cuando es Tapicería de Asientos o incluye un forro en repuestos) */}
+              {(orderForm.entryType === 'ASIENTO' ||
+                orderForm.selectedParts.some((p) => isSeatCoverSaleItem(p))) && (() => {
+                const coverParts = orderForm.selectedParts.filter((p) => isSeatCoverSaleItem(p));
+                const coverPrice =
+                  coverParts.length > 0
+                    ? coverParts.reduce((s, p) => s + p.total, 0)
+                    : orderForm.selectedParts.reduce((s, p) => s + p.total, 0) +
+                      (orderForm.servicesList.length > 0
+                        ? orderForm.servicesList.reduce((s, srv) => s + srv.cost, 0)
+                        : Number(orderForm.laborCostUSD) || 0);
+                const suggestedMatCost = coverParts.reduce((sum, part) => {
+                  const prod = products.find((pr) => pr.id === part.productId);
+                  return sum + (Number(prod?.costPrice) || 0) * part.quantity;
+                }, 0);
+                return (
+                  <div className="pb-3 border-b border-slate-200">
+                    <SeatCoverLaborSection
+                      value={orderForm.coverLabor}
+                      onChange={(next) =>
+                        setOrderForm((prev) => ({ ...prev, coverLabor: next }))
+                      }
+                      technicians={technicians}
+                      bcvRate={rate}
+                      coverSalePriceUSD={coverPrice}
+                      suggestedMaterialCostUSD={suggestedMatCost}
+                    />
+                  </div>
+                );
+              })()}
+
               {/* Initial Payment Status (Pendiente / Dejó Abono / Pagado Total) — Shared for Motocicleta & Asiento */}
               {(() => {
                 const draftTotalUSD =
@@ -7785,6 +7892,37 @@ export const ServiceOrdersView: React.FC<ServiceOrdersViewProps> = ({ mode = 'AL
                   </div>
                 )}
               </div>
+
+              {/* Corte y Costura del Forro (Edición de Tapicería de Asientos o con forro en repuestos) */}
+              {(editForm.entryType === 'ASIENTO' ||
+                editForm.selectedParts.some((p) => isSeatCoverSaleItem(p))) && (() => {
+                const coverParts = editForm.selectedParts.filter((p) => isSeatCoverSaleItem(p));
+                const coverPrice =
+                  coverParts.length > 0
+                    ? coverParts.reduce((s, p) => s + p.total, 0)
+                    : editForm.selectedParts.reduce((s, p) => s + p.total, 0) +
+                      (editForm.servicesList.length > 0
+                        ? editForm.servicesList.reduce((s, srv) => s + srv.cost, 0)
+                        : Number(editForm.laborCost) || 0);
+                const suggestedMatCost = coverParts.reduce((sum, part) => {
+                  const prod = products.find((pr) => pr.id === part.productId);
+                  return sum + (Number(prod?.costPrice) || 0) * part.quantity;
+                }, 0);
+                return (
+                  <div className="pt-5 pb-5 border-b border-slate-200">
+                    <SeatCoverLaborSection
+                      value={editForm.coverLabor}
+                      onChange={(next) =>
+                        setEditForm((prev) => ({ ...prev, coverLabor: next }))
+                      }
+                      technicians={technicians}
+                      bcvRate={rate}
+                      coverSalePriceUSD={coverPrice}
+                      suggestedMaterialCostUSD={suggestedMatCost}
+                    />
+                  </div>
+                );
+              })()}
 
               {/* SECTION 3: Datos de la Moto y Cliente */}
               <div className="space-y-4 pt-5">

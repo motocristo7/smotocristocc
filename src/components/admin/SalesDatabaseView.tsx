@@ -14,6 +14,8 @@ import {
   SaleCreditStatus,
   isSaleWithCredit,
   isUpholsterySale,
+  isMechanicWorkshopSale,
+  isWorkshopSale,
 } from '../../types';
 import {
   formatUSD,
@@ -29,6 +31,7 @@ import {
   shouldDeferPosSettlementToNextDay7am,
 } from '../../utils/treasurySettlement';
 import { RecordCreditPaymentModal } from '../modals/RecordCreditPaymentModal';
+import { SeatCoverLaborSummaryBadge } from './SeatCoverLaborSection';
 import {
   FileText,
   Search,
@@ -62,7 +65,25 @@ import {
   Minus,
   ArrowLeftRight,
   Scissors,
+  Wrench,
+  Store,
 } from 'lucide-react';
+
+function getVenezuelaYmd(input?: string | Date): string {
+  try {
+    const d = input instanceof Date ? input : input ? new Date(input) : new Date();
+    if (Number.isNaN(d.getTime())) return '';
+    return new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'America/Caracas',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    }).format(d);
+  } catch {
+    const fallback = input instanceof Date ? input : new Date();
+    return Number.isNaN(fallback.getTime()) ? '' : fallback.toISOString().split('T')[0];
+  }
+}
 
 const ALL_PAYMENT_METHODS: { value: PaymentMethod; label: string }[] = [
   { value: 'Dólares Efectivo (USD)', label: 'Dólares Efectivo (USD)' },
@@ -202,7 +223,7 @@ export const SalesDatabaseView: React.FC = () => {
   const [dateFilter, setDateFilter] = useState<'ALL' | 'TODAY' | 'WEEK' | 'MONTH'>('ALL');
   const [sellerFilter, setSellerFilter] = useState<string>('ALL');
   const [paymentMethodFilter, setPaymentMethodFilter] = useState<'ALL' | PaymentMethod>('ALL');
-  const [upholsteryOnlyFilter, setUpholsteryOnlyFilter] = useState<boolean>(false);
+  const [originFilter, setOriginFilter] = useState<'ALL' | 'POS' | 'TALLER' | 'TAPICERIA'>('ALL');
   const [selectedSaleDetail, setSelectedSaleDetail] = useState<Sale | null>(null);
 
   // Modal para registrar abono (en Bolívares o Divisas)
@@ -276,7 +297,7 @@ export const SalesDatabaseView: React.FC = () => {
     if (!isDeferred || sale.creditStatus === 'PAGADO' || !sale.creditDueDate) {
       return false;
     }
-    const today = new Date().toISOString().split('T')[0];
+    const today = getVenezuelaYmd();
     return sale.creditDueDate < today;
   };
 
@@ -319,7 +340,7 @@ export const SalesDatabaseView: React.FC = () => {
   // Base filtered sales (all filters except paymentMethodFilter, so payment method counts reflect active filters)
   const baseFilteredSales = useMemo(() => {
     const today = new Date();
-    const todayStr = today.toISOString().split('T')[0];
+    const todayStr = getVenezuelaYmd(today);
 
     const weekAgo = new Date();
     weekAgo.setDate(today.getDate() - 7);
@@ -358,9 +379,9 @@ export const SalesDatabaseView: React.FC = () => {
         if (creditStatusFilter === 'OVERDUE' && !isSaleOverdue(sale)) return false;
       }
 
-      // Date filter
+      // Date filter (Venezuela local date for "Hoy")
       if (dateFilter === 'TODAY') {
-        const saleDateStr = sale.createdAt ? sale.createdAt.split('T')[0] : '';
+        const saleDateStr = sale.createdAt ? getVenezuelaYmd(sale.createdAt) : '';
         if (saleDateStr !== todayStr) return false;
       } else if (dateFilter === 'WEEK') {
         if (!sale.createdAt || sale.createdAt < weekAgoStr) return false;
@@ -368,8 +389,10 @@ export const SalesDatabaseView: React.FC = () => {
         if (!sale.createdAt || sale.createdAt < monthAgoStr) return false;
       }
 
-      // Upholstery-only filter
-      if (upholsteryOnlyFilter && !isUpholsterySale(sale)) return false;
+      // Origin / Channel filter
+      if (originFilter === 'POS' && isWorkshopSale(sale)) return false;
+      if (originFilter === 'TALLER' && !isMechanicWorkshopSale(sale)) return false;
+      if (originFilter === 'TAPICERIA' && !isUpholsterySale(sale)) return false;
 
       // Search term
       if (searchTerm.trim()) {
@@ -387,6 +410,12 @@ export const SalesDatabaseView: React.FC = () => {
             'tapicería'.includes(q) ||
             'asiento'.includes(q) ||
             'forro'.includes(q));
+        const matchesMechanicKeyword =
+          isMechanicWorkshopSale(sale) &&
+          ('taller'.includes(q) ||
+            'mecanica'.includes(q) ||
+            'mecánica'.includes(q) ||
+            'moto'.includes(q));
         const matchesItem = sale.items.some((i) => i.name.toLowerCase().includes(q) || (i.sku || '').toLowerCase().includes(q));
         const matchesPaymentMethod =
           (sale.paymentMethod || '').toLowerCase().includes(q) ||
@@ -401,6 +430,7 @@ export const SalesDatabaseView: React.FC = () => {
           !matchesOrderRef &&
           !matchesNotes &&
           !matchesUpholsteryKeyword &&
+          !matchesMechanicKeyword &&
           !matchesItem &&
           !matchesPaymentMethod
         ) {
@@ -410,7 +440,7 @@ export const SalesDatabaseView: React.FC = () => {
 
       return true;
     });
-  }, [sales, conditionFilter, sellerFilter, creditStatusFilter, dateFilter, searchTerm, upholsteryOnlyFilter]);
+  }, [sales, conditionFilter, sellerFilter, creditStatusFilter, dateFilter, searchTerm, originFilter]);
 
   // Counts per payment method within the current non-method filters
   const paymentMethodCounts = useMemo(() => {
@@ -432,10 +462,13 @@ export const SalesDatabaseView: React.FC = () => {
     return counts;
   }, [baseFilteredSales]);
 
-  // Final filtered sales (including payment method filter)
+  // Final filtered sales (including payment method filter, always sorted newest first)
   const filteredSales = useMemo(() => {
-    if (paymentMethodFilter === 'ALL') return baseFilteredSales;
-    return baseFilteredSales.filter((sale) => saleMatchesPaymentMethod(sale, paymentMethodFilter));
+    const list =
+      paymentMethodFilter === 'ALL'
+        ? baseFilteredSales
+        : baseFilteredSales.filter((sale) => saleMatchesPaymentMethod(sale, paymentMethodFilter));
+    return [...list].sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
   }, [baseFilteredSales, paymentMethodFilter]);
 
   // Collected total for the active payment method filter (excluding voided sales)
@@ -461,7 +494,7 @@ export const SalesDatabaseView: React.FC = () => {
     dateFilter !== 'ALL' ||
     sellerFilter !== 'ALL' ||
     paymentMethodFilter !== 'ALL' ||
-    upholsteryOnlyFilter;
+    originFilter !== 'ALL';
 
   const clearAllFilters = () => {
     setSearchTerm('');
@@ -470,7 +503,7 @@ export const SalesDatabaseView: React.FC = () => {
     setDateFilter('ALL');
     setSellerFilter('ALL');
     setPaymentMethodFilter('ALL');
-    setUpholsteryOnlyFilter(false);
+    setOriginFilter('ALL');
   };
 
   // Overall statistics
@@ -495,6 +528,12 @@ export const SalesDatabaseView: React.FC = () => {
 
     const mixtoSales = sales.filter((s) => s.paymentType === 'MIXTO');
     const mixtoTotalUSD = mixtoSales.reduce((sum, s) => sum + s.total, 0);
+
+    const posSales = sales.filter((s) => !isWorkshopSale(s));
+    const posTotalUSD = posSales.reduce((sum, s) => sum + s.total, 0);
+
+    const mechanicSales = sales.filter((s) => isMechanicWorkshopSale(s));
+    const mechanicTotalUSD = mechanicSales.reduce((sum, s) => sum + s.total, 0);
 
     const upholsterySales = sales.filter((s) => isUpholsterySale(s));
     const upholsteryTotalUSD = upholsterySales.reduce((sum, s) => sum + s.total, 0);
@@ -521,6 +560,10 @@ export const SalesDatabaseView: React.FC = () => {
       mlCount: mlSales.length,
       mlTotalUSD,
       mlCommissionsUSD,
+      posCount: posSales.length,
+      posTotalUSD,
+      mechanicCount: mechanicSales.length,
+      mechanicTotalUSD,
       upholsteryCount: upholsterySales.length,
       upholsteryTotalUSD,
       overdueCount,
@@ -1412,7 +1455,7 @@ export const SalesDatabaseView: React.FC = () => {
             Base de Datos & Historial de Ventas
           </h1>
           <p className="text-xs text-slate-500">
-            Registro permanente de todas las facturas emitidas (Contado, Crédito, Apartado y MercadoLibre) con montos en USD y Bolívares al BCV.
+            Registro unificado de todos los ingresos: Punto de Venta, Tienda Online, Taller de Mecánica y Tapicería de Asientos (USD y Bolívares al BCV).
           </p>
         </div>
 
@@ -1540,7 +1583,7 @@ export const SalesDatabaseView: React.FC = () => {
               type="text"
               value={searchTerm}
               onChange={(e) => setSearchTerm(e.target.value)}
-              placeholder="Buscar por N° factura (ej. FACT-2026-0101), cliente, teléfono, cédula o repuesto..."
+              placeholder="Buscar por N° factura u orden (FACT-..., ORD-...), cliente, teléfono, cédula, taller o repuesto..."
               className="w-full pl-10 pr-8 py-2 text-xs rounded-xl border border-slate-200 bg-slate-50 focus:bg-white focus:outline-hidden focus:border-amber-500 font-medium"
             />
             {searchTerm && (
@@ -1635,20 +1678,68 @@ export const SalesDatabaseView: React.FC = () => {
               <Package className="w-3.5 h-3.5" />
               <span>MercadoLibre ({stats.mlCount})</span>
             </button>
+          </div>
+        </div>
 
+        {/* Origen / Canal de Ingreso Filter */}
+        <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-100 text-xs">
+          <div className="flex items-center gap-1.5 flex-wrap">
+            <span className="text-[11px] font-semibold text-slate-500">Origen:</span>
             <button
               type="button"
-              onClick={() => setUpholsteryOnlyFilter((prev) => !prev)}
-              className={`px-3 py-2 rounded-xl font-bold transition-all cursor-pointer whitespace-nowrap flex items-center gap-1.5 ${
-                upholsteryOnlyFilter
+              onClick={() => setOriginFilter('ALL')}
+              className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition-colors cursor-pointer ${
+                originFilter === 'ALL'
+                  ? 'bg-slate-900 text-white'
+                  : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+              }`}
+            >
+              Todos los canales ({sales.length})
+            </button>
+            <button
+              type="button"
+              onClick={() => setOriginFilter(originFilter === 'POS' ? 'ALL' : 'POS')}
+              className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition-colors cursor-pointer inline-flex items-center gap-1 ${
+                originFilter === 'POS'
+                  ? 'bg-amber-600 text-white shadow-2xs'
+                  : 'bg-amber-50 text-amber-900 border border-amber-200 hover:bg-amber-100'
+              }`}
+              title="Ventas de mostrador (POS) y tienda online"
+            >
+              <Store className="w-3 h-3" />
+              <span>Punto de Venta / Online ({stats.posCount})</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setOriginFilter(originFilter === 'TALLER' ? 'ALL' : 'TALLER')}
+              className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition-colors cursor-pointer inline-flex items-center gap-1 ${
+                originFilter === 'TALLER'
+                  ? 'bg-blue-700 text-white shadow-2xs'
+                  : 'bg-blue-50 text-blue-800 border border-blue-200 hover:bg-blue-100'
+              }`}
+              title="Órdenes de servicio del Taller de Mecánica"
+            >
+              <Wrench className="w-3 h-3" />
+              <span>Taller Mecánica ({stats.mechanicCount})</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setOriginFilter(originFilter === 'TAPICERIA' ? 'ALL' : 'TAPICERIA')}
+              className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition-colors cursor-pointer inline-flex items-center gap-1 ${
+                originFilter === 'TAPICERIA'
                   ? 'bg-purple-700 text-white shadow-2xs'
                   : 'bg-purple-50 text-purple-800 border border-purple-200 hover:bg-purple-100'
               }`}
-              title="Filtrar trabajos de Tapicería de Asientos y Solo Forro"
+              title="Trabajos de Tapicería de Asientos y Solo Forro"
             >
-              <Scissors className="w-3.5 h-3.5" />
+              <Scissors className="w-3 h-3" />
               <span>Tapicería ({stats.upholsteryCount})</span>
             </button>
+          </div>
+          <div className="flex items-center gap-3 text-[11px] font-mono text-slate-500">
+            <span>POS: <strong className="text-slate-800">{formatUSD(stats.posTotalUSD)}</strong></span>
+            <span>Mecánica: <strong className="text-blue-800">{formatUSD(stats.mechanicTotalUSD)}</strong></span>
+            <span>Tapicería: <strong className="text-purple-800">{formatUSD(stats.upholsteryTotalUSD)}</strong></span>
           </div>
         </div>
 
@@ -1887,6 +1978,12 @@ export const SalesDatabaseView: React.FC = () => {
                                 ? 'Tapicería · Solo Forro'
                                 : 'Tapicería · Asiento'}
                             </span>
+                          </span>
+                        )}
+                        {isMechanicWorkshopSale(sale) && (
+                          <span className="inline-flex items-center gap-1 px-1.5 py-0.5 mt-0.5 rounded bg-blue-100 text-blue-800 border border-blue-200 text-[10px] font-bold">
+                            <Wrench className="w-2.5 h-2.5 shrink-0" />
+                            <span>Taller · Mecánica</span>
                           </span>
                         )}
                         <span className="text-[10px] text-slate-500 block font-mono mt-0.5">
@@ -2406,6 +2503,18 @@ export const SalesDatabaseView: React.FC = () => {
                   ))}
                 </div>
               </div>
+
+              {/* Costo Interno del Forro (Corte y Costura) */}
+              {selectedSaleDetail.coverFabricationLabor && (
+                <SeatCoverLaborSummaryBadge
+                  labor={selectedSaleDetail.coverFabricationLabor}
+                  bcvRate={selectedSaleDetail.bcvRate || rate}
+                  coverSalePriceUSD={
+                    selectedSaleDetail.coverFabricationLabor.coverSalePriceUSD ||
+                    selectedSaleDetail.total
+                  }
+                />
+              )}
 
               {/* Totales */}
               <div className="bg-slate-950 text-white p-4 rounded-xl space-y-1.5 font-mono">

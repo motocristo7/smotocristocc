@@ -1352,6 +1352,16 @@ export const CommissionsView: React.FC = () => {
                           <span className="font-semibold text-slate-800 block truncate">
                             {comm.motorcycleLabel}
                           </span>
+                          {comm.roleTag === 'CORTE_FORRO' && (
+                            <span className="inline-flex items-center px-1.5 py-0.5 rounded bg-amber-100 text-amber-900 border border-amber-300 text-[10px] font-bold mb-0.5">
+                              Corte de Forro · Costo Forro
+                            </span>
+                          )}
+                          {comm.roleTag === 'COSTURA_FORRO' && (
+                            <span className="inline-flex items-center px-1.5 py-0.5 rounded bg-orange-100 text-orange-900 border border-orange-300 text-[10px] font-bold mb-0.5">
+                              Costura de Forro · Costo Forro
+                            </span>
+                          )}
                           <span className="text-[11px] text-slate-500 line-clamp-1">
                             {comm.serviceDescription}
                           </span>

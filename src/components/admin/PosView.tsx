@@ -16,7 +16,14 @@ import {
   ProductCategory,
   OpenAccount,
   Sale,
+  isSeatCoverSaleItem,
+  buildSeatCoverFabricationLabor,
 } from '../../types';
+import {
+  SeatCoverLaborSection,
+  SeatCoverLaborDraft,
+  EMPTY_SEAT_COVER_LABOR_DRAFT,
+} from './SeatCoverLaborSection';
 import { formatUSD, formatBs, buildInvoiceWhatsAppMessage, buildMercadoLibreDebtWhatsAppMessage } from '../../utils/whatsapp';
 import {
   OpenAccountsPanel,
@@ -111,6 +118,7 @@ export const PosView: React.FC = () => {
     categories: productCategories,
     addCategory,
     customers,
+    technicians,
     createSale,
     addProduct,
     updateProduct,
@@ -134,6 +142,9 @@ export const PosView: React.FC = () => {
   const [selectedCategory, setSelectedCategory] = useState<string>('all');
   const [posCart, setPosCart] = useState<PosCartItem[]>([]);
   const [qtyDrafts, setQtyDrafts] = useState<Record<string, string>>({});
+  const [posCoverLabor, setPosCoverLabor] = useState<SeatCoverLaborDraft>(
+    EMPTY_SEAT_COVER_LABOR_DRAFT
+  );
 
   // On-demand recent invoices modal state (never preloaded when opening POS)
   const [isRecentInvoicesOpen, setIsRecentInvoicesOpen] = useState(false);
@@ -1334,6 +1345,14 @@ export const PosView: React.FC = () => {
         shippingState: hasShipping && shippingCostUSD > 0 ? shippingState : undefined,
         shippingAgency: hasShipping && shippingCostUSD > 0 ? shippingAgency : undefined,
         shippingNotes: hasShipping && shippingCostUSD > 0 && shippingNotes.trim() ? shippingNotes.trim() : undefined,
+        coverFabricationLabor: posCart.some((item) => isSeatCoverSaleItem(item.product))
+          ? buildSeatCoverFabricationLabor({
+              ...posCoverLabor,
+              coverSalePriceUSD: posCart
+                .filter((item) => isSeatCoverSaleItem(item.product))
+                .reduce((sum, item) => sum + getItemEffectivePrice(item) * item.quantity, 0),
+            })
+          : undefined,
       });
 
       // If MercadoLibre, prepare notification of accumulated debt for the owner
@@ -1350,6 +1369,7 @@ export const PosView: React.FC = () => {
 
       // Reset POS form
       setPosCart([]);
+      setPosCoverLabor(EMPTY_SEAT_COVER_LABOR_DRAFT);
       setSelectedCustomerId('');
       setCustomerName('');
       setCustomerPhone('');
@@ -4527,6 +4547,33 @@ export const PosView: React.FC = () => {
                   )}
                 </>
               ))}
+
+              {/* Corte y Costura del Forro (aparece automáticamente cuando hay un forro en el carrito POS) */}
+              {!isOpenAccountMode &&
+                posCart.some((item) => isSeatCoverSaleItem(item.product)) && (() => {
+                  const coverCartItems = posCart.filter((item) =>
+                    isSeatCoverSaleItem(item.product)
+                  );
+                  const coverPrice = coverCartItems.reduce(
+                    (sum, item) => sum + getItemEffectivePrice(item) * item.quantity,
+                    0
+                  );
+                  const suggestedMatCost = coverCartItems.reduce(
+                    (sum, item) => sum + (Number(item.product.costPrice) || 0) * item.quantity,
+                    0
+                  );
+                  return (
+                    <SeatCoverLaborSection
+                      compact
+                      value={posCoverLabor}
+                      onChange={setPosCoverLabor}
+                      technicians={technicians}
+                      bcvRate={rate}
+                      coverSalePriceUSD={coverPrice}
+                      suggestedMaterialCostUSD={suggestedMatCost}
+                    />
+                  );
+                })()}
 
               <div>
                 <input

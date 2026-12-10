@@ -1104,19 +1104,19 @@ export const Storefront: React.FC<StorefrontProps> = ({ onOpenCart }) => {
                   </div>
 
                   {/* Compact Content + Compatibility + Price + Wholesale + Actions */}
-                  <div className="p-2 sm:p-2.5 flex-1 flex flex-col gap-1">
+                  <div className="p-2.5 sm:p-3 flex-1 flex flex-col gap-1.5">
                     <div>
                       <h3
                         onClick={() => openProductDetailModal(product, activeIdx)}
                         title={product.name}
-                        className="font-bold text-slate-900 text-xs sm:text-[13px] leading-tight line-clamp-2 hover:text-amber-600 cursor-pointer transition-colors"
+                        className="font-bold text-slate-900 text-[15px] sm:text-base leading-snug line-clamp-2 hover:text-amber-600 cursor-pointer transition-colors"
                       >
                         {product.name}
                       </h3>
                       {compatibilityText && (
                         <p
                           title={`Compatible con: ${compatibilityText}`}
-                          className="mt-0.5 text-[11px] text-slate-600 leading-tight truncate"
+                          className="mt-1 text-xs sm:text-sm text-slate-600 leading-snug line-clamp-2"
                         >
                           <span className="font-semibold text-slate-500">Para:</span>{' '}
                           {compatibilityText}
@@ -1125,9 +1125,9 @@ export const Storefront: React.FC<StorefrontProps> = ({ onOpenCart }) => {
                       {formatProductWeight(product) && (
                         <p
                           title={`Peso aproximado: ${formatProductWeight(product)}`}
-                          className="mt-0.5 inline-flex items-center gap-1 text-[10px] sm:text-[11px] font-medium text-slate-600 leading-tight"
+                          className="mt-1 inline-flex items-center gap-1 text-xs sm:text-[13px] font-medium text-slate-600 leading-snug"
                         >
-                          <Scale className="w-3 h-3 text-sky-600 shrink-0" />
+                          <Scale className="w-3.5 h-3.5 text-sky-600 shrink-0" />
                           <span>
                             Peso:{' '}
                             <strong className="font-mono font-semibold text-slate-800">

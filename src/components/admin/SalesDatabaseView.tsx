@@ -13,6 +13,7 @@ import {
   SaleSplitCondition,
   SaleCreditStatus,
   isSaleWithCredit,
+  isUpholsterySale,
 } from '../../types';
 import {
   formatUSD,
@@ -60,6 +61,7 @@ import {
   Layers,
   Minus,
   ArrowLeftRight,
+  Scissors,
 } from 'lucide-react';
 
 const ALL_PAYMENT_METHODS: { value: PaymentMethod; label: string }[] = [
@@ -200,6 +202,7 @@ export const SalesDatabaseView: React.FC = () => {
   const [dateFilter, setDateFilter] = useState<'ALL' | 'TODAY' | 'WEEK' | 'MONTH'>('ALL');
   const [sellerFilter, setSellerFilter] = useState<string>('ALL');
   const [paymentMethodFilter, setPaymentMethodFilter] = useState<'ALL' | PaymentMethod>('ALL');
+  const [upholsteryOnlyFilter, setUpholsteryOnlyFilter] = useState<boolean>(false);
   const [selectedSaleDetail, setSelectedSaleDetail] = useState<Sale | null>(null);
 
   // Modal para registrar abono (en Bolívares o Divisas)
@@ -365,6 +368,9 @@ export const SalesDatabaseView: React.FC = () => {
         if (!sale.createdAt || sale.createdAt < monthAgoStr) return false;
       }
 
+      // Upholstery-only filter
+      if (upholsteryOnlyFilter && !isUpholsterySale(sale)) return false;
+
       // Search term
       if (searchTerm.trim()) {
         const q = searchTerm.toLowerCase().trim();
@@ -373,6 +379,14 @@ export const SalesDatabaseView: React.FC = () => {
         const matchesPhone = sale.customerPhone.toLowerCase().includes(q);
         const matchesDoc = (sale.customerDocument || '').toLowerCase().includes(q);
         const matchesSeller = (sale.soldByUserName || '').toLowerCase().includes(q);
+        const matchesOrderRef = (sale.serviceOrderNumber || '').toLowerCase().includes(q);
+        const matchesNotes = (sale.notes || '').toLowerCase().includes(q);
+        const matchesUpholsteryKeyword =
+          isUpholsterySale(sale) &&
+          ('tapiceria'.includes(q) ||
+            'tapicería'.includes(q) ||
+            'asiento'.includes(q) ||
+            'forro'.includes(q));
         const matchesItem = sale.items.some((i) => i.name.toLowerCase().includes(q) || (i.sku || '').toLowerCase().includes(q));
         const matchesPaymentMethod =
           (sale.paymentMethod || '').toLowerCase().includes(q) ||
@@ -384,6 +398,9 @@ export const SalesDatabaseView: React.FC = () => {
           !matchesPhone &&
           !matchesDoc &&
           !matchesSeller &&
+          !matchesOrderRef &&
+          !matchesNotes &&
+          !matchesUpholsteryKeyword &&
           !matchesItem &&
           !matchesPaymentMethod
         ) {
@@ -393,7 +410,7 @@ export const SalesDatabaseView: React.FC = () => {
 
       return true;
     });
-  }, [sales, conditionFilter, sellerFilter, creditStatusFilter, dateFilter, searchTerm]);
+  }, [sales, conditionFilter, sellerFilter, creditStatusFilter, dateFilter, searchTerm, upholsteryOnlyFilter]);
 
   // Counts per payment method within the current non-method filters
   const paymentMethodCounts = useMemo(() => {
@@ -443,7 +460,8 @@ export const SalesDatabaseView: React.FC = () => {
     creditStatusFilter !== 'ALL' ||
     dateFilter !== 'ALL' ||
     sellerFilter !== 'ALL' ||
-    paymentMethodFilter !== 'ALL';
+    paymentMethodFilter !== 'ALL' ||
+    upholsteryOnlyFilter;
 
   const clearAllFilters = () => {
     setSearchTerm('');
@@ -452,6 +470,7 @@ export const SalesDatabaseView: React.FC = () => {
     setDateFilter('ALL');
     setSellerFilter('ALL');
     setPaymentMethodFilter('ALL');
+    setUpholsteryOnlyFilter(false);
   };
 
   // Overall statistics
@@ -477,6 +496,9 @@ export const SalesDatabaseView: React.FC = () => {
     const mixtoSales = sales.filter((s) => s.paymentType === 'MIXTO');
     const mixtoTotalUSD = mixtoSales.reduce((sum, s) => sum + s.total, 0);
 
+    const upholsterySales = sales.filter((s) => isUpholsterySale(s));
+    const upholsteryTotalUSD = upholsterySales.reduce((sum, s) => sum + s.total, 0);
+
     const overdueCount = sales.filter((s) => isSaleWithCredit(s) && isSaleOverdue(s)).length;
 
     return {
@@ -499,6 +521,8 @@ export const SalesDatabaseView: React.FC = () => {
       mlCount: mlSales.length,
       mlTotalUSD,
       mlCommissionsUSD,
+      upholsteryCount: upholsterySales.length,
+      upholsteryTotalUSD,
       overdueCount,
     };
   }, [sales, rate]);
@@ -1611,6 +1635,20 @@ export const SalesDatabaseView: React.FC = () => {
               <Package className="w-3.5 h-3.5" />
               <span>MercadoLibre ({stats.mlCount})</span>
             </button>
+
+            <button
+              type="button"
+              onClick={() => setUpholsteryOnlyFilter((prev) => !prev)}
+              className={`px-3 py-2 rounded-xl font-bold transition-all cursor-pointer whitespace-nowrap flex items-center gap-1.5 ${
+                upholsteryOnlyFilter
+                  ? 'bg-purple-700 text-white shadow-2xs'
+                  : 'bg-purple-50 text-purple-800 border border-purple-200 hover:bg-purple-100'
+              }`}
+              title="Filtrar trabajos de Tapicería de Asientos y Solo Forro"
+            >
+              <Scissors className="w-3.5 h-3.5" />
+              <span>Tapicería ({stats.upholsteryCount})</span>
+            </button>
           </div>
         </div>
 
@@ -1841,7 +1879,17 @@ export const SalesDatabaseView: React.FC = () => {
                         <span className="font-mono font-bold text-slate-900 block group-hover:text-amber-600 transition-colors">
                           {sale.invoiceNumber}
                         </span>
-                        <span className="text-[10px] text-slate-500 block font-mono">
+                        {isUpholsterySale(sale) && (
+                          <span className="inline-flex items-center gap-1 px-1.5 py-0.5 mt-0.5 rounded bg-purple-100 text-purple-800 border border-purple-200 text-[10px] font-bold">
+                            <Scissors className="w-2.5 h-2.5 shrink-0" />
+                            <span>
+                              {sale.serviceEntryType === 'FORRO'
+                                ? 'Tapicería · Solo Forro'
+                                : 'Tapicería · Asiento'}
+                            </span>
+                          </span>
+                        )}
+                        <span className="text-[10px] text-slate-500 block font-mono mt-0.5">
                           {new Date(sale.createdAt).toLocaleDateString('es-VE', {
                             day: '2-digit',
                             month: 'short',

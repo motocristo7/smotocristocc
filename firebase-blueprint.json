@@ -124,7 +124,10 @@
         "shippingAgency": { "type": "string", "description": "Agencia de encomienda (MRW, ZOOM, TEALCA, DOMESA, etc.)" },
         "shippingNotes": { "type": "string", "description": "Ciudad, agencia destino o referencia del envío" },
         "createdAt": { "type": "string", "description": "Fecha de creación ISO" },
-        "source": { "type": "string", "description": "POS o TIENDA_ONLINE" }
+        "source": { "type": "string", "description": "POS, TIENDA_ONLINE o TAPICERIA" },
+        "serviceOrderId": { "type": "string", "description": "ID de la orden de tapicería/taller vinculada" },
+        "serviceOrderNumber": { "type": "string", "description": "Número correlativo de la orden vinculada (ej. ORD-2026-0045)" },
+        "serviceEntryType": { "type": "string", "description": "Tipo de ingreso de la orden vinculada: ASIENTO, FORRO o MOTOCICLETA" }
       },
       "required": ["id", "invoiceNumber", "customerName", "total", "bcvRate", "createdAt"]
     },

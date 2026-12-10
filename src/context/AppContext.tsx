@@ -8,9 +8,12 @@ import {
   isRealMotorcyclePlate,
   Sale,
   ServiceOrder,
+  ServiceOrderEntryType,
   ServiceOrderPaymentStatus,
   ServiceOrderPaymentRecord,
   getServiceOrderPaymentSummary,
+  isSeatUpholsteryOrder,
+  isSeatCoverOrder,
   OnlineOrder,
   ShippingAgency,
   ShipmentTrackingInfo,
@@ -2165,6 +2168,7 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
   const [serviceOrders, setServiceOrders] = useState<ServiceOrder[]>(() => []);
   const [workshopLookupRequested, setWorkshopLookupRequested] = useState<boolean>(false);
   const [isWorkshopOrdersLoaded, setIsWorkshopOrdersLoaded] = useState<boolean>(false);
+  const backfilledUpholsterySaleIdsRef = useRef<Set<string>>(new Set());
   const ensureWorkshopLookupLoaded = () => {
     setWorkshopLookupRequested(true);
   };
@@ -8141,6 +8145,10 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
     });
     syncSaleWithRetry(updatedSale);
 
+    if (updatedSale.serviceOrderId) {
+      mirrorSalePaymentToLinkedServiceOrder(updatedSale, paymentRecord);
+    }
+
     return { updatedSale, paymentRecord, totalCustomerDebtAfterUSD };
   };
 
@@ -8358,6 +8366,12 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
         console.warn('Error registrando abono general en servidor:', err);
       });
       syncSaleWithRetry(updatedSale);
+    });
+
+    allocations.forEach((alloc) => {
+      if (alloc.sale.serviceOrderId) {
+        mirrorSalePaymentToLinkedServiceOrder(alloc.sale, alloc.paymentRecord);
+      }
     });
 
     const totalCustomerDebtBeforeUSD = totalPendingCents / 100;
@@ -8974,6 +8988,342 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
 
   const mercadolibreDebtBs = mercadolibreDebtUSD * settings.bcvRate;
 
+  // --- Sincronización automática: Trabajos de Tapicería (Asientos y Solo Forro) -> Base de Datos de Ventas ---
+  const buildSaleFromUpholsteryOrder = (
+    order: ServiceOrder,
+    existingSale?: Sale
+  ): Sale => {
+    const rate = order.bcvRate || existingSale?.bcvRate || settingsRef.current.bcvRate || 1;
+    const totalUSD = Math.max(0, Math.round((Number(order.totalCost) || 0) * 100) / 100);
+    const totalBs =
+      order.totalCostBs && order.totalCostBs > 0
+        ? Math.round(order.totalCostBs * 100) / 100
+        : Math.round(totalUSD * rate * 100) / 100;
+    const isCover = isSeatCoverOrder(order);
+    const paySummary = getServiceOrderPaymentSummary(order, rate);
+    const orderPayments = Array.isArray(order.payments) ? order.payments : [];
+    const lastPayment = orderPayments.length > 0 ? orderPayments[orderPayments.length - 1] : undefined;
+
+    const serviceItems: SaleItem[] =
+      Array.isArray(order.servicesList) && order.servicesList.length > 0
+        ? order.servicesList.map((srv) => {
+            const cost = Math.max(0, Math.round((Number(srv.cost) || 0) * 100) / 100);
+            return {
+              name: srv.name || 'Trabajo de Tapicería',
+              category: 'Tapicería y Asientos',
+              quantity: 1,
+              unitPrice: cost,
+              total: cost,
+              isService: true,
+            };
+          })
+        : [];
+
+    const partItems: SaleItem[] = Array.isArray(order.partsUsed)
+      ? order.partsUsed.map((p) => ({ ...p }))
+      : [];
+
+    let items: SaleItem[] = [...serviceItems, ...partItems];
+    if (items.length === 0) {
+      const qty = isCover ? Math.max(1, Number(order.coverProduction?.quantity) || 1) : 1;
+      const unitPrice = qty > 0 ? Math.round((totalUSD / qty) * 100) / 100 : totalUSD;
+      const fallbackName = isCover
+        ? `Fabricación Solo Forro · ${order.coverProduction?.coverModel || order.motorcycle?.model || 'Asiento'}`
+        : `Tapicería de Asiento · ${order.motorcycle?.model || order.reportedIssue || 'Trabajo de tapicería'}`;
+      items = [
+        {
+          name: fallbackName,
+          category: 'Tapicería y Asientos',
+          quantity: qty,
+          unitPrice,
+          total: totalUSD,
+          isService: true,
+        },
+      ];
+    }
+
+    const isMlCover = isCover && order.coverProduction?.purchaseChannel === 'MERCADOLIBRE';
+    const isPaidFull = paySummary.paymentStatus === 'PAGADO' || totalUSD <= 0;
+
+    let paymentType: SalePaymentType;
+    if (isMlCover) {
+      paymentType = 'MERCADOLIBRE';
+    } else if (isPaidFull) {
+      paymentType =
+        existingSale?.paymentType === 'CREDITO' && orderPayments.length > 1
+          ? 'CREDITO'
+          : 'CONTADO';
+    } else {
+      paymentType = 'CREDITO';
+    }
+
+    const paymentMethod: PaymentMethod =
+      lastPayment?.paymentMethod ||
+      existingSale?.paymentMethod ||
+      (isMlCover ? 'Transferencia Bancaria Bs' : 'Dólares Efectivo (USD)');
+
+    const mappedCreditPayments: CreditPaymentRecord[] | undefined =
+      orderPayments.length > 0
+        ? orderPayments.map((p) => ({
+            id: p.id,
+            date: p.date,
+            amountUSD: p.amountUSD,
+            amountBs: p.amountBs,
+            currencyMode: p.currencyMode,
+            bcvRate: p.bcvRate,
+            paymentMethod: p.paymentMethod,
+            pagoMovilAccount: p.pagoMovilAccount,
+            treasuryAccountId: p.treasuryAccountId,
+            treasuryAccountName: p.treasuryAccountName,
+            treasuryMovementId: p.treasuryMovementId,
+            reference: p.reference,
+            notes: p.notes,
+          }))
+        : existingSale?.creditPayments;
+
+    const defaultDueDate = (() => {
+      if (existingSale?.creditDueDate) return existingSale.creditDueDate;
+      const d = new Date(order.createdAt || Date.now());
+      if (Number.isNaN(d.getTime())) {
+        const fallback = new Date();
+        fallback.setDate(fallback.getDate() + 15);
+        return fallback.toISOString().split('T')[0];
+      }
+      d.setDate(d.getDate() + 15);
+      return d.toISOString().split('T')[0];
+    })();
+
+    const noteParts = [
+      isCover ? 'Tapicería · Solo Forro' : 'Tapicería · Asiento',
+      order.motorcycle?.model ? `Moto: ${order.motorcycle.model}` : '',
+      order.reportedIssue || '',
+      order.assignedTechnician ? `Técnico: ${order.assignedTechnician}` : '',
+    ].filter(Boolean);
+
+    const resolvedEntryType: ServiceOrderEntryType =
+      order.entryType || (isCover ? 'FORRO' : 'ASIENTO');
+
+    return {
+      ...(existingSale || {}),
+      id: existingSale?.id || `sale-srv-${order.id}`,
+      invoiceNumber: order.orderNumber || existingSale?.invoiceNumber || `ORD-${order.id.slice(-6)}`,
+      customerId: order.customerId || existingSale?.customerId,
+      customerName: order.customerName || existingSale?.customerName || 'Cliente Tapicería',
+      customerPhone: order.customerPhone || existingSale?.customerPhone || 'N/A',
+      customerDocument: order.customerDocument || existingSale?.customerDocument,
+      items,
+      subtotal: totalUSD,
+      discount: 0,
+      tax: 0,
+      total: totalUSD,
+      bcvRate: rate,
+      subtotalBs: totalBs,
+      totalBs,
+      paymentMethod,
+      pagoMovilAccount:
+        paymentMethod === 'Pago Móvil'
+          ? lastPayment?.pagoMovilAccount || existingSale?.pagoMovilAccount || 'BANESCO_PERSONAL'
+          : undefined,
+      treasuryAccountId: lastPayment?.treasuryAccountId || existingSale?.treasuryAccountId,
+      treasuryAccountName: lastPayment?.treasuryAccountName || existingSale?.treasuryAccountName,
+      treasuryMovementId: lastPayment?.treasuryMovementId || existingSale?.treasuryMovementId,
+      notes: noteParts.join(' · '),
+      createdAt: order.createdAt || existingSale?.createdAt || new Date().toISOString(),
+      source: 'TAPICERIA',
+      paymentType,
+      creditDays: paymentType === 'CREDITO' ? existingSale?.creditDays || 15 : undefined,
+      creditDueDate: paymentType === 'CREDITO' ? defaultDueDate : undefined,
+      creditPaidAmount: paymentType === 'CREDITO' ? paySummary.paidUSD : undefined,
+      creditPaidAmountBs: paymentType === 'CREDITO' ? paySummary.paidBs : undefined,
+      creditStatus:
+        paymentType === 'CREDITO' ? (isPaidFull ? 'PAGADO' : 'PENDIENTE') : undefined,
+      creditPayments: paymentType === 'CREDITO' ? mappedCreditPayments : undefined,
+      hasShipping:
+        isCover && order.coverProduction?.deliveryMode === 'ENVIO'
+          ? true
+          : existingSale?.hasShipping,
+      shippingAgency:
+        isCover && order.coverProduction?.deliveryMode === 'ENVIO'
+          ? order.coverProduction.shippingAgency || existingSale?.shippingAgency
+          : existingSale?.shippingAgency,
+      shippingState:
+        isCover && order.coverProduction?.deliveryMode === 'ENVIO'
+          ? order.coverProduction.shippingCityState || existingSale?.shippingState
+          : existingSale?.shippingState,
+      shipmentTracking:
+        isCover && order.coverProduction?.shipmentTracking
+          ? order.coverProduction.shipmentTracking
+          : existingSale?.shipmentTracking,
+      serviceOrderId: order.id,
+      serviceOrderNumber: order.orderNumber,
+      serviceEntryType: resolvedEntryType,
+      soldByUserId: existingSale?.soldByUserId || currentUser?.id,
+      soldByUserName:
+        existingSale?.soldByUserName || order.assignedTechnician || currentUser?.name,
+      soldByUserRole: existingSale?.soldByUserRole || currentUser?.role,
+    };
+  };
+
+  const syncUpholsteryOrderToSale = (
+    order: ServiceOrder,
+    options?: { allowRecreateDeleted?: boolean }
+  ): Sale | null => {
+    if (!isSeatUpholsteryOrder(order)) return null;
+    const deterministicSaleId = `sale-srv-${order.id}`;
+    const existingSale = salesRef.current.find(
+      (s) => s.id === deterministicSaleId || s.serviceOrderId === order.id
+    );
+    const deletedSalesSet = new Set(deletedIdsRef.current.sales);
+    if (!existingSale && !options?.allowRecreateDeleted && deletedSalesSet.has(deterministicSaleId)) {
+      return null;
+    }
+
+    const syncedSale = buildSaleFromUpholsteryOrder(order, existingSale);
+    const nextSalesList = existingSale
+      ? salesRef.current.map((s) => (s.id === existingSale.id ? syncedSale : s))
+      : [syncedSale, ...salesRef.current].sort((a, b) =>
+          (b.createdAt || '').localeCompare(a.createdAt || '')
+        );
+
+    salesRef.current = nextSalesList;
+    setSales(nextSalesList);
+
+    try {
+      if (salesHistoryLoadedRef.current) {
+        idbSet(IDB_CACHE_KEYS.SALES, nextSalesList).catch(() => {});
+      } else if (!existingSale) {
+        idbAppendSale(syncedSale).catch(() => {});
+      }
+    } catch {}
+
+    fetch(existingSale ? `/api/sales/${syncedSale.id}` : '/api/sales', {
+      method: existingSale ? 'PUT' : 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(syncedSale),
+      keepalive: true,
+    }).catch((err) => {
+      console.warn('Error sincronizando venta de tapicería en servidor:', err);
+    });
+
+    syncSaleWithRetry(syncedSale);
+    return syncedSale;
+  };
+
+  const mirrorSalePaymentToLinkedServiceOrder = (
+    updatedSale: Sale,
+    paymentRecord: CreditPaymentRecord
+  ) => {
+    if (!updatedSale.serviceOrderId) return;
+    const existingOrder = serviceOrdersRef.current.find((o) => o.id === updatedSale.serviceOrderId);
+    if (!existingOrder) return;
+
+    const existingPayments = Array.isArray(existingOrder.payments) ? existingOrder.payments : [];
+    if (existingPayments.some((p) => p.id === paymentRecord.id)) return;
+
+    const rate = paymentRecord.bcvRate || existingOrder.bcvRate || settingsRef.current.bcvRate || 1;
+    const orderPaymentRecord: ServiceOrderPaymentRecord = {
+      id: paymentRecord.id,
+      date: paymentRecord.date,
+      amountUSD: paymentRecord.amountUSD,
+      amountBs: paymentRecord.amountBs,
+      currencyMode: paymentRecord.currencyMode,
+      bcvRate: rate,
+      paymentMethod: paymentRecord.paymentMethod,
+      pagoMovilAccount: paymentRecord.pagoMovilAccount,
+      treasuryAccountId: paymentRecord.treasuryAccountId,
+      treasuryAccountName: paymentRecord.treasuryAccountName,
+      treasuryMovementId: paymentRecord.treasuryMovementId,
+      reference: paymentRecord.reference,
+      notes: paymentRecord.notes || 'Abono registrado desde Base de Datos de Ventas / CxC',
+    };
+
+    const nextPayments = [...existingPayments, orderPaymentRecord];
+    const nextPaidUSD =
+      Math.round(nextPayments.reduce((sum, p) => sum + (Number(p.amountUSD) || 0), 0) * 100) / 100;
+    const nextPaidBs =
+      Math.round(nextPayments.reduce((sum, p) => sum + (Number(p.amountBs) || 0), 0) * 100) / 100;
+    const isPaidFull =
+      updatedSale.creditStatus === 'PAGADO' ||
+      (existingOrder.totalCost > 0 && nextPaidUSD >= existingOrder.totalCost - 0.02);
+    const nextStatus: ServiceOrderPaymentStatus = isPaidFull
+      ? 'PAGADO'
+      : nextPaidUSD > 0.009
+      ? 'ABONO'
+      : 'PENDIENTE';
+
+    const updatedOrder: ServiceOrder = {
+      ...existingOrder,
+      paymentStatus: nextStatus,
+      paidAmountUSD: nextPaidUSD,
+      paidAmountBs: nextPaidBs,
+      payments: nextPayments,
+      updatedAt: new Date().toISOString(),
+    };
+
+    pendingSyncServiceOrderIdsRef.current.add(updatedOrder.id);
+    const nextOrdersList = serviceOrdersRef.current.map((o) =>
+      o.id === updatedOrder.id ? updatedOrder : o
+    );
+    serviceOrdersRef.current = nextOrdersList;
+    setServiceOrders(nextOrdersList);
+    try {
+      idbSet(IDB_CACHE_KEYS.SERVICE_ORDERS, nextOrdersList).catch(() => {});
+    } catch {}
+    syncServiceOrderToFirestore(updatedOrder)
+      .then(() => pendingSyncServiceOrderIdsRef.current.delete(updatedOrder.id))
+      .catch((err) => console.warn('Firestore mirrored order payment sync error:', err));
+  };
+
+  // Backfill automático único por orden: refleja en Base de Datos de Ventas todos los trabajos de tapicería existentes
+  useEffect(() => {
+    if (!isStaff || !isSalesHistoryLoaded || !isWorkshopOrdersLoaded) return;
+    if (serviceOrders.length === 0) return;
+
+    const deletedSalesSet = new Set(deletedIdsRef.current.sales);
+    const existingById = new Set(salesRef.current.map((s) => s.id));
+    const existingByOrderId = new Set(
+      salesRef.current.map((s) => s.serviceOrderId).filter(Boolean) as string[]
+    );
+
+    const missingOrders = serviceOrders.filter((order) => {
+      if (!isSeatUpholsteryOrder(order)) return false;
+      const saleId = `sale-srv-${order.id}`;
+      if (deletedSalesSet.has(saleId)) return false;
+      if (existingById.has(saleId) || existingByOrderId.has(order.id)) return false;
+      if (backfilledUpholsterySaleIdsRef.current.has(order.id)) return false;
+      return true;
+    });
+
+    if (missingOrders.length === 0) return;
+
+    const createdSales: Sale[] = [];
+    for (const order of missingOrders) {
+      backfilledUpholsterySaleIdsRef.current.add(order.id);
+      createdSales.push(buildSaleFromUpholsteryOrder(order));
+    }
+
+    if (createdSales.length === 0) return;
+
+    const mergedSales = [...createdSales, ...salesRef.current].sort((a, b) =>
+      (b.createdAt || '').localeCompare(a.createdAt || '')
+    );
+    salesRef.current = mergedSales;
+    setSales(mergedSales);
+    try {
+      idbSet(IDB_CACHE_KEYS.SALES, mergedSales).catch(() => {});
+    } catch {}
+
+    createdSales.forEach((sale) => {
+      syncSaleWithRetry(sale);
+      fetch('/api/sales', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(sale),
+        keepalive: true,
+      }).catch(() => {});
+    });
+  }, [isStaff, isSalesHistoryLoaded, isWorkshopOrdersLoaded, serviceOrders]);
+
   // Workshop Service Orders
   const createServiceOrder = (
     orderData: Omit<ServiceOrder, 'id' | 'orderNumber' | 'createdAt' | 'updatedAt'> & {
@@ -9194,6 +9544,10 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
       });
     }
 
+    if (isSeatUpholsteryOrder(newOrder)) {
+      syncUpholsteryOrderToSale(newOrder, { allowRecreateDeleted: true });
+    }
+
     return newOrder;
   };
 
@@ -9232,6 +9586,10 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
       queueMicrotask(() => {
         autoSyncServiceOrderCommissionIfMatched(updatedOrder);
       });
+    }
+
+    if (isSeatUpholsteryOrder(updatedOrder)) {
+      syncUpholsteryOrderToSale(updatedOrder);
     }
 
     return updatedOrder;
@@ -9429,6 +9787,10 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
       });
     }
 
+    if (isSeatUpholsteryOrder(mergedDraft)) {
+      syncUpholsteryOrderToSale(mergedDraft);
+    }
+
     return mergedDraft;
   };
 
@@ -9551,6 +9913,10 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
       console.warn('Firestore service order payment sync error:', err)
     );
 
+    if (isSeatUpholsteryOrder(updatedOrder)) {
+      syncUpholsteryOrderToSale(updatedOrder);
+    }
+
     return { updatedOrder, paymentRecord };
   };
 
@@ -9594,6 +9960,10 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
       console.warn('Firestore service order payment delete sync error:', err)
     );
 
+    if (isSeatUpholsteryOrder(updatedOrder)) {
+      syncUpholsteryOrderToSale(updatedOrder);
+    }
+
     return updatedOrder;
   };
 
@@ -9621,6 +9991,28 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
       }
       return prev.filter((o) => o.id !== id);
     });
+
+    // Eliminar también la venta vinculada en Base de Datos de Ventas (sin revertir stock ni tesorería dos veces)
+    const linkedSale = salesRef.current.find(
+      (s) => s.id === `sale-srv-${id}` || s.serviceOrderId === id
+    );
+    if (linkedSale) {
+      clearSalePendingSync(linkedSale.id);
+      recordDeleted('sales', [linkedSale.id]);
+      const nextSales = salesRef.current.filter((s) => s.id !== linkedSale.id);
+      salesRef.current = nextSales;
+      setSales(nextSales);
+      try {
+        idbSet(IDB_CACHE_KEYS.SALES, nextSales).catch(() => {});
+      } catch {}
+      removeSaleFromFirestore(linkedSale.id).catch((err) =>
+        console.warn('Firestore delete linked upholstery sale error:', err)
+      );
+      fetch(`/api/sales/${linkedSale.id}`, {
+        method: 'DELETE',
+        keepalive: true,
+      }).catch(() => {});
+    }
   };
 
   // --- Workshop Technician Commissions & Payouts ---

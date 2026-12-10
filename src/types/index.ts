@@ -514,7 +514,12 @@ export interface Sale {
   paymentSplits?: SalePaymentSplit[]; // Desglose de pagos cuando paymentType === 'MIXTO'
   notes?: string;
   createdAt: string; // ISO date
-  source: 'POS' | 'TIENDA_ONLINE';
+  source: 'POS' | 'TIENDA_ONLINE' | 'TAPICERIA';
+
+  // Vinculación con orden de taller / tapicería (sincronización automática en Base de Datos de Ventas)
+  serviceOrderId?: string;
+  serviceOrderNumber?: string;
+  serviceEntryType?: ServiceOrderEntryType;
 
   // Modalidad de pago: De Contado, Pago Mixto, A Crédito, Sistema de Apartado o MercadoLibre
   paymentType?: SalePaymentType; // 'CONTADO' | 'CREDITO' | 'APARTADO' | 'MERCADOLIBRE' | 'MIXTO'
@@ -554,6 +559,18 @@ export interface Sale {
   soldByUserId?: string;
   soldByUserName?: string;
   soldByUserRole?: UserRole;
+}
+
+export function isUpholsterySale(
+  sale: Pick<Sale, 'source' | 'serviceOrderId' | 'serviceEntryType'> | null | undefined
+): boolean {
+  if (!sale) return false;
+  return (
+    sale.source === 'TAPICERIA' ||
+    Boolean(sale.serviceOrderId) ||
+    sale.serviceEntryType === 'ASIENTO' ||
+    sale.serviceEntryType === 'FORRO'
+  );
 }
 
 export interface MercadoLibreEntry {

@@ -165,9 +165,14 @@ export const CustomersView: React.FC = () => {
     for (const cust of customers) {
       const custSales = sales.filter((s) => doesRecordBelongToCustomer(s, cust));
       const custServices = serviceOrders.filter((o) => doesRecordBelongToCustomer(o, cust));
+      const syncedServiceOrderIds = new Set(
+        custSales.map((s) => s.serviceOrderId).filter(Boolean) as string[]
+      );
       const totalSpentUSD =
-        custSales.reduce((s, sale) => s + sale.total, 0) +
-        custServices.reduce((s, o) => s + o.totalCost, 0);
+        custSales.reduce((s, sale) => s + (sale.isVoided ? 0 : sale.total), 0) +
+        custServices
+          .filter((o) => !syncedServiceOrderIds.has(o.id))
+          .reduce((s, o) => s + o.totalCost, 0);
 
       let pendingDebtUSD = 0;
       let pendingCreditCount = 0;

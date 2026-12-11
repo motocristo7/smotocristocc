@@ -51,6 +51,7 @@ import {
   FolderPlus,
   ArrowLeftRight,
   Repeat,
+  DollarSign,
 } from 'lucide-react';
 
 const WEEKDAY_OPTIONS: Array<{ day: number; short: string; full: string; plural: string }> = [
@@ -403,6 +404,7 @@ export const TreasuryFinanceView: React.FC = () => {
     markCommitmentPaidFromAccount,
     recordTreasuryMovement,
     recordUsdtPurchase,
+    recordCashUsdPurchase,
     recordUsdtSale,
     recordBankTransfer,
     updateTreasuryMovement,
@@ -546,6 +548,18 @@ export const TreasuryFinanceView: React.FC = () => {
   const [transferReference, setTransferReference] = useState('');
   const [transferNotes, setTransferNotes] = useState('');
   const [transferError, setTransferError] = useState('');
+
+  // Compra de Dólares en Efectivo (descontando monto de cualquier cuenta de tesorería)
+  const [quickCashUsdCardInput, setQuickCashUsdCardInput] = useState('');
+  const [isCashUsdModalOpen, setIsCashUsdModalOpen] = useState(false);
+  const [cashUsdTargetAccountId, setCashUsdTargetAccountId] = useState('');
+  const [cashUsdSourceAccountId, setCashUsdSourceAccountId] = useState('');
+  const [cashUsdSpentInput, setCashUsdSpentInput] = useState('');
+  const [cashUsdPurchasedInput, setCashUsdPurchasedInput] = useState('');
+  const [cashUsdDate, setCashUsdDate] = useState(todayStr);
+  const [cashUsdReference, setCashUsdReference] = useState('');
+  const [cashUsdNotes, setCashUsdNotes] = useState('');
+  const [cashUsdError, setCashUsdError] = useState('');
 
   // Edit Existing Movement Modal (Editar Movimiento Reciente de Tesorería)
   const [editingMovement, setEditingMovement] = useState<TreasuryMovement | null>(null);
@@ -1437,6 +1451,137 @@ export const TreasuryFinanceView: React.FC = () => {
     showBanner('success', `Billetera "${created.name}" creada y seleccionada.`);
   };
 
+  const prepareCashUsdPurchaseDefaults = (
+    accountsList: TreasuryAccount[],
+    preferredTargetAccountId?: string,
+    prefillUsdAmount?: string
+  ) => {
+    const cashUsdCandidates = accountsList.filter(
+      (a) => a.group === 'EFECTIVO' && a.currency === 'USD'
+    );
+    const chosenTarget =
+      (preferredTargetAccountId &&
+        accountsList.find((a) => a.id === preferredTargetAccountId)) ||
+      cashUsdCandidates[0] ||
+      accountsList.find((a) => a.group === 'EFECTIVO') ||
+      null;
+
+    const sourceCandidates = accountsList.filter((a) => a.id !== chosenTarget?.id);
+    const chosenSource =
+      sourceCandidates.find((a) => a.currency === 'BS' && a.group === 'BANCO_NACIONAL') ||
+      sourceCandidates.find((a) => a.currency === 'BS') ||
+      sourceCandidates.find((a) => a.currency === 'USDT') ||
+      sourceCandidates[0] ||
+      null;
+
+    setCashUsdTargetAccountId(chosenTarget?.id || '');
+    setCashUsdSourceAccountId(chosenSource?.id || '');
+    setCashUsdPurchasedInput(prefillUsdAmount ?? '');
+    setCashUsdSpentInput('');
+    setCashUsdDate(todayStr);
+    setCashUsdReference('');
+    setCashUsdNotes('');
+    setCashUsdError('');
+  };
+
+  const openCashUsdPurchaseModal = (
+    preferredTargetAccountId?: string,
+    prefillUsdAmount?: string
+  ) => {
+    let accounts = treasuryAccounts;
+    if (accounts.length === 0) {
+      accounts = initializeDefaultTreasuryAccounts();
+    }
+    prepareCashUsdPurchaseDefaults(accounts, preferredTargetAccountId, prefillUsdAmount);
+    setIsCashUsdModalOpen(true);
+  };
+
+  const handleQuickCreateCashUsdAccount = () => {
+    const created = addTreasuryAccount({
+      name: 'Caja Efectivo USD ($)',
+      group: 'EFECTIVO',
+      currency: 'USD',
+      nativeBalance: 0,
+      notes: 'Caja física de dólares en efectivo',
+    });
+    setCashUsdTargetAccountId(created.id);
+    if (cashUsdSourceAccountId === created.id) {
+      const altSource = treasuryAccounts.find((a) => a.id !== created.id);
+      setCashUsdSourceAccountId(altSource?.id || '');
+    }
+    showBanner('success', `Cuenta "${created.name}" creada y seleccionada.`);
+  };
+
+  const handleSaveCashUsdPurchase = (e: React.FormEvent) => {
+    e.preventDefault();
+    setCashUsdError('');
+
+    if (!cashUsdTargetAccountId) {
+      setCashUsdError('Selecciona la caja de efectivo USD donde ingresarán los dólares comprados');
+      return;
+    }
+    if (!cashUsdSourceAccountId) {
+      setCashUsdError('Selecciona la cuenta de tesorería de donde salió el dinero para la compra');
+      return;
+    }
+    if (cashUsdTargetAccountId === cashUsdSourceAccountId) {
+      setCashUsdError('La cuenta de origen y la caja de efectivo USD destino deben ser diferentes');
+      return;
+    }
+
+    const sourceAcc = treasuryAccounts.find((a) => a.id === cashUsdSourceAccountId);
+    const spentCurrency: 'BS' | 'USD' | 'USDT' = sourceAcc?.currency || 'BS';
+
+    const spentVal = parseFloat(cashUsdSpentInput);
+    if (!spentVal || isNaN(spentVal) || spentVal <= 0) {
+      setCashUsdError(
+        spentCurrency === 'BS'
+          ? 'Ingresa cuántos Bolívares pagaste por la compra (mayor a 0)'
+          : spentCurrency === 'USDT'
+            ? 'Ingresa cuántos USDT gastaste por la compra (mayor a 0)'
+            : 'Ingresa el monto pagado desde la cuenta origen (mayor a 0)'
+      );
+      return;
+    }
+
+    const purchasedUsdVal = parseFloat(cashUsdPurchasedInput);
+    if (!purchasedUsdVal || isNaN(purchasedUsdVal) || purchasedUsdVal <= 0) {
+      setCashUsdError('Ingresa cuántos Dólares en efectivo ($) compraste (mayor a 0)');
+      return;
+    }
+
+    const res = recordCashUsdPurchase({
+      date: cashUsdDate || todayStr,
+      sourceAccountId: cashUsdSourceAccountId,
+      targetAccountId: cashUsdTargetAccountId,
+      spentAmount: spentVal,
+      spentCurrency,
+      purchasedUsd: purchasedUsdVal,
+      bcvRate,
+      reference: cashUsdReference.trim() || undefined,
+      notes: cashUsdNotes.trim() || undefined,
+    });
+
+    if (res) {
+      setQuickCashUsdCardInput('');
+      const spentFormatted = formatNativeBalance(res.spentCurrency, spentVal);
+      const rateSuffix =
+        res.spentCurrency === 'BS' && res.effectiveRate > 0
+          ? ` (Tasa: Bs. ${res.effectiveRate.toLocaleString('es-VE', {
+              minimumFractionDigits: 2,
+              maximumFractionDigits: 2,
+            })}/$)`
+          : '';
+      showBanner(
+        'success',
+        `Compra de ${formatUSD(purchasedUsdVal)} en efectivo acreditada en ${res.targetAccount.name} · Descontado ${spentFormatted} de ${res.sourceAccount.name}${rateSuffix}.`
+      );
+      setIsCashUsdModalOpen(false);
+    } else {
+      setCashUsdError('No se pudo registrar la compra de dólares en efectivo. Verifica cuentas y montos.');
+    }
+  };
+
   const openMovementModal = (
     defaultType: 'INGRESO' | 'GASTO' | 'COMPRA_USDT' | 'VENTA_USDT' = 'GASTO'
   ) => {
@@ -1839,6 +1984,83 @@ export const TreasuryFinanceView: React.FC = () => {
     usdtSourceAccountId,
     usdtTargetAccountId,
     treasuryAccounts,
+    bcvRate,
+  ]);
+
+  // Sorted accounts & live preview for Cash USD purchase
+  const cashUsdTargetAccounts = useMemo(
+    () => treasuryAccounts.filter((a) => a.group === 'EFECTIVO' && a.currency === 'USD'),
+    [treasuryAccounts]
+  );
+
+  const cashUsdSourceCandidates = useMemo(() => {
+    return [...treasuryAccounts]
+      .filter((a) => a.id !== cashUsdTargetAccountId)
+      .sort((a, b) => {
+        const score = (acc: TreasuryAccount) =>
+          acc.currency === 'BS' && acc.group === 'BANCO_NACIONAL'
+            ? 0
+            : acc.currency === 'BS' && acc.group === 'EFECTIVO'
+              ? 1
+              : acc.currency === 'USDT'
+                ? 2
+                : 3;
+        return score(a) - score(b);
+      });
+  }, [treasuryAccounts, cashUsdTargetAccountId]);
+
+  const cashUsdPurchasePreview = useMemo(() => {
+    const sourceAcc = treasuryAccounts.find((a) => a.id === cashUsdSourceAccountId) || null;
+    const targetAcc = treasuryAccounts.find((a) => a.id === cashUsdTargetAccountId) || null;
+    const spentCurrency: 'BS' | 'USD' | 'USDT' = sourceAcc?.currency || 'BS';
+
+    const spentVal = parseFloat(cashUsdSpentInput || '0');
+    const purchasedVal = parseFloat(cashUsdPurchasedInput || '0');
+    const validSpent = !isNaN(spentVal) && spentVal > 0 ? Math.round(spentVal * 100) / 100 : 0;
+    const validUsd =
+      !isNaN(purchasedVal) && purchasedVal > 0 ? Math.round(purchasedVal * 100) / 100 : 0;
+
+    const effectiveRate =
+      spentCurrency === 'BS' && validSpent > 0 && validUsd > 0
+        ? Math.round((validSpent / validUsd) * 100) / 100
+        : 0;
+    const diffAmount =
+      spentCurrency !== 'BS' && validSpent > 0 && validUsd > 0
+        ? Math.round((validSpent - validUsd) * 100) / 100
+        : 0;
+
+    const sourceNextNative = sourceAcc
+      ? Math.round(((Number(sourceAcc.nativeBalance) || 0) - validSpent) * 100) / 100
+      : 0;
+    const targetNextNative = targetAcc
+      ? Math.round(
+          ((Number(targetAcc.nativeBalance) || 0) +
+            (targetAcc.currency === 'BS' ? validUsd * bcvRate : validUsd)) *
+            100
+        ) / 100
+      : 0;
+    const exceedsSourceBalance = Boolean(
+      sourceAcc && validSpent > (Number(sourceAcc.nativeBalance) || 0) + 0.009
+    );
+
+    return {
+      sourceAcc,
+      targetAcc,
+      spentCurrency,
+      validSpent,
+      validUsd,
+      effectiveRate,
+      diffAmount,
+      sourceNextNative,
+      targetNextNative,
+      exceedsSourceBalance,
+    };
+  }, [
+    treasuryAccounts,
+    cashUsdSourceAccountId,
+    cashUsdTargetAccountId,
+    cashUsdSpentInput,
+    cashUsdPurchasedInput,
     bcvRate,
   ]);
 
@@ -2533,6 +2755,19 @@ export const TreasuryFinanceView: React.FC = () => {
                             </div>
 
                             <div className="flex items-center gap-0.5 opacity-80 group-hover:opacity-100">
+                              {grp.group === 'EFECTIVO' && acc.currency === 'USD' && (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    openCashUsdPurchaseModal(acc.id, quickCashUsdCardInput)
+                                  }
+                                  className="px-2 py-1 rounded-lg bg-emerald-100 hover:bg-emerald-200 text-emerald-900 text-[10px] font-bold cursor-pointer transition-colors inline-flex items-center gap-0.5"
+                                  title="Comprar dólares en efectivo y descontar de una cuenta de tesorería"
+                                >
+                                  <Plus className="w-2.5 h-2.5" />
+                                  <span>Comprar $</span>
+                                </button>
+                              )}
                               {grp.group === 'BANCO_NACIONAL' && grp.accounts.length >= 2 && (
                                 <button
                                   type="button"
@@ -2587,6 +2822,63 @@ export const TreasuryFinanceView: React.FC = () => {
                           </div>
                         </div>
                       ))}
+                    </div>
+                  )}
+
+                  {grp.group === 'EFECTIVO' && (
+                    <div className="mt-auto pt-3 border-t border-emerald-200/80">
+                      <div className="rounded-xl bg-emerald-50/90 border border-emerald-200/90 p-2.5 space-y-2">
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="flex items-center gap-1.5 min-w-0">
+                            <DollarSign className="w-3.5 h-3.5 text-emerald-700 shrink-0" />
+                            <span className="text-[11px] font-bold text-emerald-950 truncate">
+                              Comprar Dólares en Efectivo
+                            </span>
+                          </div>
+                          <span className="text-[10px] font-semibold text-emerald-700 shrink-0">
+                            Descuenta Tesorería
+                          </span>
+                        </div>
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <input
+                            type="number"
+                            step="any"
+                            min="0.01"
+                            value={quickCashUsdCardInput}
+                            onChange={(e) => setQuickCashUsdCardInput(e.target.value)}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter') {
+                                e.preventDefault();
+                                openCashUsdPurchaseModal(
+                                  grp.accounts.find((a) => a.currency === 'USD')?.id ||
+                                    grp.accounts[0]?.id,
+                                  quickCashUsdCardInput
+                                );
+                              }
+                            }}
+                            placeholder="Ej: 100 $"
+                            className="flex-1 min-w-[100px] px-2.5 py-1.5 rounded-lg border border-emerald-300 bg-white text-xs font-mono font-semibold text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-emerald-500/30"
+                          />
+                          <button
+                            type="button"
+                            onClick={() =>
+                              openCashUsdPurchaseModal(
+                                grp.accounts.find((a) => a.currency === 'USD')?.id ||
+                                  grp.accounts[0]?.id,
+                                quickCashUsdCardInput
+                              )
+                            }
+                            className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer transition-colors shrink-0 shadow-xs"
+                            title="Comprar dólares en efectivo eligiendo de qué cuenta de tesorería se descuenta"
+                          >
+                            <Banknote className="w-3.5 h-3.5" />
+                            <span>Comprar $</span>
+                          </button>
+                        </div>
+                        <p className="text-[10px] text-emerald-900/80 leading-snug">
+                          Elige de qué cuenta pagaste (Banco, Pago Móvil, Efectivo Bs o USDT) y se descontará automáticamente al sumar los dólares en caja.
+                        </p>
+                      </div>
                     </div>
                   )}
 
@@ -5590,6 +5882,381 @@ export const TreasuryFinanceView: React.FC = () => {
                 </button>
               </div>
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* Modal: Comprar Dólares en Efectivo ($) descontando de cuenta de tesorería */}
+      {isCashUsdModalOpen && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4 overflow-y-auto"
+          onClick={() => setIsCashUsdModalOpen(false)}
+        >
+          <div
+            className="bg-white rounded-2xl border border-slate-200 w-full max-w-lg shadow-2xl overflow-hidden my-auto"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between gap-3">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <div className="w-8 h-8 rounded-lg bg-emerald-50 text-emerald-600 flex items-center justify-center shrink-0">
+                  <Banknote className="w-4 h-4" />
+                </div>
+                <div className="min-w-0">
+                  <h3 className="text-base font-bold text-slate-900 truncate">
+                    Comprar Dólares en Efectivo ($)
+                  </h3>
+                  <p className="text-[11px] text-slate-500">
+                    Suma dólares físicos a tu caja y descuenta automáticamente el monto de la cuenta con la que pagaste
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setIsCashUsdModalOpen(false)}
+                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 cursor-pointer shrink-0"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <form
+              onSubmit={handleSaveCashUsdPurchase}
+              className="p-5 space-y-3.5 text-xs max-h-[82vh] overflow-y-auto"
+            >
+              {cashUsdError && (
+                <div className="p-2.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 font-semibold">
+                  {cashUsdError}
+                </div>
+              )}
+
+              <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-[11px] text-emerald-950 leading-relaxed">
+                Selecciona <strong>de qué cuenta de tesorería</strong> salió el dinero, cuánto pagaste y cuántos <strong>dólares en efectivo ($)</strong> compraste. El monto se descontará automáticamente de esa cuenta y los dólares ingresarán en tu caja de efectivo.
+              </div>
+
+              {/* Destination Cash USD Account + Date */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">
+                    Caja Efectivo USD destino *
+                  </label>
+                  {cashUsdTargetAccounts.length === 0 ? (
+                    <button
+                      type="button"
+                      onClick={handleQuickCreateCashUsdAccount}
+                      className="w-full px-3 py-2 rounded-xl border border-dashed border-emerald-400 bg-emerald-50 hover:bg-emerald-100 text-emerald-900 font-bold flex items-center justify-center gap-1.5 cursor-pointer"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                      <span>Crear Caja Efectivo USD</span>
+                    </button>
+                  ) : (
+                    <select
+                      value={cashUsdTargetAccountId}
+                      onChange={(e) => {
+                        const nextTargetId = e.target.value;
+                        setCashUsdTargetAccountId(nextTargetId);
+                        if (cashUsdSourceAccountId === nextTargetId) {
+                          const alt = treasuryAccounts.find((a) => a.id !== nextTargetId);
+                          setCashUsdSourceAccountId(alt?.id || '');
+                        }
+                        if (cashUsdError) setCashUsdError('');
+                      }}
+                      className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white font-medium focus:outline-none focus:ring-2 focus:ring-emerald-500/30"
+                    >
+                      {cashUsdTargetAccounts.map((acc) => (
+                        <option key={acc.id} value={acc.id}>
+                          {acc.name} ({formatNativeBalance(acc.currency, acc.nativeBalance)})
+                        </option>
+                      ))}
+                    </select>
+                  )}
+                </div>
+
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">
+                    Fecha de la compra *
+                  </label>
+                  <input
+                    type="date"
+                    value={cashUsdDate}
+                    onChange={(e) => setCashUsdDate(e.target.value)}
+                    className="w-full px-3 py-2 rounded-xl border border-slate-200 font-mono focus:outline-none focus:ring-2 focus:ring-emerald-500/30"
+                  />
+                </div>
+              </div>
+
+              {/* Source Account to Deduct From */}
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">
+                  ¿De qué cuenta se hizo la compra? (Se descuenta de Tesorería) *
+                </label>
+                <select
+                  value={cashUsdSourceAccountId}
+                  onChange={(e) => {
+                    setCashUsdSourceAccountId(e.target.value);
+                    if (cashUsdError) setCashUsdError('');
+                  }}
+                  className="w-full px-3 py-2.5 rounded-xl border border-slate-300 bg-white font-semibold text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-500/30"
+                >
+                  <option value="">-- Selecciona la cuenta desde donde pagaste --</option>
+                  {cashUsdSourceCandidates.map((acc) => (
+                    <option key={acc.id} value={acc.id}>
+                      [{ACCOUNT_GROUP_META[acc.group].shortLabel}] {acc.name} — Saldo:{' '}
+                      {formatNativeBalance(acc.currency, acc.nativeBalance)}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              {/* Purchased Cash USD & Spent Amount */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">
+                    ¿Cuántos dólares en efectivo compraste? ($) *
+                  </label>
+                  <div className="relative">
+                    <span className="absolute left-3 top-1/2 -translate-y-1/2 text-[11px] font-mono font-bold text-emerald-700">
+                      $
+                    </span>
+                    <input
+                      type="number"
+                      step="any"
+                      min="0.01"
+                      value={cashUsdPurchasedInput}
+                      onChange={(e) => {
+                        setCashUsdPurchasedInput(e.target.value);
+                        if (cashUsdError) setCashUsdError('');
+                      }}
+                      placeholder="Ej: 100.00"
+                      className="w-full pl-8 pr-12 py-2.5 rounded-xl border border-emerald-200 bg-emerald-50/30 font-mono text-sm font-bold text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-500/25"
+                    />
+                    <span className="absolute right-3 top-1/2 -translate-y-1/2 text-[11px] font-mono font-bold text-emerald-700">
+                      USD
+                    </span>
+                  </div>
+                </div>
+
+                <div>
+                  <div className="flex items-center justify-between gap-1 mb-1">
+                    <label className="block font-semibold text-slate-700">
+                      {cashUsdPurchasePreview.spentCurrency === 'BS'
+                        ? '¿Cuántos Bolívares pagaste? (Bs.) *'
+                        : cashUsdPurchasePreview.spentCurrency === 'USDT'
+                          ? '¿Cuántos USDT gastaste? *'
+                          : '¿Cuánto pagaste de la cuenta? ($) *'}
+                    </label>
+                    {cashUsdPurchasePreview.spentCurrency === 'BS' &&
+                      cashUsdPurchasePreview.validUsd > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const suggestedBs =
+                              Math.round(cashUsdPurchasePreview.validUsd * bcvRate * 100) / 100;
+                            setCashUsdSpentInput(suggestedBs.toFixed(2));
+                          }}
+                          className="text-[10px] font-bold text-emerald-700 hover:text-emerald-900 underline cursor-pointer shrink-0"
+                          title={`Calcular con tasa BCV actual (Bs. ${bcvRate.toFixed(2)})`}
+                        >
+                          Usar BCV
+                        </button>
+                      )}
+                  </div>
+                  <div className="relative">
+                    {cashUsdPurchasePreview.spentCurrency === 'BS' && (
+                      <span className="absolute left-3 top-1/2 -translate-y-1/2 text-[11px] font-mono font-bold text-rose-600">
+                        Bs.
+                      </span>
+                    )}
+                    {cashUsdPurchasePreview.spentCurrency === 'USD' && (
+                      <span className="absolute left-3 top-1/2 -translate-y-1/2 text-[11px] font-mono font-bold text-rose-600">
+                        $
+                      </span>
+                    )}
+                    <input
+                      type="number"
+                      step="any"
+                      min="0.01"
+                      value={cashUsdSpentInput}
+                      onChange={(e) => {
+                        setCashUsdSpentInput(e.target.value);
+                        if (cashUsdError) setCashUsdError('');
+                      }}
+                      placeholder={
+                        cashUsdPurchasePreview.spentCurrency === 'BS'
+                          ? 'Ej: 95000.00'
+                          : cashUsdPurchasePreview.spentCurrency === 'USDT'
+                            ? 'Ej: 102.00'
+                            : 'Ej: 100.00'
+                      }
+                      className={`w-full py-2.5 rounded-xl border border-rose-200 bg-rose-50/30 font-mono text-sm font-bold text-slate-900 focus:outline-none focus:ring-2 focus:ring-rose-500/25 ${
+                        cashUsdPurchasePreview.spentCurrency === 'BS'
+                          ? 'pl-10 pr-3'
+                          : cashUsdPurchasePreview.spentCurrency === 'USD'
+                            ? 'pl-8 pr-3'
+                            : 'pl-3 pr-14'
+                      }`}
+                    />
+                    {cashUsdPurchasePreview.spentCurrency === 'USDT' && (
+                      <span className="absolute right-3 top-1/2 -translate-y-1/2 text-[11px] font-mono font-bold text-rose-600">
+                        USDT
+                      </span>
+                    )}
+                  </div>
+                </div>
+              </div>
+
+              {/* Live Treasury Impact Preview */}
+              {(cashUsdPurchasePreview.validSpent > 0 || cashUsdPurchasePreview.validUsd > 0) && (
+                <div className="rounded-xl border border-slate-200 bg-slate-50 p-3.5 space-y-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-slate-200">
+                    <span className="text-[11px] font-bold text-slate-700 uppercase tracking-wide">
+                      Resumen del Movimiento en Tesorería
+                    </span>
+                    {cashUsdPurchasePreview.spentCurrency === 'BS' &&
+                      cashUsdPurchasePreview.effectiveRate > 0 && (
+                        <span className="px-2 py-0.5 rounded-md bg-emerald-100 border border-emerald-200 text-emerald-950 font-mono font-bold text-[11px] tabular-nums">
+                          Tasa real: Bs.{' '}
+                          {cashUsdPurchasePreview.effectiveRate.toLocaleString('es-VE', {
+                            minimumFractionDigits: 2,
+                            maximumFractionDigits: 2,
+                          })}{' '}
+                          / $
+                        </span>
+                      )}
+                    {cashUsdPurchasePreview.spentCurrency !== 'BS' &&
+                      Math.abs(cashUsdPurchasePreview.diffAmount) > 0.009 && (
+                        <span className="px-2 py-0.5 rounded-md bg-amber-100 border border-amber-200 text-amber-950 font-mono font-bold text-[11px] tabular-nums">
+                          Diferencia:{' '}
+                          {cashUsdPurchasePreview.diffAmount > 0 ? '+' : ''}
+                          {cashUsdPurchasePreview.diffAmount.toFixed(2)}{' '}
+                          {cashUsdPurchasePreview.spentCurrency}
+                        </span>
+                      )}
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-[11px]">
+                    {/* Deduction Card */}
+                    <div className="rounded-lg bg-white border border-rose-200 p-2.5 space-y-1">
+                      <p className="text-[10px] font-bold text-rose-700 uppercase">
+                        Se descuenta de:
+                      </p>
+                      <p className="font-bold text-slate-900 truncate">
+                        {cashUsdPurchasePreview.sourceAcc?.name || 'Selecciona una cuenta'}
+                      </p>
+                      {cashUsdPurchasePreview.sourceAcc && cashUsdPurchasePreview.validSpent > 0 && (
+                        <>
+                          <p className="font-mono font-bold text-rose-600 tabular-nums">
+                            -{' '}
+                            {formatNativeBalance(
+                              cashUsdPurchasePreview.sourceAcc.currency,
+                              cashUsdPurchasePreview.validSpent
+                            )}
+                          </p>
+                          <p className="text-[10px] text-slate-500 font-mono tabular-nums">
+                            Nuevo saldo:{' '}
+                            <span
+                              className={
+                                cashUsdPurchasePreview.sourceNextNative < 0
+                                  ? 'font-bold text-rose-600'
+                                  : 'font-bold text-slate-800'
+                              }
+                            >
+                              {formatNativeBalance(
+                                cashUsdPurchasePreview.sourceAcc.currency,
+                                cashUsdPurchasePreview.sourceNextNative
+                              )}
+                            </span>
+                          </p>
+                        </>
+                      )}
+                    </div>
+
+                    {/* Credit Card */}
+                    <div className="rounded-lg bg-white border border-emerald-200 p-2.5 space-y-1">
+                      <p className="text-[10px] font-bold text-emerald-700 uppercase">
+                        Ingresa en Efectivo:
+                      </p>
+                      <p className="font-bold text-slate-900 truncate">
+                        {cashUsdPurchasePreview.targetAcc?.name || 'Selecciona caja USD'}
+                      </p>
+                      {cashUsdPurchasePreview.targetAcc && cashUsdPurchasePreview.validUsd > 0 && (
+                        <>
+                          <p className="font-mono font-bold text-emerald-600 tabular-nums">
+                            + {formatUSD(cashUsdPurchasePreview.validUsd)}
+                          </p>
+                          <p className="text-[10px] text-slate-500 font-mono tabular-nums">
+                            Nuevo saldo:{' '}
+                            <span className="font-bold text-emerald-700">
+                              {formatNativeBalance(
+                                cashUsdPurchasePreview.targetAcc.currency,
+                                cashUsdPurchasePreview.targetNextNative
+                              )}
+                            </span>
+                          </p>
+                        </>
+                      )}
+                    </div>
+                  </div>
+
+                  {cashUsdPurchasePreview.exceedsSourceBalance &&
+                    cashUsdPurchasePreview.sourceAcc && (
+                      <div className="flex items-start gap-1.5 text-[11px] text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-2.5 py-2">
+                        <AlertTriangle className="w-3.5 h-3.5 text-amber-600 shrink-0 mt-0.5" />
+                        <span>
+                          El monto supera el saldo actual de{' '}
+                          <strong>{cashUsdPurchasePreview.sourceAcc.name}</strong>. Puedes
+                          continuar y la cuenta quedará en saldo negativo hasta que registres
+                          ingresos o ajustes su saldo.
+                        </span>
+                      </div>
+                    )}
+                </div>
+              )}
+
+              {/* Reference & Notes */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">
+                    Referencia / Comprobante
+                  </label>
+                  <input
+                    type="text"
+                    value={cashUsdReference}
+                    onChange={(e) => setCashUsdReference(e.target.value)}
+                    placeholder="Ej: Pago Móvil #4829"
+                    className="w-full px-3 py-2 rounded-xl border border-slate-200 font-mono focus:outline-none focus:ring-2 focus:ring-emerald-500/30"
+                  />
+                </div>
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">
+                    Notas (opcional)
+                  </label>
+                  <input
+                    type="text"
+                    value={cashUsdNotes}
+                    onChange={(e) => setCashUsdNotes(e.target.value)}
+                    placeholder="Ej: Cambio de efectivo para caja"
+                    className="w-full px-3 py-2 rounded-xl border border-slate-200 focus:outline-none focus:ring-2 focus:ring-emerald-500/30"
+                  />
+                </div>
+              </div>
+
+              <div className="flex justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setIsCashUsdModalOpen(false)}
+                  className="px-4 py-2 rounded-xl border border-slate-200 text-slate-600 font-semibold hover:bg-slate-50 cursor-pointer"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="submit"
+                  className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold cursor-pointer inline-flex items-center gap-1.5"
+                >
+                  <Banknote className="w-3.5 h-3.5" />
+                  <span>Confirmar Compra de Dólares</span>
+                </button>
+              </div>
+            </form>
           </div>
         </div>
       )}

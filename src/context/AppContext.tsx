@@ -847,6 +847,24 @@ interface AppContextType {
     targetAccount: TreasuryAccount;
     effectiveUsdtRate: number;
   } | null;
+  recordCashUsdPurchase: (data: {
+    date: string;
+    sourceAccountId: string;
+    targetAccountId: string;
+    spentAmount: number;
+    spentCurrency?: 'BS' | 'USD' | 'USDT';
+    purchasedUsd: number;
+    bcvRate?: number;
+    reference?: string;
+    notes?: string;
+  }) => {
+    expenseMovement: TreasuryMovement;
+    incomeMovement: TreasuryMovement;
+    sourceAccount: TreasuryAccount;
+    targetAccount: TreasuryAccount;
+    effectiveRate: number;
+    spentCurrency: 'BS' | 'USD' | 'USDT';
+  } | null;
   recordUsdtSale: (data: {
     date: string;
     sourceAccountId: string;
@@ -15262,6 +15280,179 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
     };
   };
 
+  const recordCashUsdPurchase: AppContextType['recordCashUsdPurchase'] = (data) => {
+    const sourceAccount = treasuryAccountsRef.current.find((a) => a.id === data.sourceAccountId);
+    const initialTargetAccount = treasuryAccountsRef.current.find(
+      (a) => a.id === data.targetAccountId
+    );
+    if (!sourceAccount || !initialTargetAccount) return null;
+    if (sourceAccount.id === initialTargetAccount.id) return null;
+
+    const cleanSpentAmount = Math.round(Math.max(0, Number(data.spentAmount) || 0) * 100) / 100;
+    const cleanPurchasedUsd = Math.round(Math.max(0, Number(data.purchasedUsd) || 0) * 100) / 100;
+    if (cleanSpentAmount <= 0 || cleanPurchasedUsd <= 0) return null;
+
+    const safeBcvRate =
+      Number(data.bcvRate) > 0 ? Number(data.bcvRate) : settingsRef.current.bcvRate || 1;
+    const spentCurrency: 'BS' | 'USD' | 'USDT' =
+      data.spentCurrency || sourceAccount.currency || 'BS';
+
+    const sourceDeductUSD =
+      spentCurrency === 'BS'
+        ? Math.round((cleanSpentAmount / safeBcvRate) * 100) / 100
+        : cleanSpentAmount;
+    const sourceDeductBs =
+      spentCurrency === 'BS'
+        ? cleanSpentAmount
+        : Math.round(cleanSpentAmount * safeBcvRate * 100) / 100;
+    const effectiveRate =
+      spentCurrency === 'BS'
+        ? Math.round((cleanSpentAmount / cleanPurchasedUsd) * 100) / 100
+        : 0;
+
+    // 1) Deduct exact amount from the selected source account in its native currency
+    const sourceExplicitNativeDelta =
+      sourceAccount.currency === 'BS'
+        ? -sourceDeductBs
+        : spentCurrency === 'BS'
+          ? -sourceDeductUSD
+          : -cleanSpentAmount;
+    const updatedSourceAccount = applyAccountDelta(
+      sourceAccount,
+      -sourceDeductUSD,
+      safeBcvRate,
+      sourceExplicitNativeDelta
+    );
+
+    // 2) Re-read target cash USD account from ref after source update so both updates persist cleanly
+    const freshTargetAccount =
+      treasuryAccountsRef.current.find((a) => a.id === data.targetAccountId) ||
+      initialTargetAccount;
+    const targetExplicitNativeDelta =
+      freshTargetAccount.currency === 'BS'
+        ? Math.round(cleanPurchasedUsd * safeBcvRate * 100) / 100
+        : cleanPurchasedUsd;
+    const updatedTargetAccount = applyAccountDelta(
+      freshTargetAccount,
+      cleanPurchasedUsd,
+      safeBcvRate,
+      targetExplicitNativeDelta
+    );
+
+    // 3) Create two linked TreasuryMovements (GASTO on source account + INGRESO on cash USD account)
+    const now = new Date().toISOString();
+    const movDate = data.date || getVenezuelaDateYMD();
+    const ts = Date.now();
+    const expenseMovementId = `mov-${ts}-usd-out-${Math.random().toString(36).slice(2, 6)}`;
+    const incomeMovementId = `mov-${ts}-usd-in-${Math.random().toString(36).slice(2, 6)}`;
+
+    const expenseMovNum = nextMovementNumber();
+    const numMatch = expenseMovNum.match(/^(.+-)(\d+)$/);
+    const incomeMovNum = numMatch
+      ? `${numMatch[1]}${String(parseInt(numMatch[2], 10) + 1).padStart(4, '0')}`
+      : `${expenseMovNum}-B`;
+
+    const formattedUsdStr = cleanPurchasedUsd.toLocaleString('en-US', {
+      minimumFractionDigits: 2,
+      maximumFractionDigits: 2,
+    });
+    const formattedSpentStr =
+      spentCurrency === 'BS'
+        ? `Bs. ${cleanSpentAmount.toLocaleString('es-VE', {
+            minimumFractionDigits: 2,
+            maximumFractionDigits: 2,
+          })}`
+        : spentCurrency === 'USDT'
+          ? `${cleanSpentAmount.toLocaleString('en-US', {
+              minimumFractionDigits: 2,
+              maximumFractionDigits: 2,
+            })} USDT`
+          : `$${cleanSpentAmount.toLocaleString('en-US', {
+              minimumFractionDigits: 2,
+              maximumFractionDigits: 2,
+            })}`;
+
+    const userNote = data.notes?.trim() || '';
+    const rateNote =
+      spentCurrency === 'BS' && effectiveRate > 0
+        ? `Tasa efectiva: Bs. ${effectiveRate.toLocaleString('es-VE', {
+            minimumFractionDigits: 2,
+            maximumFractionDigits: 2,
+          })}/$`
+        : spentCurrency !== 'BS' && Math.abs(cleanSpentAmount - cleanPurchasedUsd) > 0.009
+          ? `Diferencia/comisión: ${(cleanSpentAmount - cleanPurchasedUsd).toFixed(2)} ${spentCurrency}`
+          : '';
+    const combinedNotes = [userNote, rateNote].filter(Boolean).join(' · ') || undefined;
+
+    const expenseMovement: TreasuryMovement = {
+      id: expenseMovementId,
+      movementNumber: expenseMovNum,
+      date: movDate,
+      type: 'GASTO',
+      accountId: updatedSourceAccount.id,
+      accountName: updatedSourceAccount.name,
+      accountGroup: updatedSourceAccount.group,
+      category: 'Compra de Dólares en Efectivo',
+      description: `Compra de $${formattedUsdStr} en efectivo → ${updatedTargetAccount.name} (${formattedSpentStr})`,
+      amountUSD: sourceDeductUSD,
+      bcvRate: safeBcvRate,
+      amountBs: sourceDeductBs,
+      reference: data.reference?.trim() || undefined,
+      linkedMovementId: incomeMovementId,
+      notes: combinedNotes,
+      createdAt: now,
+      updatedAt: now,
+    };
+
+    const incomeMovement: TreasuryMovement = {
+      id: incomeMovementId,
+      movementNumber: incomeMovNum,
+      date: movDate,
+      type: 'INGRESO',
+      accountId: updatedTargetAccount.id,
+      accountName: updatedTargetAccount.name,
+      accountGroup: updatedTargetAccount.group,
+      category: 'Ingreso de Dólares en Efectivo (Compra)',
+      description: `Compra de $${formattedUsdStr} en efectivo (Pagado desde ${updatedSourceAccount.name}: ${formattedSpentStr})`,
+      amountUSD: cleanPurchasedUsd,
+      bcvRate: safeBcvRate,
+      amountBs: sourceDeductBs,
+      reference: data.reference?.trim() || undefined,
+      linkedMovementId: expenseMovementId,
+      notes: combinedNotes,
+      createdAt: now,
+      updatedAt: now,
+    };
+
+    pendingSyncTreasuryMovementIdsRef.current.add(expenseMovement.id);
+    pendingSyncTreasuryMovementIdsRef.current.add(incomeMovement.id);
+    const nextMovements = [incomeMovement, expenseMovement, ...treasuryMovementsRef.current].sort(
+      (a, b) =>
+        (b.date || b.createdAt || '').localeCompare(a.date || a.createdAt || '') ||
+        (b.createdAt || '').localeCompare(a.createdAt || '')
+    );
+    treasuryMovementsRef.current = nextMovements;
+    setTreasuryMovements(nextMovements);
+    try {
+      safeSetStorageItem(STORAGE_KEYS.TREASURY_MOVEMENTS, JSON.stringify(nextMovements));
+    } catch {}
+    syncTreasuryMovementToFirestore(expenseMovement)
+      .then(() => pendingSyncTreasuryMovementIdsRef.current.delete(expenseMovement.id))
+      .catch(() => {});
+    syncTreasuryMovementToFirestore(incomeMovement)
+      .then(() => pendingSyncTreasuryMovementIdsRef.current.delete(incomeMovement.id))
+      .catch(() => {});
+
+    return {
+      expenseMovement,
+      incomeMovement,
+      sourceAccount: updatedSourceAccount,
+      targetAccount: updatedTargetAccount,
+      effectiveRate,
+      spentCurrency,
+    };
+  };
+
   const recordUsdtSale: AppContextType['recordUsdtSale'] = (data) => {
     const sourceAccount = treasuryAccountsRef.current.find((a) => a.id === data.sourceAccountId);
     const initialTargetAccount = treasuryAccountsRef.current.find(
@@ -19013,6 +19204,7 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
         markCommitmentPaidFromAccount,
         recordTreasuryMovement,
         recordUsdtPurchase,
+        recordCashUsdPurchase,
         recordUsdtSale,
         recordBankTransfer,
         updateTreasuryMovement,

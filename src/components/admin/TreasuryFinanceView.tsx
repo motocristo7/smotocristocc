@@ -557,6 +557,14 @@ export const TreasuryFinanceView: React.FC = () => {
   const [cashUsdSpentInput, setCashUsdSpentInput] = useState('');
   const [cashUsdPurchasedInput, setCashUsdPurchasedInput] = useState('');
   const [cashUsdDate, setCashUsdDate] = useState(todayStr);
+  const [cashUsdPaymentChannel, setCashUsdPaymentChannel] = useState<
+    'TRANSFERENCIA_MISMO_BANCO' | 'PAGO_MOVIL'
+  >('TRANSFERENCIA_MISMO_BANCO');
+  const [cashUsdIncludeCommission, setCashUsdIncludeCommission] = useState(false);
+  const [cashUsdCommissionMode, setCashUsdCommissionMode] = useState<'PERCENT' | 'AMOUNT'>(
+    'PERCENT'
+  );
+  const [cashUsdCommissionInput, setCashUsdCommissionInput] = useState('0.3');
   const [cashUsdReference, setCashUsdReference] = useState('');
   const [cashUsdNotes, setCashUsdNotes] = useState('');
   const [cashUsdError, setCashUsdError] = useState('');
@@ -1479,6 +1487,10 @@ export const TreasuryFinanceView: React.FC = () => {
     setCashUsdPurchasedInput(prefillUsdAmount ?? '');
     setCashUsdSpentInput('');
     setCashUsdDate(todayStr);
+    setCashUsdPaymentChannel('TRANSFERENCIA_MISMO_BANCO');
+    setCashUsdIncludeCommission(false);
+    setCashUsdCommissionMode('PERCENT');
+    setCashUsdCommissionInput('0.3');
     setCashUsdReference('');
     setCashUsdNotes('');
     setCashUsdError('');
@@ -1550,6 +1562,22 @@ export const TreasuryFinanceView: React.FC = () => {
       return;
     }
 
+    const shouldApplyChannel = spentCurrency === 'BS';
+    const rawCommissionInput = parseFloat(cashUsdCommissionInput || '0');
+    let resolvedCommission = 0;
+    if (
+      shouldApplyChannel &&
+      cashUsdPaymentChannel === 'PAGO_MOVIL' &&
+      cashUsdIncludeCommission &&
+      !isNaN(rawCommissionInput) &&
+      rawCommissionInput > 0
+    ) {
+      resolvedCommission =
+        cashUsdCommissionMode === 'PERCENT'
+          ? Math.round(spentVal * (rawCommissionInput / 100) * 100) / 100
+          : Math.round(rawCommissionInput * 100) / 100;
+    }
+
     const res = recordCashUsdPurchase({
       date: cashUsdDate || todayStr,
       sourceAccountId: cashUsdSourceAccountId,
@@ -1557,6 +1585,8 @@ export const TreasuryFinanceView: React.FC = () => {
       spentAmount: spentVal,
       spentCurrency,
       purchasedUsd: purchasedUsdVal,
+      paymentChannel: shouldApplyChannel ? cashUsdPaymentChannel : undefined,
+      commissionAmount: resolvedCommission,
       bcvRate,
       reference: cashUsdReference.trim() || undefined,
       notes: cashUsdNotes.trim() || undefined,
@@ -1565,6 +1595,10 @@ export const TreasuryFinanceView: React.FC = () => {
     if (res) {
       setQuickCashUsdCardInput('');
       const spentFormatted = formatNativeBalance(res.spentCurrency, spentVal);
+      const commissionText =
+        res.commissionAmount > 0
+          ? ` + comisión bancaria ${formatNativeBalance(res.spentCurrency, res.commissionAmount)} (Total debitado: ${formatNativeBalance(res.spentCurrency, res.totalSourceDeducted)})`
+          : '';
       const rateSuffix =
         res.spentCurrency === 'BS' && res.effectiveRate > 0
           ? ` (Tasa: Bs. ${res.effectiveRate.toLocaleString('es-VE', {
@@ -1574,7 +1608,7 @@ export const TreasuryFinanceView: React.FC = () => {
           : '';
       showBanner(
         'success',
-        `Compra de ${formatUSD(purchasedUsdVal)} en efectivo acreditada en ${res.targetAccount.name} · Descontado ${spentFormatted} de ${res.sourceAccount.name}${rateSuffix}.`
+        `Compra de ${formatUSD(purchasedUsdVal)} en efectivo acreditada en ${res.targetAccount.name} · Descontado ${spentFormatted}${commissionText} de ${res.sourceAccount.name}${rateSuffix}.`
       );
       setIsCashUsdModalOpen(false);
     } else {
@@ -2020,6 +2054,22 @@ export const TreasuryFinanceView: React.FC = () => {
     const validUsd =
       !isNaN(purchasedVal) && purchasedVal > 0 ? Math.round(purchasedVal * 100) / 100 : 0;
 
+    const rawCommInput = parseFloat(cashUsdCommissionInput || '0');
+    const commissionAmount =
+      spentCurrency === 'BS' &&
+      cashUsdPaymentChannel === 'PAGO_MOVIL' &&
+      cashUsdIncludeCommission &&
+      !isNaN(rawCommInput) &&
+      rawCommInput > 0
+        ? cashUsdCommissionMode === 'PERCENT'
+          ? validSpent > 0
+            ? Math.round(validSpent * (rawCommInput / 100) * 100) / 100
+            : 0
+          : Math.round(rawCommInput * 100) / 100
+        : 0;
+
+    const totalSourceDeduct = Math.round((validSpent + commissionAmount) * 100) / 100;
+
     const effectiveRate =
       spentCurrency === 'BS' && validSpent > 0 && validUsd > 0
         ? Math.round((validSpent / validUsd) * 100) / 100
@@ -2030,7 +2080,7 @@ export const TreasuryFinanceView: React.FC = () => {
         : 0;
 
     const sourceNextNative = sourceAcc
-      ? Math.round(((Number(sourceAcc.nativeBalance) || 0) - validSpent) * 100) / 100
+      ? Math.round(((Number(sourceAcc.nativeBalance) || 0) - totalSourceDeduct) * 100) / 100
       : 0;
     const targetNextNative = targetAcc
       ? Math.round(
@@ -2040,7 +2090,7 @@ export const TreasuryFinanceView: React.FC = () => {
         ) / 100
       : 0;
     const exceedsSourceBalance = Boolean(
-      sourceAcc && validSpent > (Number(sourceAcc.nativeBalance) || 0) + 0.009
+      sourceAcc && totalSourceDeduct > (Number(sourceAcc.nativeBalance) || 0) + 0.009
     );
 
     return {
@@ -2049,6 +2099,8 @@ export const TreasuryFinanceView: React.FC = () => {
       spentCurrency,
       validSpent,
       validUsd,
+      commissionAmount,
+      totalSourceDeduct,
       effectiveRate,
       diffAmount,
       sourceNextNative,
@@ -2061,6 +2113,10 @@ export const TreasuryFinanceView: React.FC = () => {
     cashUsdTargetAccountId,
     cashUsdSpentInput,
     cashUsdPurchasedInput,
+    cashUsdPaymentChannel,
+    cashUsdIncludeCommission,
+    cashUsdCommissionMode,
+    cashUsdCommissionInput,
     bcvRate,
   ]);
 
@@ -6104,6 +6160,173 @@ export const TreasuryFinanceView: React.FC = () => {
                 </div>
               </div>
 
+              {/* Payment Channel (Same-Bank Transfer vs Pago Móvil + Optional Bank Commission) */}
+              {cashUsdPurchasePreview.spentCurrency === 'BS' && (
+                <div className="space-y-2.5">
+                  <div>
+                    <label className="block font-semibold text-slate-700 mb-1.5">
+                      ¿Cómo se realizó el pago en Bolívares? *
+                    </label>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setCashUsdPaymentChannel('TRANSFERENCIA_MISMO_BANCO');
+                          setCashUsdIncludeCommission(false);
+                        }}
+                        className={`p-2.5 rounded-xl border-2 text-left transition-all cursor-pointer ${
+                          cashUsdPaymentChannel === 'TRANSFERENCIA_MISMO_BANCO'
+                            ? 'border-emerald-600 bg-emerald-50 text-emerald-950 shadow-2xs'
+                            : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                        }`}
+                      >
+                        <span className="block font-bold text-xs">Transferencia mismo banco</span>
+                        <span className="block text-[10px] text-slate-500 mt-0.5">
+                          Sin comisión bancaria adicional
+                        </span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setCashUsdPaymentChannel('PAGO_MOVIL');
+                        }}
+                        className={`p-2.5 rounded-xl border-2 text-left transition-all cursor-pointer ${
+                          cashUsdPaymentChannel === 'PAGO_MOVIL'
+                            ? 'border-amber-500 bg-amber-50 text-amber-950 shadow-2xs'
+                            : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                        }`}
+                      >
+                        <span className="block font-bold text-xs">Pago Móvil</span>
+                        <span className="block text-[10px] text-slate-500 mt-0.5">
+                          Permite descontar comisión del banco
+                        </span>
+                      </button>
+                    </div>
+                  </div>
+
+                  {cashUsdPaymentChannel === 'PAGO_MOVIL' && (
+                    <div className="rounded-xl border border-amber-200 bg-amber-50/70 p-3 space-y-2.5">
+                      <label className="flex items-start gap-2.5 cursor-pointer select-none">
+                        <input
+                          type="checkbox"
+                          checked={cashUsdIncludeCommission}
+                          onChange={(e) => {
+                            const checked = e.target.checked;
+                            setCashUsdIncludeCommission(checked);
+                            if (checked && !cashUsdCommissionInput) {
+                              setCashUsdCommissionMode('PERCENT');
+                              setCashUsdCommissionInput('0.3');
+                            }
+                          }}
+                          className="mt-0.5 w-4 h-4 rounded border-amber-400 text-amber-600 focus:ring-amber-500 cursor-pointer"
+                        />
+                        <div className="min-w-0">
+                          <span className="block font-bold text-amber-950 text-xs">
+                            Descontar también la comisión del banco (Pago Móvil)
+                          </span>
+                          <span className="block text-[10px] text-amber-800/90 mt-0.5">
+                            Se debitará de la misma cuenta bancaria como un movimiento vinculado de Comisión Bancaria.
+                          </span>
+                        </div>
+                      </label>
+
+                      {cashUsdIncludeCommission && (
+                        <div className="space-y-2 pt-1 border-t border-amber-200/80">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div className="flex flex-wrap items-center gap-1">
+                              {['0.3', '0.5', '1', '1.5'].map((pct) => (
+                                <button
+                                  key={pct}
+                                  type="button"
+                                  onClick={() => {
+                                    setCashUsdCommissionMode('PERCENT');
+                                    setCashUsdCommissionInput(pct);
+                                  }}
+                                  className={`px-2 py-1 rounded-md text-[10px] font-bold border transition-colors cursor-pointer font-mono ${
+                                    cashUsdCommissionMode === 'PERCENT' &&
+                                    cashUsdCommissionInput === pct
+                                      ? 'bg-amber-500 text-slate-950 border-amber-500'
+                                      : 'bg-white text-amber-900 border-amber-200 hover:bg-amber-100/70'
+                                  }`}
+                                >
+                                  {pct}%
+                                </button>
+                              ))}
+                            </div>
+
+                            <div className="flex items-center gap-1 p-0.5 rounded-lg bg-white border border-amber-200">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setCashUsdCommissionMode('PERCENT');
+                                  setCashUsdCommissionInput('0.3');
+                                }}
+                                className={`px-2 py-1 rounded-md text-[10px] font-bold cursor-pointer transition-colors ${
+                                  cashUsdCommissionMode === 'PERCENT'
+                                    ? 'bg-amber-500 text-slate-950'
+                                    : 'text-slate-600 hover:text-slate-900'
+                                }`}
+                              >
+                                Porcentaje (%)
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setCashUsdCommissionMode('AMOUNT');
+                                  setCashUsdCommissionInput('');
+                                }}
+                                className={`px-2 py-1 rounded-md text-[10px] font-bold cursor-pointer transition-colors ${
+                                  cashUsdCommissionMode === 'AMOUNT'
+                                    ? 'bg-amber-500 text-slate-950'
+                                    : 'text-slate-600 hover:text-slate-900'
+                                }`}
+                              >
+                                Monto (Bs.)
+                              </button>
+                            </div>
+                          </div>
+
+                          <div className="relative">
+                            <input
+                              type="number"
+                              step="any"
+                              min="0"
+                              value={cashUsdCommissionInput}
+                              onChange={(e) => setCashUsdCommissionInput(e.target.value)}
+                              placeholder={
+                                cashUsdCommissionMode === 'PERCENT'
+                                  ? 'Ej: 0.3 (0.3% interbancario)'
+                                  : 'Ej: 285.00 Bs.'
+                              }
+                              className="w-full pl-3 pr-12 py-2 rounded-xl border border-amber-300 bg-white font-mono text-xs font-bold text-slate-900 focus:outline-none focus:ring-2 focus:ring-amber-500/30"
+                            />
+                            <span className="absolute right-3 top-1/2 -translate-y-1/2 text-[11px] font-mono font-bold text-amber-700">
+                              {cashUsdCommissionMode === 'PERCENT' ? '%' : 'Bs.'}
+                            </span>
+                          </div>
+
+                          {cashUsdPurchasePreview.commissionAmount > 0 && (
+                            <p className="text-[10px] font-mono font-semibold text-amber-950 flex flex-wrap items-center justify-between gap-1">
+                              <span>
+                                Comisión a descontar:{' '}
+                                <strong className="text-rose-700">
+                                  {formatBs(cashUsdPurchasePreview.commissionAmount)}
+                                </strong>
+                              </span>
+                              <span>
+                                Total a debitar:{' '}
+                                <strong>{formatBs(cashUsdPurchasePreview.totalSourceDeduct)}</strong>
+                              </span>
+                            </p>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
+              )}
+
               {/* Live Treasury Impact Preview */}
               {(cashUsdPurchasePreview.validSpent > 0 || cashUsdPurchasePreview.validUsd > 0) && (
                 <div className="rounded-xl border border-slate-200 bg-slate-50 p-3.5 space-y-2.5">
@@ -6151,6 +6374,24 @@ export const TreasuryFinanceView: React.FC = () => {
                               cashUsdPurchasePreview.validSpent
                             )}
                           </p>
+                          {cashUsdPurchasePreview.commissionAmount > 0 && (
+                            <>
+                              <p className="text-[10px] font-mono text-amber-800 tabular-nums">
+                                + Comisión Pago Móvil: -{' '}
+                                {formatNativeBalance(
+                                  cashUsdPurchasePreview.sourceAcc.currency,
+                                  cashUsdPurchasePreview.commissionAmount
+                                )}
+                              </p>
+                              <p className="text-[10px] font-mono font-extrabold text-rose-700 tabular-nums pt-0.5 border-t border-rose-100">
+                                Total debitado: -{' '}
+                                {formatNativeBalance(
+                                  cashUsdPurchasePreview.sourceAcc.currency,
+                                  cashUsdPurchasePreview.totalSourceDeduct
+                                )}
+                              </p>
+                            </>
+                          )}
                           <p className="text-[10px] text-slate-500 font-mono tabular-nums">
                             Nuevo saldo:{' '}
                             <span
@@ -6202,7 +6443,7 @@ export const TreasuryFinanceView: React.FC = () => {
                       <div className="flex items-start gap-1.5 text-[11px] text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-2.5 py-2">
                         <AlertTriangle className="w-3.5 h-3.5 text-amber-600 shrink-0 mt-0.5" />
                         <span>
-                          El monto supera el saldo actual de{' '}
+                          El total a debitar supera el saldo actual de{' '}
                           <strong>{cashUsdPurchasePreview.sourceAcc.name}</strong>. Puedes
                           continuar y la cuenta quedará en saldo negativo hasta que registres
                           ingresos o ajustes su saldo.

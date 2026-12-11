@@ -854,16 +854,21 @@ interface AppContextType {
     spentAmount: number;
     spentCurrency?: 'BS' | 'USD' | 'USDT';
     purchasedUsd: number;
+    paymentChannel?: 'TRANSFERENCIA_MISMO_BANCO' | 'PAGO_MOVIL';
+    commissionAmount?: number;
     bcvRate?: number;
     reference?: string;
     notes?: string;
   }) => {
     expenseMovement: TreasuryMovement;
     incomeMovement: TreasuryMovement;
+    commissionMovement?: TreasuryMovement;
     sourceAccount: TreasuryAccount;
     targetAccount: TreasuryAccount;
     effectiveRate: number;
     spentCurrency: 'BS' | 'USD' | 'USDT';
+    commissionAmount: number;
+    totalSourceDeducted: number;
   } | null;
   recordUsdtSale: (data: {
     date: string;
@@ -15290,6 +15295,8 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
 
     const cleanSpentAmount = Math.round(Math.max(0, Number(data.spentAmount) || 0) * 100) / 100;
     const cleanPurchasedUsd = Math.round(Math.max(0, Number(data.purchasedUsd) || 0) * 100) / 100;
+    const cleanCommission =
+      Math.round(Math.max(0, Number(data.commissionAmount) || 0) * 100) / 100;
     if (cleanSpentAmount <= 0 || cleanPurchasedUsd <= 0) return null;
 
     const safeBcvRate =
@@ -15305,21 +15312,39 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
       spentCurrency === 'BS'
         ? cleanSpentAmount
         : Math.round(cleanSpentAmount * safeBcvRate * 100) / 100;
+
+    const commissionUSD =
+      cleanCommission <= 0
+        ? 0
+        : spentCurrency === 'BS'
+          ? Math.round((cleanCommission / safeBcvRate) * 100) / 100
+          : cleanCommission;
+    const commissionBs =
+      cleanCommission <= 0
+        ? 0
+        : spentCurrency === 'BS'
+          ? cleanCommission
+          : Math.round(cleanCommission * safeBcvRate * 100) / 100;
+
+    const totalSourceDeducted = Math.round((cleanSpentAmount + cleanCommission) * 100) / 100;
+    const totalSourceDeductUSD = Math.round((sourceDeductUSD + commissionUSD) * 100) / 100;
+    const totalSourceDeductBs = Math.round((sourceDeductBs + commissionBs) * 100) / 100;
+
     const effectiveRate =
       spentCurrency === 'BS'
         ? Math.round((cleanSpentAmount / cleanPurchasedUsd) * 100) / 100
         : 0;
 
-    // 1) Deduct exact amount from the selected source account in its native currency
+    // 1) Deduct purchase amount + optional bank commission from the selected source account
     const sourceExplicitNativeDelta =
       sourceAccount.currency === 'BS'
-        ? -sourceDeductBs
+        ? -totalSourceDeductBs
         : spentCurrency === 'BS'
-          ? -sourceDeductUSD
-          : -cleanSpentAmount;
+          ? -totalSourceDeductUSD
+          : -totalSourceDeducted;
     const updatedSourceAccount = applyAccountDelta(
       sourceAccount,
-      -sourceDeductUSD,
+      -totalSourceDeductUSD,
       safeBcvRate,
       sourceExplicitNativeDelta
     );
@@ -15339,38 +15364,55 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
       targetExplicitNativeDelta
     );
 
-    // 3) Create two linked TreasuryMovements (GASTO on source account + INGRESO on cash USD account)
+    // 3) Create linked TreasuryMovements (GASTO on source, INGRESO on cash USD, plus optional GASTO Comisión Bancaria)
     const now = new Date().toISOString();
     const movDate = data.date || getVenezuelaDateYMD();
     const ts = Date.now();
-    const expenseMovementId = `mov-${ts}-usd-out-${Math.random().toString(36).slice(2, 6)}`;
-    const incomeMovementId = `mov-${ts}-usd-in-${Math.random().toString(36).slice(2, 6)}`;
+    const randTag = Math.random().toString(36).slice(2, 6);
+    const transferGroupId = `usd-buy-${ts}-${randTag}`;
+    const expenseMovementId = `mov-${ts}-usd-out-${randTag}`;
+    const incomeMovementId = `mov-${ts}-usd-in-${randTag}`;
+    const commissionMovementId = `mov-${ts}-usd-fee-${randTag}`;
 
     const expenseMovNum = nextMovementNumber();
     const numMatch = expenseMovNum.match(/^(.+-)(\d+)$/);
     const incomeMovNum = numMatch
       ? `${numMatch[1]}${String(parseInt(numMatch[2], 10) + 1).padStart(4, '0')}`
       : `${expenseMovNum}-B`;
+    const commissionMovNum = numMatch
+      ? `${numMatch[1]}${String(parseInt(numMatch[2], 10) + 2).padStart(4, '0')}`
+      : `${expenseMovNum}-C`;
 
     const formattedUsdStr = cleanPurchasedUsd.toLocaleString('en-US', {
       minimumFractionDigits: 2,
       maximumFractionDigits: 2,
     });
-    const formattedSpentStr =
+    const formatCurrencyVal = (val: number) =>
       spentCurrency === 'BS'
-        ? `Bs. ${cleanSpentAmount.toLocaleString('es-VE', {
+        ? `Bs. ${val.toLocaleString('es-VE', {
             minimumFractionDigits: 2,
             maximumFractionDigits: 2,
           })}`
         : spentCurrency === 'USDT'
-          ? `${cleanSpentAmount.toLocaleString('en-US', {
+          ? `${val.toLocaleString('en-US', {
               minimumFractionDigits: 2,
               maximumFractionDigits: 2,
             })} USDT`
-          : `$${cleanSpentAmount.toLocaleString('en-US', {
+          : `$${val.toLocaleString('en-US', {
               minimumFractionDigits: 2,
               maximumFractionDigits: 2,
             })}`;
+
+    const formattedSpentStr = formatCurrencyVal(cleanSpentAmount);
+    const formattedCommissionStr = cleanCommission > 0 ? formatCurrencyVal(cleanCommission) : '';
+
+    const channelLabel =
+      data.paymentChannel === 'PAGO_MOVIL'
+        ? 'Pago Móvil'
+        : data.paymentChannel === 'TRANSFERENCIA_MISMO_BANCO'
+          ? 'Transferencia mismo banco'
+          : '';
+    const channelSuffix = channelLabel ? ` · ${channelLabel}` : '';
 
     const userNote = data.notes?.trim() || '';
     const rateNote =
@@ -15382,7 +15424,11 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
         : spentCurrency !== 'BS' && Math.abs(cleanSpentAmount - cleanPurchasedUsd) > 0.009
           ? `Diferencia/comisión: ${(cleanSpentAmount - cleanPurchasedUsd).toFixed(2)} ${spentCurrency}`
           : '';
-    const combinedNotes = [userNote, rateNote].filter(Boolean).join(' · ') || undefined;
+    const commissionNote =
+      cleanCommission > 0 ? `Comisión bancaria descontada: ${formattedCommissionStr}` : '';
+    const combinedNotes =
+      [userNote, channelLabel, rateNote, commissionNote].filter(Boolean).join(' · ') || undefined;
+    const cleanRef = data.reference?.trim() || undefined;
 
     const expenseMovement: TreasuryMovement = {
       id: expenseMovementId,
@@ -15393,12 +15439,13 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
       accountName: updatedSourceAccount.name,
       accountGroup: updatedSourceAccount.group,
       category: 'Compra de Dólares en Efectivo',
-      description: `Compra de $${formattedUsdStr} en efectivo → ${updatedTargetAccount.name} (${formattedSpentStr})`,
+      description: `Compra de $${formattedUsdStr} en efectivo → ${updatedTargetAccount.name} (${formattedSpentStr}${channelSuffix})`,
       amountUSD: sourceDeductUSD,
       bcvRate: safeBcvRate,
       amountBs: sourceDeductBs,
-      reference: data.reference?.trim() || undefined,
+      reference: cleanRef,
       linkedMovementId: incomeMovementId,
+      transferGroupId,
       notes: combinedNotes,
       createdAt: now,
       updatedAt: now,
@@ -15413,20 +15460,47 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
       accountName: updatedTargetAccount.name,
       accountGroup: updatedTargetAccount.group,
       category: 'Ingreso de Dólares en Efectivo (Compra)',
-      description: `Compra de $${formattedUsdStr} en efectivo (Pagado desde ${updatedSourceAccount.name}: ${formattedSpentStr})`,
+      description: `Compra de $${formattedUsdStr} en efectivo (Pagado desde ${updatedSourceAccount.name}: ${formattedSpentStr}${channelSuffix})`,
       amountUSD: cleanPurchasedUsd,
       bcvRate: safeBcvRate,
       amountBs: sourceDeductBs,
-      reference: data.reference?.trim() || undefined,
+      reference: cleanRef,
       linkedMovementId: expenseMovementId,
+      transferGroupId,
       notes: combinedNotes,
       createdAt: now,
       updatedAt: now,
     };
 
-    pendingSyncTreasuryMovementIdsRef.current.add(expenseMovement.id);
-    pendingSyncTreasuryMovementIdsRef.current.add(incomeMovement.id);
-    const nextMovements = [incomeMovement, expenseMovement, ...treasuryMovementsRef.current].sort(
+    const createdMovements: TreasuryMovement[] = [incomeMovement, expenseMovement];
+    let commissionMovement: TreasuryMovement | undefined;
+
+    if (cleanCommission > 0) {
+      commissionMovement = {
+        id: commissionMovementId,
+        movementNumber: commissionMovNum,
+        date: movDate,
+        type: 'GASTO',
+        accountId: updatedSourceAccount.id,
+        accountName: updatedSourceAccount.name,
+        accountGroup: updatedSourceAccount.group,
+        category: 'Comisión Bancaria',
+        description: `Comisión bancaria ${channelLabel || 'Pago Móvil'} por compra de $${formattedUsdStr} en efectivo (${formattedCommissionStr})`,
+        amountUSD: commissionUSD,
+        bcvRate: safeBcvRate,
+        amountBs: commissionBs,
+        reference: cleanRef,
+        linkedMovementId: expenseMovementId,
+        transferGroupId,
+        notes: userNote || `Comisión asociada a ${expenseMovNum}`,
+        createdAt: now,
+        updatedAt: now,
+      };
+      createdMovements.push(commissionMovement);
+    }
+
+    createdMovements.forEach((m) => pendingSyncTreasuryMovementIdsRef.current.add(m.id));
+    const nextMovements = [...createdMovements, ...treasuryMovementsRef.current].sort(
       (a, b) =>
         (b.date || b.createdAt || '').localeCompare(a.date || a.createdAt || '') ||
         (b.createdAt || '').localeCompare(a.createdAt || '')
@@ -15436,20 +15510,22 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
     try {
       safeSetStorageItem(STORAGE_KEYS.TREASURY_MOVEMENTS, JSON.stringify(nextMovements));
     } catch {}
-    syncTreasuryMovementToFirestore(expenseMovement)
-      .then(() => pendingSyncTreasuryMovementIdsRef.current.delete(expenseMovement.id))
-      .catch(() => {});
-    syncTreasuryMovementToFirestore(incomeMovement)
-      .then(() => pendingSyncTreasuryMovementIdsRef.current.delete(incomeMovement.id))
-      .catch(() => {});
+    createdMovements.forEach((m) => {
+      syncTreasuryMovementToFirestore(m)
+        .then(() => pendingSyncTreasuryMovementIdsRef.current.delete(m.id))
+        .catch(() => {});
+    });
 
     return {
       expenseMovement,
       incomeMovement,
+      commissionMovement,
       sourceAccount: updatedSourceAccount,
       targetAccount: updatedTargetAccount,
       effectiveRate,
       spentCurrency,
+      commissionAmount: cleanCommission,
+      totalSourceDeducted,
     };
   };
 

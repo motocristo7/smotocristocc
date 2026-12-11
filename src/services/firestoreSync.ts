@@ -1408,7 +1408,12 @@ export function subscribeToInsumosForros(
 
 export async function syncInsumoForroToFirestore(insumo: Insumo): Promise<void> {
   try {
-    await setDoc(doc(db, 'insumosForros', insumo.id), stripUndefined(insumo));
+    const cleanImg = await sanitizeImageUrlField(insumo.imagenUrl, 'products', insumo.id || 'insumo');
+    const cleanInsumo: Insumo = stripBase64ImagesDeep({
+      ...insumo,
+      ...(cleanImg ? { imagenUrl: cleanImg } : { imagenUrl: undefined }),
+    });
+    await setDoc(doc(db, 'insumosForros', insumo.id), stripUndefined(cleanInsumo));
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, `insumosForros/${insumo.id}`);
   }

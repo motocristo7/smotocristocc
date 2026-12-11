@@ -1052,6 +1052,11 @@ interface AppContextType {
     serviceOrder?: ServiceOrder;
     technicianPayout?: TechnicianPayout;
     purchaseOrder?: PurchaseOrder;
+    customerHistoryReport?: {
+      customer: Customer;
+      sales: Sale[];
+      serviceOrders: ServiceOrder[];
+    };
     pdfFileName?: string;
     secondaryNotification?: {
       label: string;
@@ -1076,6 +1081,11 @@ interface AppContextType {
     serviceOrder?: ServiceOrder;
     technicianPayout?: TechnicianPayout;
     purchaseOrder?: PurchaseOrder;
+    customerHistoryReport?: {
+      customer: Customer;
+      sales: Sale[];
+      serviceOrders: ServiceOrder[];
+    };
     pdfFileName?: string;
     secondaryNotification?: {
       label: string;
@@ -2281,6 +2291,11 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
     serviceOrder?: ServiceOrder;
     technicianPayout?: TechnicianPayout;
     purchaseOrder?: PurchaseOrder;
+    customerHistoryReport?: {
+      customer: Customer;
+      sales: Sale[];
+      serviceOrders: ServiceOrder[];
+    };
     pdfFileName?: string;
     secondaryNotification?: {
       label: string;
@@ -18150,6 +18165,7 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
       stockDisponible: cleanStock,
       ...(cleanMinStock !== undefined ? { stockMinimo: cleanMinStock } : {}),
       ...(data.proveedor?.trim() ? { proveedor: data.proveedor.trim() } : {}),
+      ...(data.imagenUrl?.trim() ? { imagenUrl: data.imagenUrl.trim().slice(0, 2048) } : {}),
       createdAt: now,
       updatedAt: now,
     };
@@ -18210,6 +18226,9 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
         : {}),
       ...(updates.proveedor !== undefined
         ? { proveedor: updates.proveedor?.trim() || undefined }
+        : {}),
+      ...(updates.imagenUrl !== undefined
+        ? { imagenUrl: updates.imagenUrl?.trim().slice(0, 2048) || undefined }
         : {}),
       updatedAt: now,
     };

@@ -5,6 +5,13 @@ import { VENEZUELA_LOCATIONS } from '../../data/venezuela';
 import { formatUSD, formatBs, sanitizePhone, buildInvoiceWhatsAppMessage } from '../../utils/whatsapp';
 import { downloadInvoicePDF } from '../../utils/pdfInvoice';
 import {
+  buildCustomerHistoryData,
+  buildCustomerHistoryWhatsAppMessage,
+  downloadCustomerHistoryPDF,
+  formatShortDateVE,
+  formatShortDateTimeVE,
+} from '../../utils/customerHistoryReport';
+import {
   Users,
   Search,
   Plus,
@@ -26,6 +33,10 @@ import {
   ArrowUpDown,
   Clock,
   AlertCircle,
+  Wallet,
+  CreditCard,
+  Send,
+  CheckCircle2,
 } from 'lucide-react';
 
 type CustomerSortOption =
@@ -95,6 +106,8 @@ export const CustomersView: React.FC = () => {
   const [sortBy, setSortBy] = useState<CustomerSortOption>('created_desc');
   const [onlyPendingAccounts, setOnlyPendingAccounts] = useState(false);
   const [selectedCustomer, setSelectedCustomer] = useState<Customer | null>(null);
+  const [historyTab, setHistoryTab] = useState<'ALL' | 'PURCHASES' | 'ABONOS' | 'SERVICES'>('ALL');
+  const [reportDownloaded, setReportDownloaded] = useState(false);
   const [isAddModalOpen, setIsAddModalOpen] = useState(false);
   const [editingCustomer, setEditingCustomer] = useState<Customer | null>(null);
   const [confirmDeleteCustomerId, setConfirmDeleteCustomerId] = useState<string | null>(null);
@@ -316,6 +329,57 @@ export const CustomersView: React.FC = () => {
     window.open(url, '_blank', 'noopener,noreferrer');
   };
 
+  const getCustomerRecords = (customer: Customer) => {
+    const metrics = customerMetricsMap.get(customer.id);
+    const custSales =
+      metrics?.custSales || sales.filter((s) => doesRecordBelongToCustomer(s, customer));
+    const custServices =
+      metrics?.custServices || serviceOrders.filter((o) => doesRecordBelongToCustomer(o, customer));
+    return { custSales, custServices };
+  };
+
+  const handleOpenCustomerHistory = (customer: Customer) => {
+    setHistoryTab('ALL');
+    setReportDownloaded(false);
+    setSelectedCustomer(customer);
+  };
+
+  const handleDownloadCustomerReport = (customer: Customer) => {
+    const { custSales, custServices } = getCustomerRecords(customer);
+    downloadCustomerHistoryPDF(customer, custSales, custServices, settings);
+    setReportDownloaded(true);
+    setTimeout(() => setReportDownloaded(false), 3000);
+  };
+
+  const handleSendCustomerReport = (customer: Customer) => {
+    const { custSales, custServices } = getCustomerRecords(customer);
+    const { message, url } = buildCustomerHistoryWhatsAppMessage(
+      customer,
+      custSales,
+      custServices,
+      settings
+    );
+    setWhatsappModalData({
+      title: `Reporte de Historial · ${customer.name}`,
+      message,
+      url,
+      phone: customer.phone,
+      recipientName: customer.name,
+      primaryLabel: 'Enviar Reporte por WhatsApp',
+      customerHistoryReport: {
+        customer,
+        sales: custSales,
+        serviceOrders: custServices,
+      },
+    });
+  };
+
+  const selectedCustomerHistory = useMemo(() => {
+    if (!selectedCustomer) return null;
+    const { custSales, custServices } = getCustomerRecords(selectedCustomer);
+    return buildCustomerHistoryData(custSales, custServices, rate);
+  }, [selectedCustomer, customerMetricsMap, sales, serviceOrders, rate]);
+
   return (
     <div className="space-y-6">
       {/* Header */}
@@ -516,11 +580,25 @@ export const CustomersView: React.FC = () => {
                       <td className="py-3 px-4 text-right">
                         <div className="flex items-center justify-end gap-1.5">
                           <button
-                            onClick={() => setSelectedCustomer(cust)}
+                            onClick={() => handleOpenCustomerHistory(cust)}
                             className="p-1.5 text-slate-500 hover:text-slate-900 hover:bg-slate-100 rounded cursor-pointer"
-                            title="Ver Historial Completo"
+                            title="Ver Historial Completo (Compras, Abonos y Taller)"
                           >
                             <Eye className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            onClick={() => handleDownloadCustomerReport(cust)}
+                            className="p-1.5 text-blue-600 hover:text-blue-800 hover:bg-blue-50 rounded cursor-pointer"
+                            title="Descargar Reporte PDF del Cliente"
+                          >
+                            <FileDown className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            onClick={() => handleSendCustomerReport(cust)}
+                            className="p-1.5 bg-emerald-50 text-emerald-700 hover:bg-emerald-100 rounded cursor-pointer"
+                            title="Enviar Reporte de Historial y Abonos al Cliente"
+                          >
+                            <Send className="w-3.5 h-3.5" />
                           </button>
                           <button
                             onClick={() => handleOpenEditModal(cust)}
@@ -531,7 +609,7 @@ export const CustomersView: React.FC = () => {
                           </button>
                           <button
                             onClick={() => handleOpenWhatsAppChat(cust)}
-                            className="p-1.5 bg-emerald-50 text-emerald-700 hover:bg-emerald-100 rounded cursor-pointer"
+                            className="p-1.5 text-slate-500 hover:text-emerald-700 hover:bg-emerald-50 rounded cursor-pointer"
                             title="Chatear en WhatsApp"
                           >
                             <MessageSquare className="w-3.5 h-3.5" />
@@ -574,34 +652,54 @@ export const CustomersView: React.FC = () => {
       </div>
 
       {/* Customer Detail Drawer / Modal */}
-      {selectedCustomer && (
+      {selectedCustomer && selectedCustomerHistory && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-xs">
-          <div className="bg-white rounded-2xl shadow-2xl border border-slate-200 w-full max-w-2xl overflow-hidden flex flex-col max-h-[90vh]">
-            <div className="p-5 bg-slate-900 text-white flex items-center justify-between">
+          <div className="bg-white rounded-2xl shadow-2xl border border-slate-200 w-full max-w-3xl overflow-hidden flex flex-col max-h-[92vh]">
+            <div className="p-5 bg-slate-900 text-white flex flex-wrap items-center justify-between gap-3">
               <div>
                 <span className="text-[10px] font-bold text-amber-400 uppercase tracking-wider block">
-                  Perfil de Cliente e Historial (Venezuela)
+                  Perfil de Cliente, Compras y Abonos
                 </span>
                 <h3 className="font-bold text-base font-display mt-0.5">{selectedCustomer.name}</h3>
               </div>
-              <div className="flex items-center gap-2">
+              <div className="flex items-center gap-2 flex-wrap">
                 <button
+                  type="button"
+                  onClick={() => handleDownloadCustomerReport(selectedCustomer)}
+                  className="px-3 py-1.5 bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold rounded-lg text-xs flex items-center gap-1.5 cursor-pointer transition-colors shadow-xs"
+                  title="Descargar estado de cuenta completo en PDF (compras, abonos y saldo)"
+                >
+                  <FileDown className="w-3.5 h-3.5" />
+                  <span>{reportDownloaded ? '¡Reporte Descargado!' : 'Descargar Reporte PDF'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleSendCustomerReport(selectedCustomer)}
+                  className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-500 text-white font-bold rounded-lg text-xs flex items-center gap-1.5 cursor-pointer transition-colors shadow-xs"
+                  title="Enviar estado de cuenta con compras y abonos al WhatsApp del cliente"
+                >
+                  <Send className="w-3.5 h-3.5" />
+                  <span>Enviar Reporte</span>
+                </button>
+                <button
+                  type="button"
                   onClick={() => handleOpenEditModal(selectedCustomer)}
-                  className="px-2.5 py-1.5 bg-amber-500 hover:bg-amber-600 text-slate-950 font-semibold rounded-lg text-xs flex items-center gap-1.5 cursor-pointer transition-colors"
+                  className="px-2.5 py-1.5 bg-slate-800 hover:bg-slate-700 text-slate-100 font-semibold rounded-lg text-xs flex items-center gap-1.5 cursor-pointer transition-colors"
                   title="Editar datos del cliente"
                 >
                   <Edit2 className="w-3.5 h-3.5" />
                   <span>Editar</span>
                 </button>
                 <button
+                  type="button"
                   onClick={() => handleDeleteCustomer(selectedCustomer.id)}
-                  className="px-2.5 py-1.5 bg-red-600/80 hover:bg-red-600 text-white font-semibold rounded-lg text-xs flex items-center gap-1.5 cursor-pointer transition-colors"
+                  className="p-1.5 bg-red-600/80 hover:bg-red-600 text-white rounded-lg cursor-pointer transition-colors"
                   title="Eliminar este cliente"
                 >
                   <Trash2 className="w-3.5 h-3.5" />
-                  <span>Eliminar</span>
                 </button>
                 <button
+                  type="button"
                   onClick={() => setSelectedCustomer(null)}
                   className="p-1.5 text-slate-400 hover:text-white rounded-lg hover:bg-slate-800 transition-colors cursor-pointer"
                 >
@@ -610,7 +708,7 @@ export const CustomersView: React.FC = () => {
               </div>
             </div>
 
-            <div className="p-6 overflow-y-auto space-y-6 text-xs bg-slate-50">
+            <div className="p-6 overflow-y-auto space-y-5 text-xs bg-slate-50">
               {/* Contact Card */}
               <div className="bg-white p-4 rounded-xl border border-slate-200 shadow-2xs grid grid-cols-2 sm:grid-cols-4 gap-3">
                 <div>
@@ -623,135 +721,385 @@ export const CustomersView: React.FC = () => {
                 </div>
                 <div>
                   <span className="text-[10px] text-slate-400 uppercase font-semibold block">Ubicación</span>
-                  <span className="text-slate-700">{selectedCustomer.city || 'Caracas'}, {selectedCustomer.state || 'Distrito Capital'}</span>
+                  <span className="text-slate-700">{selectedCustomer.city || 'Mérida'}, {selectedCustomer.state || 'Mérida'}</span>
                 </div>
                 <div>
-                  <span className="text-[10px] text-slate-400 uppercase font-semibold block">Fecha y Hora de Registro</span>
+                  <span className="text-[10px] text-slate-400 uppercase font-semibold block">Fecha de Registro</span>
                   <span className="font-mono font-semibold text-slate-800 block">
                     {formatCreatedDateTime(selectedCustomer).full}
                   </span>
                 </div>
-                {(customerMetricsMap.get(selectedCustomer.id)?.pendingDebtUSD || 0) > 0.01 && (
-                  <div className="col-span-2 sm:col-span-4 pt-2 border-t border-slate-100 flex items-center justify-between text-rose-700 bg-rose-50 px-3 py-2 rounded-lg border border-rose-200">
-                    <span className="font-bold flex items-center gap-1.5">
-                      <AlertCircle className="w-3.5 h-3.5" />
-                      <span>Saldo Pendiente por Cuentas a Crédito:</span>
-                    </span>
-                    <span className="font-mono font-extrabold text-sm">
-                      {formatUSD(customerMetricsMap.get(selectedCustomer.id)?.pendingDebtUSD || 0)} (
-                      {formatBs((customerMetricsMap.get(selectedCustomer.id)?.pendingDebtUSD || 0) * rate)})
-                    </span>
-                  </div>
-                )}
               </div>
 
-              {/* Purchase Invoices Section */}
-              <div className="space-y-3">
-                <h4 className="font-bold text-slate-900 uppercase tracking-wider text-[11px] flex items-center gap-1.5">
-                  <FileText className="w-3.5 h-3.5 text-emerald-600" />
-                  <span>Historial de Facturas de Venta ($ y Bs)</span>
-                </h4>
+              {/* Financial Summary Strip */}
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                <div className="bg-white p-3.5 rounded-xl border border-slate-200 shadow-2xs">
+                  <span className="text-[10px] font-bold uppercase text-slate-500 block">Total Comprado</span>
+                  <span className="font-mono font-extrabold text-base text-slate-900 block mt-0.5 tabular-nums">
+                    {formatUSD(selectedCustomerHistory.summary.totalPurchasedUSD)}
+                  </span>
+                  <span className="font-mono text-[10px] text-slate-500 block tabular-nums">
+                    {formatBs(selectedCustomerHistory.summary.totalPurchasedBs)}
+                  </span>
+                </div>
 
-                {sales.filter((s) => doesRecordBelongToCustomer(s, selectedCustomer)).length === 0 ? (
-                  <p className="text-slate-400 text-center py-4 bg-white rounded-lg border border-slate-200">
-                    No hay compras registradas aún.
-                  </p>
-                ) : (
-                  <div className="space-y-2">
-                    {sales
-                      .filter((s) => doesRecordBelongToCustomer(s, selectedCustomer))
-                      .map((sale) => {
+                <div className="bg-emerald-50/70 p-3.5 rounded-xl border border-emerald-200 shadow-2xs">
+                  <span className="text-[10px] font-bold uppercase text-emerald-700 block">Total Pagado</span>
+                  <span className="font-mono font-extrabold text-base text-emerald-800 block mt-0.5 tabular-nums">
+                    {formatUSD(selectedCustomerHistory.summary.totalPaidUSD)}
+                  </span>
+                  <span className="font-mono text-[10px] text-emerald-700 block tabular-nums">
+                    {formatBs(selectedCustomerHistory.summary.totalPaidBs)}
+                  </span>
+                </div>
+
+                <div className="bg-blue-50/70 p-3.5 rounded-xl border border-blue-200 shadow-2xs">
+                  <span className="text-[10px] font-bold uppercase text-blue-700 block">
+                    Abonos ({selectedCustomerHistory.summary.abonosCount})
+                  </span>
+                  <span className="font-mono font-extrabold text-base text-blue-800 block mt-0.5 tabular-nums">
+                    {formatUSD(selectedCustomerHistory.summary.totalAbonosUSD)}
+                  </span>
+                  <span className="font-mono text-[10px] text-blue-700 block tabular-nums">
+                    {formatBs(selectedCustomerHistory.summary.totalAbonosBs)}
+                  </span>
+                </div>
+
+                <div
+                  className={`p-3.5 rounded-xl border shadow-2xs ${
+                    selectedCustomerHistory.summary.totalPendingUSD > 0.01
+                      ? 'bg-rose-50 border-rose-200'
+                      : 'bg-emerald-50/50 border-emerald-200'
+                  }`}
+                >
+                  <span
+                    className={`text-[10px] font-bold uppercase block ${
+                      selectedCustomerHistory.summary.totalPendingUSD > 0.01
+                        ? 'text-rose-700'
+                        : 'text-emerald-700'
+                    }`}
+                  >
+                    Saldo Pendiente
+                  </span>
+                  <span
+                    className={`font-mono font-extrabold text-base block mt-0.5 tabular-nums ${
+                      selectedCustomerHistory.summary.totalPendingUSD > 0.01
+                        ? 'text-rose-700'
+                        : 'text-emerald-700'
+                    }`}
+                  >
+                    {formatUSD(selectedCustomerHistory.summary.totalPendingUSD)}
+                  </span>
+                  <span
+                    className={`font-mono text-[10px] block tabular-nums ${
+                      selectedCustomerHistory.summary.totalPendingUSD > 0.01
+                        ? 'text-rose-600'
+                        : 'text-emerald-600'
+                    }`}
+                  >
+                    {selectedCustomerHistory.summary.totalPendingUSD > 0.01
+                      ? formatBs(selectedCustomerHistory.summary.totalPendingBs)
+                      : 'Cuenta al día'}
+                  </span>
+                </div>
+              </div>
+
+              {/* Section Filter Tabs */}
+              <div className="flex items-center gap-1.5 bg-white p-1.5 rounded-xl border border-slate-200 overflow-x-auto">
+                {[
+                  { id: 'ALL' as const, label: 'Resumen Completo' },
+                  { id: 'PURCHASES' as const, label: `Compras (${selectedCustomerHistory.purchases.length})` },
+                  { id: 'ABONOS' as const, label: `Abonos (${selectedCustomerHistory.abonos.length})` },
+                  { id: 'SERVICES' as const, label: `Taller (${selectedCustomerHistory.services.length})` },
+                ].map((tab) => (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    onClick={() => setHistoryTab(tab.id)}
+                    className={`px-3 py-1.5 rounded-lg text-[11px] font-bold transition-colors cursor-pointer whitespace-nowrap ${
+                      historyTab === tab.id
+                        ? 'bg-slate-900 text-white shadow-2xs'
+                        : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
+                    }`}
+                  >
+                    {tab.label}
+                  </button>
+                ))}
+              </div>
+
+              {/* Abonos History Section */}
+              {(historyTab === 'ALL' || historyTab === 'ABONOS') && (
+                <div className="space-y-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <h4 className="font-bold text-slate-900 uppercase tracking-wider text-[11px] flex items-center gap-1.5">
+                      <Wallet className="w-3.5 h-3.5 text-blue-600" />
+                      <span>Historial de Abonos Realizados ({selectedCustomerHistory.abonos.length})</span>
+                    </h4>
+                    {selectedCustomerHistory.abonos.length > 0 && (
+                      <span className="font-mono text-[11px] font-bold text-blue-700 bg-blue-50 border border-blue-200 px-2 py-0.5 rounded-md">
+                        Total abonado: {formatUSD(selectedCustomerHistory.summary.totalAbonosUSD)}
+                      </span>
+                    )}
+                  </div>
+
+                  {selectedCustomerHistory.abonos.length === 0 ? (
+                    <p className="text-slate-400 text-center py-4 bg-white rounded-xl border border-slate-200">
+                      Este cliente aún no registra abonos parciales en cuentas a crédito, apartados o taller.
+                    </p>
+                  ) : (
+                    <div className="space-y-2">
+                      {selectedCustomerHistory.abonos.map((abono) => (
+                        <div
+                          key={abono.id}
+                          className="bg-white p-3.5 rounded-xl border border-blue-100 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 shadow-2xs"
+                        >
+                          <div className="space-y-1 min-w-0">
+                            <div className="flex items-center gap-2 flex-wrap">
+                              <span
+                                className={`px-2 py-0.5 rounded text-[10px] font-bold uppercase ${
+                                  abono.sourceType === 'TALLER'
+                                    ? 'bg-amber-100 text-amber-800'
+                                    : 'bg-blue-100 text-blue-800'
+                                }`}
+                              >
+                                {abono.sourceType === 'TALLER' ? 'Taller' : 'Factura'} #{abono.referenceNumber}
+                              </span>
+                              <span className="text-[11px] font-semibold text-slate-800">
+                                {abono.concept}
+                              </span>
+                            </div>
+
+                            <div className="flex items-center gap-2.5 flex-wrap text-[11px] text-slate-500">
+                              <span className="inline-flex items-center gap-1 font-mono">
+                                <Calendar className="w-3 h-3 text-slate-400" />
+                                {formatShortDateTimeVE(abono.date)}
+                              </span>
+                              <span>·</span>
+                              <span className="inline-flex items-center gap-1 font-medium text-slate-700">
+                                <CreditCard className="w-3 h-3 text-slate-400" />
+                                {abono.paymentMethod}
+                              </span>
+                              {abono.reference && (
+                                <>
+                                  <span>·</span>
+                                  <span className="font-mono text-slate-600">Ref: {abono.reference}</span>
+                                </>
+                              )}
+                            </div>
+
+                            {abono.notes && (
+                              <p className="text-[11px] text-slate-500 italic">
+                                Nota: {abono.notes}
+                              </p>
+                            )}
+                          </div>
+
+                          <div className="text-left sm:text-right shrink-0 border-t sm:border-t-0 pt-2 sm:pt-0 border-slate-100">
+                            <span className="font-mono font-extrabold text-sm text-emerald-700 block tabular-nums">
+                              +{formatUSD(abono.amountUSD)}
+                            </span>
+                            <span className="font-mono text-[10px] font-semibold text-blue-700 block tabular-nums">
+                              {formatBs(abono.amountBs)}
+                              {abono.bcvRate > 0 ? ` (BCV ${abono.bcvRate.toFixed(2)})` : ''}
+                            </span>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* Purchase Invoices Section */}
+              {(historyTab === 'ALL' || historyTab === 'PURCHASES') && (
+                <div className="space-y-3">
+                  <h4 className="font-bold text-slate-900 uppercase tracking-wider text-[11px] flex items-center gap-1.5">
+                    <FileText className="w-3.5 h-3.5 text-emerald-600" />
+                    <span>Historial de Compras y Facturas ({selectedCustomerHistory.purchases.length})</span>
+                  </h4>
+
+                  {selectedCustomerHistory.purchases.length === 0 ? (
+                    <p className="text-slate-400 text-center py-4 bg-white rounded-xl border border-slate-200">
+                      No hay compras registradas aún.
+                    </p>
+                  ) : (
+                    <div className="space-y-2.5">
+                      {selectedCustomerHistory.purchases.map((entry) => {
+                        const { sale } = entry;
                         const saleRate = sale.bcvRate || rate;
                         return (
                           <div
                             key={sale.id}
-                            className="bg-white p-3.5 rounded-xl border border-slate-200 flex items-center justify-between shadow-2xs"
+                            className={`bg-white p-3.5 rounded-xl border shadow-2xs space-y-2.5 ${
+                              entry.isVoided
+                                ? 'border-slate-200 opacity-65'
+                                : entry.pendingUSD > 0.01
+                                ? 'border-amber-200'
+                                : 'border-slate-200'
+                            }`}
                           >
-                            <div>
-                              <div className="flex items-center gap-2">
-                                <span className="font-mono font-bold text-slate-900">{sale.invoiceNumber}</span>
-                                <span className="text-slate-400">·</span>
-                                <span className="text-slate-500">
-                                  {new Date(sale.createdAt).toLocaleDateString('es-VE')}
-                                </span>
+                            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                              <div className="min-w-0">
+                                <div className="flex items-center gap-2 flex-wrap">
+                                  <span className="font-mono font-bold text-slate-900">{sale.invoiceNumber}</span>
+                                  <span className="text-slate-400">·</span>
+                                  <span className="text-slate-500">
+                                    {formatShortDateVE(sale.createdAt)}
+                                  </span>
+                                  <span
+                                    className={`px-1.5 py-0.5 rounded text-[10px] font-bold ${
+                                      entry.isVoided
+                                        ? 'bg-slate-200 text-slate-600'
+                                        : entry.pendingUSD > 0.01
+                                        ? 'bg-amber-100 text-amber-800'
+                                        : 'bg-emerald-100 text-emerald-800'
+                                    }`}
+                                  >
+                                    {entry.conditionLabel}
+                                  </span>
+                                </div>
+                                <p className="text-[11px] text-slate-600 mt-1">
+                                  {(sale.items || []).map((i) => `${i.quantity}x ${i.name}`).join(', ')}
+                                </p>
+                                {!entry.isVoided && (entry.isDeferred || entry.abonos.length > 0) && (
+                                  <div className="flex items-center gap-3 flex-wrap mt-1.5 text-[11px]">
+                                    <span className="font-semibold text-emerald-700">
+                                      Abonado: <strong className="font-mono">{formatUSD(entry.paidUSD)}</strong>
+                                    </span>
+                                    {entry.pendingUSD > 0.01 ? (
+                                      <span className="font-semibold text-rose-700">
+                                        Pendiente: <strong className="font-mono">{formatUSD(entry.pendingUSD)}</strong>
+                                      </span>
+                                    ) : (
+                                      <span className="inline-flex items-center gap-1 font-semibold text-emerald-700">
+                                        <CheckCircle2 className="w-3 h-3" />
+                                        Pagada en su totalidad
+                                      </span>
+                                    )}
+                                  </div>
+                                )}
                               </div>
-                              <p className="text-[11px] text-slate-600 mt-0.5">
-                                {sale.items.map((i) => `${i.quantity}x ${i.name}`).join(', ')}
-                              </p>
+
+                              <div className="flex items-center justify-between sm:justify-end gap-2.5 shrink-0">
+                                <div className="text-left sm:text-right">
+                                  <span className="font-mono font-bold text-slate-900 block">
+                                    {formatUSD(sale.total)}
+                                  </span>
+                                  <span className="font-mono text-[10px] text-emerald-700 block">
+                                    {formatBs(sale.totalBs || sale.total * saleRate)}
+                                  </span>
+                                </div>
+                                <div className="flex items-center gap-1">
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      downloadInvoicePDF(sale, settings).catch((err) =>
+                                        console.error('Error descargando PDF de factura:', err)
+                                      )
+                                    }
+                                    className="p-1.5 text-amber-600 hover:text-amber-700 hover:bg-amber-50 rounded cursor-pointer"
+                                    title="Descargar Factura PDF"
+                                  >
+                                    <FileDown className="w-3.5 h-3.5" />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => setSelectedInvoice(sale)}
+                                    className="p-1.5 text-slate-500 hover:text-slate-900 hover:bg-slate-100 rounded cursor-pointer"
+                                    title="Ver Factura"
+                                  >
+                                    <Eye className="w-3.5 h-3.5" />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      const { message, url } = buildInvoiceWhatsAppMessage(sale, settings);
+                                      setWhatsappModalData({
+                                        title: `Factura #${sale.invoiceNumber}`,
+                                        message,
+                                        url,
+                                        phone: sale.customerPhone,
+                                        recipientName: sale.customerName,
+                                        sale,
+                                      });
+                                    }}
+                                    className="p-1.5 bg-emerald-50 text-emerald-700 hover:bg-emerald-100 rounded cursor-pointer"
+                                    title="Enviar Factura PDF por WhatsApp"
+                                  >
+                                    <MessageSquare className="w-3.5 h-3.5" />
+                                  </button>
+                                </div>
+                              </div>
                             </div>
 
-                            <div className="flex items-center gap-3">
-                              <div className="text-right">
-                                <span className="font-mono font-bold text-slate-900 block">
-                                  {formatUSD(sale.total)}
+                            {/* Inline abonos applied to this specific invoice */}
+                            {entry.abonos.length > 0 && (
+                              <div className="pt-2 border-t border-slate-100 space-y-1">
+                                <span className="text-[10px] font-bold uppercase tracking-wider text-blue-700 block">
+                                  Abonos aplicados a esta factura ({entry.abonos.length}):
                                 </span>
-                                <span className="font-mono text-[10px] text-emerald-700 block">
-                                  {formatBs(sale.totalBs || sale.total * saleRate)}
-                                </span>
+                                <div className="space-y-1">
+                                  {entry.abonos.map((ab) => (
+                                    <div
+                                      key={ab.id}
+                                      className="flex items-center justify-between gap-2 text-[11px] bg-blue-50/60 px-2.5 py-1.5 rounded-lg border border-blue-100"
+                                    >
+                                      <div className="flex items-center gap-2 flex-wrap text-slate-700">
+                                        <span className="font-mono text-slate-500">{formatShortDateVE(ab.date)}</span>
+                                        <span className="font-medium">{ab.paymentMethod}</span>
+                                        {ab.reference && (
+                                          <span className="font-mono text-[10px] text-slate-500">
+                                            Ref: {ab.reference}
+                                          </span>
+                                        )}
+                                      </div>
+                                      <div className="font-mono font-bold text-emerald-700 whitespace-nowrap">
+                                        +{formatUSD(ab.amountUSD)}{' '}
+                                        <span className="text-[10px] font-normal text-blue-700">
+                                          ({formatBs(ab.amountBs)})
+                                        </span>
+                                      </div>
+                                    </div>
+                                  ))}
+                                </div>
                               </div>
-                              <button
-                                onClick={() => downloadInvoicePDF(sale, settings)}
-                                className="p-1.5 text-amber-600 hover:text-amber-700 hover:bg-amber-50 rounded"
-                                title="Descargar Factura PDF"
-                              >
-                                <FileDown className="w-3.5 h-3.5" />
-                              </button>
-                              <button
-                                onClick={() => setSelectedInvoice(sale)}
-                                className="p-1.5 text-slate-500 hover:text-slate-900 hover:bg-slate-100 rounded"
-                                title="Ver Factura"
-                              >
-                                <Eye className="w-3.5 h-3.5" />
-                              </button>
-                              <button
-                                onClick={() => {
-                                  const { message, url } = buildInvoiceWhatsAppMessage(sale, settings);
-                                  setWhatsappModalData({
-                                    title: `Factura #${sale.invoiceNumber}`,
-                                    message,
-                                    url,
-                                    phone: sale.customerPhone,
-                                    recipientName: sale.customerName,
-                                    sale,
-                                  });
-                                }}
-                                className="p-1.5 bg-emerald-50 text-emerald-700 hover:bg-emerald-100 rounded"
-                                title="Enviar Factura PDF por WhatsApp"
-                              >
-                                <MessageSquare className="w-3.5 h-3.5" />
-                              </button>
-                            </div>
+                            )}
                           </div>
                         );
                       })}
-                  </div>
-                )}
-              </div>
+                    </div>
+                  )}
+                </div>
+              )}
 
               {/* Service Orders Section (Mecánica y Tapicería) */}
-              <div className="space-y-3">
-                <h4 className="font-bold text-slate-900 uppercase tracking-wider text-[11px] flex items-center gap-1.5">
-                  <Wrench className="w-3.5 h-3.5 text-amber-600" />
-                  <span>Historial de Servicios de Taller (Mecánica y Tapicería)</span>
-                </h4>
+              {(historyTab === 'ALL' || historyTab === 'SERVICES') && (
+                <div className="space-y-3">
+                  <h4 className="font-bold text-slate-900 uppercase tracking-wider text-[11px] flex items-center gap-1.5">
+                    <Wrench className="w-3.5 h-3.5 text-amber-600" />
+                    <span>Historial de Servicios de Taller ({selectedCustomerHistory.services.length})</span>
+                  </h4>
 
-                {serviceOrders.filter((o) => doesRecordBelongToCustomer(o, selectedCustomer)).length === 0 ? (
-                  <p className="text-slate-400 text-center py-4 bg-white rounded-lg border border-slate-200">
-                    No hay servicios de taller registrados aún para este cliente.
-                  </p>
-                ) : (
-                  <div className="space-y-2">
-                    {serviceOrders
-                      .filter((o) => doesRecordBelongToCustomer(o, selectedCustomer))
-                      .map((order) => {
+                  {selectedCustomerHistory.services.length === 0 ? (
+                    <p className="text-slate-400 text-center py-4 bg-white rounded-xl border border-slate-200">
+                      No hay servicios de taller registrados aún para este cliente.
+                    </p>
+                  ) : (
+                    <div className="space-y-2">
+                      {selectedCustomerHistory.services.map((order) => {
                         const orderRate = order.bcvRate || rate;
+                        const orderPayments = Array.isArray(order.payments) ? order.payments : [];
+                        const orderPaidUSD =
+                          orderPayments.length > 0
+                            ? orderPayments.reduce((s, p) => s + (Number(p.amountUSD) || 0), 0)
+                            : order.paidAmountUSD || (order.paymentStatus === 'PAGADO' ? order.totalCost : 0);
                         return (
                           <div
                             key={order.id}
                             className="bg-white p-3.5 rounded-xl border border-slate-200 flex flex-col gap-2 shadow-2xs"
                           >
                             <div className="flex items-center justify-between">
-                              <div className="flex items-center gap-2">
+                              <div className="flex items-center gap-2 flex-wrap">
                                 <span className="font-mono font-bold bg-slate-900 text-white px-2 py-0.5 rounded text-[11px]">
                                   {order.motorcycle.plate}
                                 </span>
@@ -772,29 +1120,62 @@ export const CustomersView: React.FC = () => {
                             </div>
 
                             <div className="text-[11px] text-slate-600">
-                              <p><strong>Tipo:</strong> {order.serviceType} · <strong>Falla:</strong> {order.reportedIssue}</p>
+                              <p><strong>Tipo:</strong> {order.serviceType} · <strong>Trabajo:</strong> {order.reportedIssue}</p>
                             </div>
+
+                            {orderPaidUSD > 0.01 && (
+                              <div className="text-[11px] flex items-center gap-3 flex-wrap bg-slate-50 px-2.5 py-1.5 rounded-lg border border-slate-100">
+                                <span className="font-semibold text-emerald-700">
+                                  Abonado/Pagado: <strong className="font-mono">{formatUSD(orderPaidUSD)}</strong>
+                                </span>
+                                {order.totalCost - orderPaidUSD > 0.01 && (
+                                  <span className="font-semibold text-rose-700">
+                                    Pendiente: <strong className="font-mono">{formatUSD(order.totalCost - orderPaidUSD)}</strong>
+                                  </span>
+                                )}
+                              </div>
+                            )}
 
                             <div className="pt-2 border-t border-slate-100 flex items-center justify-between text-[11px]">
                               <span className="font-semibold text-amber-700">
                                 Estado: {order.status}
                               </span>
                               <span className="text-slate-400">
-                                {new Date(order.createdAt).toLocaleDateString('es-VE')}
+                                {formatShortDateVE(order.createdAt)}
                               </span>
                             </div>
                           </div>
                         );
                       })}
-                  </div>
-                )}
-              </div>
+                    </div>
+                  )}
+                </div>
+              )}
             </div>
 
-            <div className="p-4 bg-white border-t border-slate-200 flex justify-end">
+            <div className="p-4 bg-white border-t border-slate-200 flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2 flex-wrap">
+                <button
+                  type="button"
+                  onClick={() => handleDownloadCustomerReport(selectedCustomer)}
+                  className="px-3.5 py-2 bg-amber-500 hover:bg-amber-400 text-slate-950 rounded-lg text-xs font-bold flex items-center gap-1.5 cursor-pointer transition-colors"
+                >
+                  <FileDown className="w-3.5 h-3.5" />
+                  <span>{reportDownloaded ? '¡PDF Descargado!' : 'Descargar Reporte PDF'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleSendCustomerReport(selectedCustomer)}
+                  className="px-3.5 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-xs font-bold flex items-center gap-1.5 cursor-pointer transition-colors"
+                >
+                  <Send className="w-3.5 h-3.5" />
+                  <span>Enviar Reporte al Cliente</span>
+                </button>
+              </div>
               <button
+                type="button"
                 onClick={() => setSelectedCustomer(null)}
-                className="px-4 py-2 bg-slate-900 text-white rounded-lg text-xs font-semibold"
+                className="px-4 py-2 bg-slate-900 hover:bg-slate-800 text-white rounded-lg text-xs font-semibold cursor-pointer"
               >
                 Cerrar Perfil
               </button>

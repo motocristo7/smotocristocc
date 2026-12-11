@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import {
   Plus,
   Pencil,
@@ -22,6 +22,12 @@ import {
   Calendar,
   Wallet,
   AlertTriangle,
+  Camera,
+  Upload,
+  Link2,
+  Loader2,
+  Image as ImageIcon,
+  ZoomIn,
 } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
 import {
@@ -37,6 +43,14 @@ import {
   getInsumoConsumoUnitLabel,
 } from '../../types';
 import { getLocalTodayISO } from '../../utils/taskNotifications';
+import { uploadImageToGoogleDrive } from '../../services/storageService';
+import {
+  normalizeImageUrl,
+  getDisplayImageUrl,
+  extractFirstHttpUrl,
+  isGoogleDriveFolderUrl,
+  getGoogleDriveFallbackCandidates,
+} from '../../utils/imageUrl';
 
 type CostingSubTab = 'insumos' | 'fichas' | 'lotes';
 type PayrollRangePreset = 'this_week' | 'last_week' | 'last_30' | 'custom';
@@ -159,6 +173,11 @@ const FIELD_HELP: Record<string, FieldHelpSpec> = {
       'Nombre de la tienda o distribuidor donde compras este material, para tenerlo a mano cuando necesites reponerlo. Es opcional.',
     example: 'Textil Centro o Distribuidora El Hilo.',
   },
+  ins_foto: {
+    description:
+      'Agrega una foto real del rollo de semicuero, cono de hilo, vivo, elástico o bolsa para identificar el color y la textura al instante. Puedes tomar una foto, subirla desde tu dispositivo o pegar un enlace de imagen.',
+    example: 'Foto de cerca de la textura antideslizante del semicuero o del tono exacto del hilo.',
+  },
 
   // Modal 2: Reponer Stock
   restock_modo: {
@@ -261,6 +280,7 @@ const FIELD_HELP: Record<string, FieldHelpSpec> = {
 };
 
 const INSUMO_HELP_KEYS = [
+  'ins_foto',
   'ins_categoria',
   'ins_nombre',
   'ins_unidad',
@@ -371,6 +391,63 @@ const FieldLabelHelp: React.FC<FieldLabelHelpProps> = ({
   );
 };
 
+interface ResilientInsumoPhotoProps {
+  url: string;
+  alt: string;
+  className?: string;
+  fallbackSize?: number;
+}
+
+const ResilientInsumoPhoto: React.FC<ResilientInsumoPhotoProps> = ({
+  url,
+  alt,
+  className = 'w-full h-full object-cover',
+  fallbackSize = 800,
+}) => {
+  const candidates = useMemo(() => {
+    const primary = getDisplayImageUrl(url);
+    const driveFallbacks = getGoogleDriveFallbackCandidates(url, fallbackSize);
+    const normalized = normalizeImageUrl(url);
+    const list = [primary, ...driveFallbacks, normalized].filter(Boolean);
+    return Array.from(new Set(list));
+  }, [url, fallbackSize]);
+
+  const [idx, setIdx] = useState(0);
+  const [failed, setFailed] = useState(false);
+
+  // Reset attempt index when url changes
+  const prevUrlRef = useRef(url);
+  if (prevUrlRef.current !== url) {
+    prevUrlRef.current = url;
+    if (idx !== 0) setIdx(0);
+    if (failed) setFailed(false);
+  }
+
+  if (failed || candidates.length === 0) {
+    return (
+      <div className="w-full h-full flex items-center justify-center bg-slate-100 text-slate-400">
+        <ImageIcon className="w-4 h-4" />
+      </div>
+    );
+  }
+
+  return (
+    <img
+      src={candidates[idx]}
+      alt={alt}
+      referrerPolicy="no-referrer"
+      className={className}
+      onError={() => {
+        if (idx + 1 < candidates.length) {
+          setIdx(idx + 1);
+        } else {
+          setFailed(true);
+        }
+      }}
+    />
+  );
+};
+
 export const SeatCoverCostingPanel: React.FC = () => {
   const {
     insumosForros,
@@ -450,6 +527,20 @@ export const SeatCoverCostingPanel: React.FC = () => {
   const [insStock, setInsStock] = useState('0');
   const [insStockMin, setInsStockMin] = useState('');
   const [insProveedor, setInsProveedor] = useState('');
+  const [insImagenUrl, setInsImagenUrl] = useState('');
+  const [insPhotoUploading, setInsPhotoUploading] = useState(false);
+  const [insPhotoError, setInsPhotoError] = useState<string | null>(null);
+  const [showInsPhotoLinkBox, setShowInsPhotoLinkBox] = useState(false);
+  const [insPhotoLinkInput, setInsPhotoLinkInput] = useState('');
+  const insPhotoFileInputRef = useRef<HTMLInputElement>(null);
+  const insPhotoCameraInputRef = useRef<HTMLInputElement>(null);
+
+  // Full-size photo preview lightbox
+  const [previewPhoto, setPreviewPhoto] = useState<{
+    url: string;
+    title: string;
+    subtitle?: string;
+  } | null>(null);
 
   // Quick inline price edit
   const [quickEditInsumoId, setQuickEditInsumoId] = useState<string | null>(null);
@@ -776,6 +867,10 @@ export const SeatCoverCostingPanel: React.FC = () => {
     setInsStock('0');
     setInsStockMin('');
     setInsProveedor('');
+    setInsImagenUrl('');
+    setInsPhotoError(null);
+    setShowInsPhotoLinkBox(false);
+    setInsPhotoLinkInput('');
     setIsInsumoModalOpen(true);
   };
 
@@ -789,7 +884,56 @@ export const SeatCoverCostingPanel: React.FC = () => {
     setInsStock(String(ins.stockDisponible ?? 0));
     setInsStockMin(ins.stockMinimo !== undefined ? String(ins.stockMinimo) : '');
     setInsProveedor(ins.proveedor || '');
+    setInsImagenUrl(ins.imagenUrl || '');
+    setInsPhotoError(null);
+    setShowInsPhotoLinkBox(false);
+    setInsPhotoLinkInput('');
     setIsInsumoModalOpen(true);
+  };
+
+  const handleUploadInsumoPhoto = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    if (!file.type.startsWith('image/')) {
+      setInsPhotoError('Selecciona un archivo de imagen válido (JPG, PNG o WEBP).');
+      return;
+    }
+    setInsPhotoError(null);
+    setInsPhotoUploading(true);
+    try {
+      const prefix = insNombre.trim() || `insumo_${insCategoria}`;
+      const uploadedUrl = await uploadImageToGoogleDrive(file, 'products', prefix, 1080, 0.82);
+      setInsImagenUrl(uploadedUrl);
+      setShowInsPhotoLinkBox(false);
+      setInsPhotoLinkInput('');
+    } catch (err: any) {
+      console.warn('Error subiendo foto de insumo:', err);
+      setInsPhotoError(
+        err?.message ||
+          'No se pudo subir la foto a Google Drive. Puedes conectar Drive o pegar un enlace de imagen.'
+      );
+    } finally {
+      setInsPhotoUploading(false);
+    }
+  };
+
+  const handleApplyInsumoPhotoLink = () => {
+    const raw = extractFirstHttpUrl(insPhotoLinkInput);
+    if (!raw || !/^https?:\/\//i.test(raw)) {
+      setInsPhotoError('Pega un enlace de imagen válido que comience con https:// o http://');
+      return;
+    }
+    if (isGoogleDriveFolderUrl(raw)) {
+      setInsPhotoError(
+        'Ese enlace es de una carpeta de Google Drive, no de una imagen. Copia el enlace del archivo.'
+      );
+      return;
+    }
+    setInsImagenUrl(normalizeImageUrl(raw));
+    setInsPhotoError(null);
+    setInsPhotoLinkInput('');
+    setShowInsPhotoLinkBox(false);
   };
 
   const handleCategoriaChange = (nextCat: InsumoCategoria) => {
@@ -816,6 +960,7 @@ export const SeatCoverCostingPanel: React.FC = () => {
     const costo = parseFloat(insCosto);
     const stock = Math.max(0, parseFloat(insStock) || 0);
     const stockMin = insStockMin.trim() ? Math.max(0, parseFloat(insStockMin) || 0) : undefined;
+    const cleanImg = insImagenUrl.trim();
 
     if (!nombre) {
       showToast('Ingresa el nombre de la materia prima.', 'error');
@@ -840,6 +985,7 @@ export const SeatCoverCostingPanel: React.FC = () => {
         stockDisponible: stock,
         stockMinimo: stockMin,
         proveedor: insProveedor.trim() || undefined,
+        imagenUrl: cleanImg,
       });
       if (res) {
         const msg =
@@ -862,6 +1008,7 @@ export const SeatCoverCostingPanel: React.FC = () => {
         stockDisponible: stock,
         stockMinimo: stockMin,
         proveedor: insProveedor.trim() || undefined,
+        imagenUrl: cleanImg || undefined,
       });
       showToast(`"${nombre}" agregado al catálogo de materia prima.`, 'success');
     }
@@ -1790,10 +1937,51 @@ export const SeatCoverCostingPanel: React.FC = () => {
                         return (
                           <tr key={ins.id} className="hover:bg-slate-50/70 transition-colors">
                             <td className="py-3 px-3.5">
-                              <div className="font-medium text-slate-900">{ins.nombre}</div>
-                              <div className="text-xs text-slate-500">
-                                {CATEGORIA_LABELS[ins.categoria || 'otro']}
-                                {ins.proveedor ? ` · ${ins.proveedor}` : ''}
+                              <div className="flex items-center gap-3">
+                                {ins.imagenUrl ? (
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setPreviewPhoto({
+                                        url: ins.imagenUrl!,
+                                        title: ins.nombre,
+                                        subtitle: `${CATEGORIA_LABELS[ins.categoria || 'otro']} · ${formatUSD(
+                                          ins.costoUnitarioUSD
+                                        )} / ${UNIDAD_LABELS[ins.unidad]}`,
+                                      })
+                                    }
+                                    className="group relative w-10 h-10 rounded-lg overflow-hidden border border-slate-200 bg-slate-100 shrink-0 focus:outline-none focus:ring-2 focus:ring-slate-400"
+                                    title="Ver foto ampliada"
+                                  >
+                                    <ResilientInsumoPhoto
+                                      url={ins.imagenUrl}
+                                      alt={ins.nombre}
+                                      className="w-full h-full object-cover"
+                                      fallbackSize={400}
+                                    />
+                                    <span className="absolute inset-0 bg-slate-900/0 group-hover:bg-slate-900/35 flex items-center justify-center transition-colors">
+                                      <ZoomIn className="w-3.5 h-3.5 text-white opacity-0 group-hover:opacity-100 transition-opacity" />
+                                    </span>
+                                  </button>
+                                ) : (
+                                  <button
+                                    type="button"
+                                    onClick={() => openEditInsumoModal(ins)}
+                                    className="w-10 h-10 rounded-lg border border-dashed border-slate-200 bg-slate-50 hover:bg-slate-100 hover:border-slate-300 text-slate-400 hover:text-slate-600 flex items-center justify-center shrink-0 transition-colors"
+                                    title="Agregar foto a este insumo"
+                                  >
+                                    <Camera className="w-4 h-4" />
+                                  </button>
+                                )}
+                                <div className="min-w-0">
+                                  <div className="font-medium text-slate-900 truncate">
+                                    {ins.nombre}
+                                  </div>
+                                  <div className="text-xs text-slate-500">
+                                    {CATEGORIA_LABELS[ins.categoria || 'otro']}
+                                    {ins.proveedor ? ` · ${ins.proveedor}` : ''}
+                                  </div>
+                                </div>
                               </div>
                             </td>
                             <td className="py-3 px-3.5 text-xs text-slate-600">
@@ -2132,15 +2320,46 @@ export const SeatCoverCostingPanel: React.FC = () => {
                               </tr>
                             </thead>
                             <tbody className="divide-y divide-slate-100">
-                              {breakdown.lines.map((line, idx) => (
+                              {breakdown.lines.map((line, idx) => {
+                                const matchedInsumo = insumoById.get(line.insumoId);
+                                return (
                                 <tr key={`${ficha.id}-mat-${idx}`}>
                                   <td className="py-1.5 px-2.5 text-slate-800 font-medium">
-                                    {line.insumoNombre}
-                                    {line.missingInsumo && (
-                                      <span className="ml-1.5 text-[10px] text-red-600 font-normal">
-                                        (eliminado)
+                                    <div className="flex items-center gap-2">
+                                      {matchedInsumo?.imagenUrl && (
+                                        <button
+                                          type="button"
+                                          onClick={() =>
+                                            setPreviewPhoto({
+                                              url: matchedInsumo.imagenUrl!,
+                                              title: matchedInsumo.nombre,
+                                              subtitle: `${
+                                                CATEGORIA_LABELS[matchedInsumo.categoria || 'otro']
+                                              } · ${formatUSD(matchedInsumo.costoUnitarioUSD)} / ${
+                                                UNIDAD_LABELS[matchedInsumo.unidad]
+                                              }`,
+                                            })
+                                          }
+                                          className="w-6 h-6 rounded overflow-hidden border border-slate-200 bg-slate-100 shrink-0"
+                                          title="Ver foto del insumo"
+                                        >
+                                          <ResilientInsumoPhoto
+                                            url={matchedInsumo.imagenUrl}
+                                            alt={matchedInsumo.nombre}
+                                            className="w-full h-full object-cover"
+                                            fallbackSize={240}
+                                          />
+                                        </button>
+                                      )}
+                                      <span>
+                                        {line.insumoNombre}
+                                        {line.missingInsumo && (
+                                          <span className="ml-1.5 text-[10px] text-red-600 font-normal">
+                                            (eliminado)
+                                          </span>
+                                        )}
                                       </span>
-                                    )}
+                                    </div>
                                   </td>
                                   <td className="py-1.5 px-2.5 text-right font-mono tabular-nums text-slate-600">
                                     {line.cantidadNeta} {line.consumoUnitLabel}
@@ -2158,7 +2377,8 @@ export const SeatCoverCostingPanel: React.FC = () => {
                                     {formatUSD(line.costoLineaUSD)}
                                   </td>
                                 </tr>
-                              ))}
+                                );
+                              })}
                               {breakdown.lines.length === 0 && (
                                 <tr>
                                   <td
@@ -2643,6 +2863,160 @@ export const SeatCoverCostingPanel: React.FC = () => {
             </div>
 
             <form onSubmit={handleSaveInsumo} className="flex-1 overflow-y-auto p-5 space-y-4">
+              {/* Foto del Insumo (opcional) */}
+              <div>
+                <FieldLabelHelp
+                  helpKey="ins_foto"
+                  label="Foto del Insumo (opcional)"
+                  openMap={openHelpMap}
+                  onToggle={toggleHelpKey}
+                />
+
+                <input
+                  ref={insPhotoFileInputRef}
+                  type="file"
+                  accept="image/*"
+                  onChange={handleUploadInsumoPhoto}
+                  className="hidden"
+                />
+                <input
+                  ref={insPhotoCameraInputRef}
+                  type="file"
+                  accept="image/*"
+                  capture="environment"
+                  onChange={handleUploadInsumoPhoto}
+                  className="hidden"
+                />
+
+                <div className="flex flex-col sm:flex-row items-start sm:items-center gap-3 p-3 rounded-xl border border-slate-200 bg-slate-50/70">
+                  {insImagenUrl ? (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setPreviewPhoto({
+                          url: insImagenUrl,
+                          title: insNombre.trim() || 'Vista previa del insumo',
+                        })
+                      }
+                      className="group relative w-20 h-20 rounded-xl overflow-hidden border border-slate-200 bg-white shrink-0"
+                      title="Clic para ampliar foto"
+                    >
+                      <ResilientInsumoPhoto
+                        url={insImagenUrl}
+                        alt={insNombre || 'Insumo'}
+                        className="w-full h-full object-cover"
+                        fallbackSize={600}
+                      />
+                      <span className="absolute inset-0 bg-slate-900/0 group-hover:bg-slate-900/35 flex items-center justify-center transition-colors">
+                        <ZoomIn className="w-4 h-4 text-white opacity-0 group-hover:opacity-100 transition-opacity" />
+                      </span>
+                    </button>
+                  ) : (
+                    <div className="w-20 h-20 rounded-xl border border-dashed border-slate-300 bg-white flex flex-col items-center justify-center text-slate-400 shrink-0">
+                      {insPhotoUploading ? (
+                        <Loader2 className="w-5 h-5 animate-spin text-slate-500" />
+                      ) : (
+                        <>
+                          <ImageIcon className="w-5 h-5" />
+                          <span className="text-[10px] mt-0.5">Sin foto</span>
+                        </>
+                      )}
+                    </div>
+                  )}
+
+                  <div className="flex-1 min-w-0 space-y-2 w-full">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <button
+                        type="button"
+                        disabled={insPhotoUploading}
+                        onClick={() => insPhotoCameraInputRef.current?.click()}
+                        className="px-2.5 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 disabled:opacity-50 text-white text-xs font-semibold inline-flex items-center gap-1.5 transition-colors"
+                      >
+                        {insPhotoUploading ? (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        ) : (
+                          <Camera className="w-3.5 h-3.5" />
+                        )}
+                        Tomar foto
+                      </button>
+                      <button
+                        type="button"
+                        disabled={insPhotoUploading}
+                        onClick={() => insPhotoFileInputRef.current?.click()}
+                        className="px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-100 disabled:opacity-50 text-slate-700 text-xs font-semibold inline-flex items-center gap-1.5 transition-colors"
+                      >
+                        <Upload className="w-3.5 h-3.5" />
+                        Subir imagen
+                      </button>
+                      <button
+                        type="button"
+                        disabled={insPhotoUploading}
+                        onClick={() => {
+                          setShowInsPhotoLinkBox((v) => !v);
+                          setInsPhotoError(null);
+                        }}
+                        className={`px-2.5 py-1.5 rounded-lg border text-xs font-semibold inline-flex items-center gap-1.5 transition-colors ${
+                          showInsPhotoLinkBox
+                            ? 'bg-sky-50 border-sky-300 text-sky-800'
+                            : 'border-slate-200 bg-white hover:bg-slate-100 text-slate-700'
+                        }`}
+                      >
+                        <Link2 className="w-3.5 h-3.5" />
+                        Pegar enlace
+                      </button>
+                      {insImagenUrl && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setInsImagenUrl('');
+                            setInsPhotoError(null);
+                          }}
+                          className="px-2 py-1.5 rounded-lg text-xs font-medium text-red-600 hover:bg-red-50 inline-flex items-center gap-1 transition-colors"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                          Quitar
+                        </button>
+                      )}
+                    </div>
+
+                    {insPhotoUploading && (
+                      <p className="text-[11px] text-slate-600">
+                        Comprimiendo y subiendo foto del insumo...
+                      </p>
+                    )}
+
+                    {showInsPhotoLinkBox && (
+                      <div className="flex items-center gap-1.5">
+                        <input
+                          type="url"
+                          value={insPhotoLinkInput}
+                          onChange={(e) => setInsPhotoLinkInput(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') {
+                              e.preventDefault();
+                              handleApplyInsumoPhotoLink();
+                            }
+                          }}
+                          placeholder="https://... (Drive, Cloudinary, ImgBB o URL directa)"
+                          className="flex-1 min-w-0 px-2.5 py-1.5 text-xs border border-slate-300 rounded-lg bg-white focus:outline-none focus:border-slate-500"
+                        />
+                        <button
+                          type="button"
+                          onClick={handleApplyInsumoPhotoLink}
+                          className="px-2.5 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold shrink-0"
+                        >
+                          Usar
+                        </button>
+                      </div>
+                    )}
+
+                    {insPhotoError && (
+                      <p className="text-[11px] text-red-600 leading-snug">{insPhotoError}</p>
+                    )}
+                  </div>
+                </div>
+              </div>
+
               <div className="grid grid-cols-1 sm:grid-cols-12 gap-3">
                 <div className="sm:col-span-5">
                   <FieldLabelHelp
@@ -4229,6 +4603,44 @@ export const SeatCoverCostingPanel: React.FC = () => {
               >
                 Eliminar
               </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ==================== MODAL: VISTA AMPLIADA DE FOTO DE INSUMO ==================== */}
+      {previewPhoto && (
+        <div
+          className="fixed inset-0 z-[60] bg-slate-950/80 backdrop-blur-[2px] flex items-center justify-center p-4"
+          onClick={() => setPreviewPhoto(null)}
+        >
+          <div
+            className="bg-white border border-slate-200 rounded-2xl max-w-2xl w-full overflow-hidden shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="px-4 py-3 border-b border-slate-200 flex items-center justify-between gap-3">
+              <div className="min-w-0">
+                <h4 className="text-sm font-bold text-slate-900 truncate">{previewPhoto.title}</h4>
+                {previewPhoto.subtitle && (
+                  <p className="text-xs text-slate-500 truncate">{previewPhoto.subtitle}</p>
+                )}
+              </div>
+              <button
+                type="button"
+                onClick={() => setPreviewPhoto(null)}
+                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 shrink-0"
+                aria-label="Cerrar vista ampliada"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <div className="bg-slate-100 flex items-center justify-center max-h-[75vh] overflow-hidden p-2">
+              <ResilientInsumoPhoto
+                url={previewPhoto.url}
+                alt={previewPhoto.title}
+                className="max-h-[70vh] w-auto max-w-full object-contain rounded-lg"
+                fallbackSize={1200}
+              />
             </div>
           </div>
         </div>

@@ -291,6 +291,21 @@ export const SalesDatabaseView: React.FC = () => {
     setTimeout(() => setToastMessage(null), 3500);
   };
 
+  const [downloadingPdfId, setDownloadingPdfId] = useState<string | null>(null);
+  const handleDownloadSalePDF = async (sale: Sale) => {
+    if (downloadingPdfId) return;
+    setDownloadingPdfId(sale.id);
+    try {
+      await downloadInvoicePDF(sale, settings, products);
+      showToast(`PDF de factura #${sale.invoiceNumber} descargado`);
+    } catch (err) {
+      console.error('Error descargando PDF de factura:', err);
+      showToast('No se pudo generar el PDF de esta factura. Intenta de nuevo.');
+    } finally {
+      setDownloadingPdfId(null);
+    }
+  };
+
   // Helper for overdue calculation
   const isSaleOverdue = (sale: Sale): boolean => {
     const isDeferred = isSaleWithCredit(sale);
@@ -2233,11 +2248,16 @@ export const SalesDatabaseView: React.FC = () => {
                           {/* PDF */}
                           <button
                             type="button"
-                            onClick={() => downloadInvoicePDF(sale, settings)}
-                            className="p-1.5 text-slate-600 hover:text-slate-900 hover:bg-slate-100 rounded-lg cursor-pointer transition-colors"
-                            title="Descargar PDF de la factura"
+                            onClick={() => handleDownloadSalePDF(sale)}
+                            disabled={downloadingPdfId === sale.id}
+                            className="p-1.5 text-slate-600 hover:text-slate-900 hover:bg-slate-100 disabled:opacity-50 rounded-lg cursor-pointer transition-colors"
+                            title={downloadingPdfId === sale.id ? 'Generando PDF...' : 'Descargar PDF de la factura'}
                           >
-                            <Download className="w-3.5 h-3.5" />
+                            {downloadingPdfId === sale.id ? (
+                              <RefreshCw className="w-3.5 h-3.5 animate-spin text-amber-600" />
+                            ) : (
+                              <Download className="w-3.5 h-3.5" />
+                            )}
                           </button>
 
                           {/* WhatsApp */}
@@ -2706,11 +2726,16 @@ export const SalesDatabaseView: React.FC = () => {
                   </button>
                   <button
                     type="button"
-                    onClick={() => downloadInvoicePDF(selectedSaleDetail, settings)}
-                    className="px-3.5 py-2 bg-slate-100 hover:bg-slate-200 text-slate-800 font-bold rounded-xl flex items-center gap-1.5 cursor-pointer"
+                    onClick={() => handleDownloadSalePDF(selectedSaleDetail)}
+                    disabled={downloadingPdfId === selectedSaleDetail.id}
+                    className="px-3.5 py-2 bg-slate-100 hover:bg-slate-200 disabled:opacity-60 text-slate-800 font-bold rounded-xl flex items-center gap-1.5 cursor-pointer"
                   >
-                    <Download className="w-4 h-4" />
-                    <span>Descargar PDF</span>
+                    {downloadingPdfId === selectedSaleDetail.id ? (
+                      <RefreshCw className="w-4 h-4 animate-spin text-amber-600" />
+                    ) : (
+                      <Download className="w-4 h-4" />
+                    )}
+                    <span>{downloadingPdfId === selectedSaleDetail.id ? 'Generando PDF...' : 'Descargar PDF'}</span>
                   </button>
                   <button
                     type="button"

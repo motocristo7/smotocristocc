@@ -1054,7 +1054,11 @@ export const AccountsReceivableView: React.FC = () => {
                     <div className="flex items-center gap-2 shrink-0">
                       <button
                         type="button"
-                        onClick={() => downloadInvoicePDF(sale, settings)}
+                        onClick={() =>
+                          downloadInvoicePDF(sale, settings).catch((err) =>
+                            console.error('Error descargando PDF de factura:', err)
+                          )
+                        }
                         className="px-3 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl text-xs font-semibold flex items-center gap-1.5 cursor-pointer transition-colors"
                       >
                         <Download className="w-3.5 h-3.5" />
@@ -1607,7 +1611,11 @@ export const AccountsReceivableView: React.FC = () => {
                                 {/* Descargar PDF */}
                                 <button
                                   type="button"
-                                  onClick={() => downloadInvoicePDF(sale, settings)}
+                                  onClick={() =>
+                                    downloadInvoicePDF(sale, settings).catch((err) =>
+                                      console.error('Error descargando PDF de factura:', err)
+                                    )
+                                  }
                                   className="px-3 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-lg text-xs font-semibold flex items-center gap-1.5 cursor-pointer transition-colors"
                                 >
                                   <Download className="w-3.5 h-3.5" />

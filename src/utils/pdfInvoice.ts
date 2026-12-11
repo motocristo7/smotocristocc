@@ -22,6 +22,95 @@ interface LoadedImageInfo {
   height: number;
 }
 
+const PDF_IMAGE_CACHE = new Map<string, LoadedImageInfo>();
+const PDF_IMAGE_FAILED_CACHE = new Map<string, number>();
+const PDF_IMAGE_FAILED_TTL_MS = 3 * 60 * 1000;
+
+function safePdfText(value: unknown, fallback = ''): string {
+  if (value === null || value === undefined) return fallback;
+  const raw = typeof value === 'string' ? value : String(value);
+  const cleaned = raw
+    .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, '')
+    .replace(/✓/g, 'OK')
+    .trim();
+  return cleaned || fallback;
+}
+
+function safePdfNumber(value: unknown, fallback = 0): number {
+  const num = typeof value === 'number' ? value : Number(value);
+  return Number.isFinite(num) ? num : fallback;
+}
+
+function safePdfDate(value: unknown): string {
+  try {
+    let d: Date;
+    if (value instanceof Date) {
+      d = value;
+    } else if (value && typeof value === 'object' && 'toDate' in value && typeof (value as { toDate?: unknown }).toDate === 'function') {
+      d = (value as { toDate: () => Date }).toDate();
+    } else if (value && typeof value === 'object' && 'seconds' in value) {
+      d = new Date(Number((value as { seconds: number }).seconds) * 1000);
+    } else if (typeof value === 'string' || typeof value === 'number') {
+      d = new Date(value);
+    } else {
+      d = new Date();
+    }
+    if (Number.isNaN(d.getTime())) {
+      d = new Date();
+    }
+    return d.toLocaleDateString('es-VE', {
+      day: '2-digit',
+      month: '2-digit',
+      year: 'numeric',
+    });
+  } catch {
+    return new Date().toLocaleDateString('es-VE');
+  }
+}
+
+function sanitizePdfFileName(raw: string): string {
+  const cleaned = String(raw || 'Documento_MotoCristoc')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^a-zA-Z0-9._-]+/g, '_')
+    .replace(/_+/g, '_')
+    .replace(/^_+|_+$/g, '');
+  const base = cleaned || 'Documento_MotoCristoc';
+  return base.toLowerCase().endsWith('.pdf') ? base : `${base}.pdf`;
+}
+
+function triggerPdfDownload(doc: jsPDF, rawFileName: string): void {
+  const fileName = sanitizePdfFileName(rawFileName);
+  try {
+    if (typeof window !== 'undefined' && typeof document !== 'undefined') {
+      const arrayBuffer = doc.output('arraybuffer');
+      const blob = new Blob([arrayBuffer], { type: 'application/pdf' });
+      const blobUrl = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = blobUrl;
+      link.download = fileName;
+      link.rel = 'noopener noreferrer';
+      link.style.display = 'none';
+      document.body.appendChild(link);
+      link.click();
+      window.setTimeout(() => {
+        try {
+          if (link.parentNode) link.parentNode.removeChild(link);
+        } catch {}
+      }, 300);
+      window.setTimeout(() => {
+        try {
+          URL.revokeObjectURL(blobUrl);
+        } catch {}
+      }, 60000);
+      return;
+    }
+  } catch (err) {
+    console.warn('Blob anchor download fallback to doc.save:', err);
+  }
+  doc.save(fileName);
+}
+
 function getCachedProductsCatalog(explicitProducts?: Product[]): Product[] {
   if (explicitProducts && explicitProducts.length > 0) return explicitProducts;
   return getInMemoryProductsCatalog();
@@ -221,86 +310,107 @@ async function fetchImageViaProxyToCanvas(
   }
 }
 
+function cacheLoadedPdfImage(cacheKey: string, img: LoadedImageInfo): LoadedImageInfo {
+  if (PDF_IMAGE_CACHE.size >= 150) {
+    const firstKey = PDF_IMAGE_CACHE.keys().next().value;
+    if (firstKey) PDF_IMAGE_CACHE.delete(firstKey);
+  }
+  PDF_IMAGE_CACHE.set(cacheKey, img);
+  PDF_IMAGE_FAILED_CACHE.delete(cacheKey);
+  return img;
+}
+
 async function loadPdfImage(rawUrl?: string, maxDimension = 420): Promise<LoadedImageInfo | null> {
   if (!rawUrl || !rawUrl.trim()) return null;
   const trimmed = rawUrl.trim();
   const normalized = normalizeImageUrl(trimmed);
   if (!normalized) return null;
 
-  // Data URLs or same-origin relative URLs load directly with no CORS issues
-  if (normalized.startsWith('data:') || normalized.startsWith('blob:') || normalized.startsWith('/')) {
-    return tryLoadImageToCanvas(normalized, maxDimension, 10000);
-  }
+  const cacheKey = `${maxDimension}:${normalized}`;
+  const cached = PDF_IMAGE_CACHE.get(cacheKey);
+  if (cached) return cached;
 
-  // Google Drive links do not send CORS headers for canvas export; fetch via same-origin server proxy first
-  // (the server proxy automatically resolves lh3, thumbnail, and drive.usercontent endpoints + resourcekey)
-  const driveId = extractGoogleDriveId(trimmed) || extractGoogleDriveId(normalized);
-  if (driveId || isGoogleDriveUrl(trimmed) || isGoogleDriveUrl(normalized)) {
-    const firstAttempt = await fetchImageViaProxyToCanvas(trimmed, maxDimension, 18000);
-    if (firstAttempt.image) return firstAttempt.image;
-
-    // Retry once on transient network/429 failure (skip retry if server already confirmed file is private)
-    if (!firstAttempt.requiresPublicAccess) {
-      await new Promise((r) => setTimeout(r, 450));
-      const retryTarget = normalized !== trimmed ? normalized : trimmed;
-      const retryAttempt = await fetchImageViaProxyToCanvas(retryTarget, maxDimension, 18000);
-      if (retryAttempt.image) return retryAttempt.image;
-    }
-
-    // Authenticated Google Drive API v3 fallback (if user has an active Drive session in memory)
-    if (driveId) {
-      const authBlob = await fetchGoogleDriveFileBlobAuthenticated(driveId);
-      if (authBlob) {
-        // Also repair public permission in background so future PDFs & customers load it directly
-        tryMakeGoogleDriveFilePublic(driveId).catch(() => {});
-        const authImg = await blobToLoadedImage(authBlob, maxDimension, 12000);
-        if (authImg) return authImg;
-      }
-    }
-
-    // Last-resort direct attempt (useful if deployed statically without Express proxy)
-    if (!firstAttempt.requiresPublicAccess) {
-      const targetSize = Math.max(1200, maxDimension);
-      const directCandidates = driveId
-        ? getGoogleDriveFallbackCandidates(trimmed, targetSize)
-        : [normalized];
-      for (const candidate of directCandidates) {
-        const direct = await tryLoadImageToCanvas(candidate, maxDimension, 8000);
-        if (direct) return direct;
-      }
-    }
+  const failedAt = PDF_IMAGE_FAILED_CACHE.get(cacheKey);
+  if (failedAt && Date.now() - failedAt < PDF_IMAGE_FAILED_TTL_MS) {
     return null;
   }
 
-  // Cloudinary and other CORS-enabled HTTPS hosts: try direct first, then fall back to server proxy
-  const primary = await tryLoadImageToCanvas(normalized, maxDimension, 10000);
-  if (primary) return primary;
+  // Data URLs or same-origin relative URLs load directly with no CORS issues
+  if (normalized.startsWith('data:') || normalized.startsWith('blob:') || normalized.startsWith('/')) {
+    const localImg = await tryLoadImageToCanvas(normalized, maxDimension, 3500);
+    if (localImg) return cacheLoadedPdfImage(cacheKey, localImg);
+    PDF_IMAGE_FAILED_CACHE.set(cacheKey, Date.now());
+    return null;
+  }
 
-  const proxied = await fetchImageViaProxyToCanvas(normalized, maxDimension, 15000);
-  if (proxied.image) return proxied.image;
+  // Google Drive links do not send CORS headers for canvas export; fetch via same-origin server proxy first
+  const driveId = extractGoogleDriveId(trimmed) || extractGoogleDriveId(normalized);
+  if (driveId || isGoogleDriveUrl(trimmed) || isGoogleDriveUrl(normalized)) {
+    const firstAttempt = await fetchImageViaProxyToCanvas(trimmed, maxDimension, 4000);
+    if (firstAttempt.image) return cacheLoadedPdfImage(cacheKey, firstAttempt.image);
 
-  await new Promise((r) => setTimeout(r, 400));
-  const proxiedRetry = await fetchImageViaProxyToCanvas(normalized, maxDimension, 15000);
-  return proxiedRetry.image;
+    // Authenticated Google Drive API v3 fallback (bounded to 3s so it never stalls PDF downloads)
+    if (driveId) {
+      try {
+        const authBlob = await Promise.race<Blob | null>([
+          fetchGoogleDriveFileBlobAuthenticated(driveId),
+          new Promise<null>((resolve) => setTimeout(() => resolve(null), 3000)),
+        ]);
+        if (authBlob) {
+          tryMakeGoogleDriveFilePublic(driveId).catch(() => {});
+          const authImg = await blobToLoadedImage(authBlob, maxDimension, 3000);
+          if (authImg) return cacheLoadedPdfImage(cacheKey, authImg);
+        }
+      } catch {
+        // Ignore Drive auth errors and continue cleanly
+      }
+    }
+
+    // Single fast direct fallback candidate if file wasn't confirmed private
+    if (!firstAttempt.requiresPublicAccess) {
+      const targetSize = Math.max(800, maxDimension);
+      const directCandidates = driveId
+        ? getGoogleDriveFallbackCandidates(trimmed, targetSize).slice(0, 1)
+        : [normalized];
+      for (const candidate of directCandidates) {
+        const direct = await tryLoadImageToCanvas(candidate, maxDimension, 2500);
+        if (direct) return cacheLoadedPdfImage(cacheKey, direct);
+      }
+    }
+    PDF_IMAGE_FAILED_CACHE.set(cacheKey, Date.now());
+    return null;
+  }
+
+  // Cloudinary, ImgBB and other CORS-enabled HTTPS hosts: try direct first, then fast server proxy fallback
+  const primary = await tryLoadImageToCanvas(normalized, maxDimension, 3500);
+  if (primary) return cacheLoadedPdfImage(cacheKey, primary);
+
+  const proxied = await fetchImageViaProxyToCanvas(normalized, maxDimension, 4000);
+  if (proxied.image) return cacheLoadedPdfImage(cacheKey, proxied.image);
+
+  PDF_IMAGE_FAILED_CACHE.set(cacheKey, Date.now());
+  return null;
 }
 
 /**
  * Loads the first working image for each item in an array using bounded concurrency (3 workers)
- * to prevent Google Drive rate-limiting while deduplicating repeated URLs across rows.
+ * and a strict overall time budget so broken/slow remote photos never stall or block PDF downloads.
  */
 async function preloadPartImagesByIndex(
   items: Array<{ productId?: string; sku?: string; name?: string; imageUrl?: string }>,
   catalog: Product[],
-  maxDimension = 360
+  maxDimension = 360,
+  maxTotalMs = 3500
 ): Promise<Map<number, LoadedImageInfo>> {
   const resultMap = new Map<number, LoadedImageInfo>();
   if (!items || items.length === 0) return resultMap;
 
+  const deadline = Date.now() + maxTotalMs;
   const urlPromiseCache = new Map<string, Promise<LoadedImageInfo | null>>();
   const loadCachedUrl = (url: string): Promise<LoadedImageInfo | null> => {
     let pending = urlPromiseCache.get(url);
     if (!pending) {
-      pending = loadPdfImage(url, maxDimension);
+      pending = loadPdfImage(url, maxDimension).catch(() => null);
       urlPromiseCache.set(url, pending);
     }
     return pending;
@@ -310,11 +420,12 @@ async function preloadPartImagesByIndex(
   const concurrency = Math.min(3, items.length);
 
   const worker = async () => {
-    while (cursor < items.length) {
+    while (cursor < items.length && Date.now() < deadline) {
       const idx = cursor;
       cursor += 1;
-      const candidates = resolveProductImageCandidates(items[idx], catalog);
+      const candidates = resolveProductImageCandidates(items[idx], catalog).slice(0, 2);
       for (const url of candidates) {
+        if (Date.now() >= deadline) break;
         const loaded = await loadCachedUrl(url);
         if (loaded) {
           resultMap.set(idx, loaded);
@@ -324,7 +435,16 @@ async function preloadPartImagesByIndex(
     }
   };
 
-  await Promise.all(Array.from({ length: concurrency }, () => worker()));
+  let budgetTimer: number | undefined;
+  const allWorkers = Promise.all(Array.from({ length: concurrency }, () => worker())).catch(() => {});
+  const budgetCap = new Promise<void>((resolve) => {
+    budgetTimer = (typeof window !== 'undefined' ? window.setTimeout : setTimeout)(resolve, maxTotalMs) as unknown as number;
+  });
+
+  await Promise.race([allWorkers, budgetCap]);
+  if (budgetTimer !== undefined) {
+    (typeof window !== 'undefined' ? window.clearTimeout : clearTimeout)(budgetTimer);
+  }
   return resultMap;
 }
 
@@ -434,28 +554,48 @@ export async function generateInvoicePDF(
     format: 'a4',
   });
 
-  const catalog = getCachedProductsCatalog(products);
-  const repuestosAll = sale.items.filter((item) => !item.isService && item.sku !== 'MAN-OBRA');
-  const repuestoImageMap = await preloadPartImagesByIndex(repuestosAll, catalog, 360);
+  const safeSettings = (settings || {}) as Partial<BusinessSettings>;
+  const bankDetails = safeSettings.bankDetails || {
+    pagoMovilBank: 'No registrado',
+    pagoMovilPhone: '',
+    pagoMovilId: '',
+    bankTransferName: 'No registrado',
+    bankTransferAccount: '',
+  };
+  const safeItems = Array.isArray(sale?.items) ? sale.items.filter(Boolean) : [];
 
-  const rate = sale.bcvRate || settings.bcvRate;
-  const totalBs = sale.totalBs || sale.total * rate;
-  const isCredit = sale.paymentType === 'CREDITO';
-  const isApartado = sale.paymentType === 'APARTADO';
-  const isMercadoLibre = sale.paymentType === 'MERCADOLIBRE';
-  const isMixto = sale.paymentType === 'MIXTO' && Array.isArray(sale.paymentSplits) && sale.paymentSplits.length > 0;
+  const catalog = getCachedProductsCatalog(products);
+  const repuestosAll = safeItems.filter((item) => !item.isService && safePdfText(item.sku) !== 'MAN-OBRA');
+  let repuestoImageMap = new Map<number, LoadedImageInfo>();
+  try {
+    repuestoImageMap = await preloadPartImagesByIndex(repuestosAll, catalog, 360, 3200);
+  } catch {
+    repuestoImageMap = new Map<number, LoadedImageInfo>();
+  }
+
+  const rate = safePdfNumber(sale?.bcvRate, 0) || safePdfNumber(safeSettings.bcvRate, 0) || 1;
+  const saleTotal = safePdfNumber(sale?.total, 0);
+  const saleDiscount = safePdfNumber(sale?.discount, 0);
+  const totalBs = safePdfNumber(sale?.totalBs, 0) || saleTotal * rate;
+  const isCredit = sale?.paymentType === 'CREDITO';
+  const isApartado = sale?.paymentType === 'APARTADO';
+  const isMercadoLibre = sale?.paymentType === 'MERCADOLIBRE';
+  const safePaymentSplits = Array.isArray(sale?.paymentSplits) ? sale.paymentSplits.filter(Boolean) : [];
+  const isMixto = sale?.paymentType === 'MIXTO' && safePaymentSplits.length > 0;
   const isMixtoWithCredit = isMixto && isSaleWithCredit(sale);
-  const pendingBalanceUSD = Math.max(0, sale.total - (sale.creditPaidAmount || 0));
+  const creditPaidAmount = safePdfNumber(sale?.creditPaidAmount, 0);
+  const pendingBalanceUSD = Math.max(0, saleTotal - creditPaidAmount);
   const pendingBalanceBs = pendingBalanceUSD * rate;
+  const invoiceNumberStr = safePdfText(sale?.invoiceNumber, 'SIN-NUMERO');
 
   const pageWidth = 210;
   const pageHeight = 297;
   const margin = 15;
   const contentWidth = pageWidth - margin * 2; // 180mm
 
-  const commercialName = settings.commercialName || settings.name || 'MotoCristoc';
-  const cleanPhone = (settings.whatsapp || settings.phone || '+584127860509').replace(/[^\d+]/g, '');
-  const qrTargetUrl = `https://wa.me/${cleanPhone.replace('+', '')}`;
+  const commercialName = safePdfText(safeSettings.commercialName || safeSettings.name, 'MotoCristoc');
+  const cleanPhone = safePdfText(safeSettings.whatsapp || safeSettings.phone, '+584127860509').replace(/[^\d+]/g, '');
+  const qrTargetUrl = `https://wa.me/${cleanPhone.replace('+', '') || '584127860509'}`;
 
   // Helper for drawing the top header
   const drawPageHeader = () => {
@@ -475,19 +615,22 @@ export async function generateInvoicePDF(
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(8.5);
     doc.setTextColor(30, 41, 59);
-    doc.text(`RIF: ${settings.rif || 'V-19996141-8'}`, margin, headerY + 9.5);
+    doc.text(`RIF: ${safePdfText(safeSettings.rif, 'V-19996141-8')}`, margin, headerY + 9.5);
 
     // Address
     doc.setFont('helvetica', 'normal');
     doc.setFontSize(7.5);
     doc.setTextColor(71, 85, 105);
-    const addressStr = settings.address || 'Calle Kennedy con calle 2 de Campo de Oro casa #1-23. Frente a la torre 5 de, Mérida 5101, Mérida';
+    const addressStr = safePdfText(
+      safeSettings.address,
+      'Calle Kennedy con calle 2 de Campo de Oro casa #1-23. Frente a la torre 5 de, Mérida 5101, Mérida'
+    );
     const addressLines: string[] = doc.splitTextToSize(addressStr, 112);
     doc.text(addressLines, margin, headerY + 13.5);
 
     const contactY = headerY + 13.5 + addressLines.length * 3.5;
-    doc.text(settings.phone || '+584127860509', margin, contactY);
-    doc.text(settings.email || 'servimotoscristocentro@gmail.com', margin, contactY + 3.8);
+    doc.text(safePdfText(safeSettings.phone, '+584127860509'), margin, contactY);
+    doc.text(safePdfText(safeSettings.email, 'servimotoscristocentro@gmail.com'), margin, contactY + 3.8);
 
     // --- RIGHT: QR CODE (Top Right) ---
     const qrSize = 22;
@@ -526,7 +669,7 @@ export async function generateInvoicePDF(
   doc.text('Cliente: ', margin, y);
   const clientWidth = doc.getTextWidth('Cliente: ');
   doc.setFont('helvetica', 'normal');
-  doc.text(sale.customerName || 'Cliente General', margin + clientWidth, y);
+  doc.text(safePdfText(sale?.customerName, 'Cliente General'), margin + clientWidth, y);
 
   // Documento
   y += 4.5;
@@ -534,7 +677,7 @@ export async function generateInvoicePDF(
   doc.text('Documento: ', margin, y);
   const docWidth = doc.getTextWidth('Documento: ');
   doc.setFont('helvetica', 'normal');
-  doc.text(sale.customerDocument || 'No registrado', margin + docWidth, y);
+  doc.text(safePdfText(sale?.customerDocument, 'No registrado'), margin + docWidth, y);
 
   // Teléfono
   y += 4.5;
@@ -542,7 +685,7 @@ export async function generateInvoicePDF(
   doc.text('Teléfono: ', margin, y);
   const phoneWidth = doc.getTextWidth('Teléfono: ');
   doc.setFont('helvetica', 'normal');
-  doc.text(sale.customerPhone || 'No registrado', margin + phoneWidth, y);
+  doc.text(safePdfText(sale?.customerPhone, 'No registrado'), margin + phoneWidth, y);
 
   // Right-aligned metadata (Fecha y Condición)
   const metaRightX = margin + contentWidth;
@@ -551,11 +694,7 @@ export async function generateInvoicePDF(
   doc.setFont('helvetica', 'bold');
   doc.text('Fecha de emisión: ', metaRightX - 60, metaY);
   doc.setFont('helvetica', 'normal');
-  const formattedDate = new Date(sale.createdAt).toLocaleDateString('es-VE', {
-    day: '2-digit',
-    month: '2-digit',
-    year: 'numeric',
-  });
+  const formattedDate = safePdfDate(sale?.createdAt);
   doc.text(formattedDate, metaRightX, metaY, { align: 'right' });
 
   // Condición
@@ -564,15 +703,15 @@ export async function generateInvoicePDF(
   doc.setFont('helvetica', 'bold');
   if (isApartado) {
     doc.setTextColor(67, 56, 202); // indigo-700
-    doc.text(`SISTEMA DE APARTADO (${sale.creditDays || 15} DÍAS)`, metaRightX, metaY + 4.5, { align: 'right' });
+    doc.text(`SISTEMA DE APARTADO (${safePdfNumber(sale?.creditDays, 15)} DÍAS)`, metaRightX, metaY + 4.5, { align: 'right' });
     doc.setFontSize(7.5);
-    doc.text(`Retirar antes: ${sale.creditDueDate || 'A convenir'}`, metaRightX, metaY + 8.5, { align: 'right' });
+    doc.text(`Retirar antes: ${safePdfText(sale?.creditDueDate, 'A convenir')}`, metaRightX, metaY + 8.5, { align: 'right' });
     doc.setFontSize(8);
   } else if (isCredit) {
     doc.setTextColor(180, 83, 9); // amber-700
-    doc.text(`A CRÉDITO (${sale.creditDays || 15} DÍAS)`, metaRightX, metaY + 4.5, { align: 'right' });
+    doc.text(`A CRÉDITO (${safePdfNumber(sale?.creditDays, 15)} DÍAS)`, metaRightX, metaY + 4.5, { align: 'right' });
     doc.setFontSize(7.5);
-    doc.text(`Vence: ${sale.creditDueDate || 'A convenir'}`, metaRightX, metaY + 8.5, { align: 'right' });
+    doc.text(`Vence: ${safePdfText(sale?.creditDueDate, 'A convenir')}`, metaRightX, metaY + 8.5, { align: 'right' });
     doc.setFontSize(8);
   } else if (isMercadoLibre) {
     doc.setTextColor(161, 98, 7); // yellow-700
@@ -581,7 +720,7 @@ export async function generateInvoicePDF(
     doc.setTextColor(180, 83, 9); // amber-700
     doc.text(`PAGO MIXTO (CONTADO + CRÉDITO)`, metaRightX, metaY + 4.5, { align: 'right' });
     doc.setFontSize(7.5);
-    doc.text(`Vence: ${sale.creditDueDate || 'A convenir'}`, metaRightX, metaY + 8.5, { align: 'right' });
+    doc.text(`Vence: ${safePdfText(sale?.creditDueDate, 'A convenir')}`, metaRightX, metaY + 8.5, { align: 'right' });
     doc.setFontSize(8);
   } else if (isMixto) {
     doc.setTextColor(13, 148, 136); // teal-600
@@ -598,19 +737,19 @@ export async function generateInvoicePDF(
   doc.setFontSize(11);
   doc.setTextColor(15, 23, 42);
 
-  let docTitle = `Factura de compra #${sale.invoiceNumber}`;
+  let docTitle = `Factura de compra #${invoiceNumberStr}`;
   if (isApartado) {
-    docTitle = `Comprobante de Apartado #${sale.invoiceNumber}`;
+    docTitle = `Comprobante de Apartado #${invoiceNumberStr}`;
   } else if (isCredit) {
-    docTitle = `Nota de crédito #${sale.invoiceNumber}`;
+    docTitle = `Nota de crédito #${invoiceNumberStr}`;
   } else if (isMercadoLibre) {
-    docTitle = `Factura de compra #${sale.invoiceNumber}`;
+    docTitle = `Factura de compra #${invoiceNumberStr}`;
   }
   doc.text(docTitle, pageWidth / 2, y, { align: 'center' });
 
   // Separate items into Repuestos (spare parts) and Servicios (services)
-  const repuestos = sale.items.filter((item) => !item.isService && item.sku !== 'MAN-OBRA');
-  const servicios = sale.items.filter((item) => item.isService || item.sku === 'MAN-OBRA');
+  const repuestos = safeItems.filter((item) => !item.isService && safePdfText(item.sku) !== 'MAN-OBRA');
+  const servicios = safeItems.filter((item) => item.isService || safePdfText(item.sku) === 'MAN-OBRA');
 
   y += 6;
 
@@ -668,7 +807,9 @@ export async function generateInvoicePDF(
       const rowHeight = 15;
       ensureSpace(rowHeight);
 
-      const itemTotal = item.unitPrice * item.quantity;
+      const qty = safePdfNumber(item.quantity, 1);
+      const unitPrice = safePdfNumber(item.unitPrice, 0);
+      const itemTotal = unitPrice * qty;
       repuestosSubtotal += itemTotal;
 
       // Outer row border
@@ -695,29 +836,30 @@ export async function generateInvoicePDF(
       doc.setFont('helvetica', 'bold');
       doc.setFontSize(7.5);
       doc.setTextColor(15, 23, 42);
-      const nameLines: string[] = doc.splitTextToSize((item.name || '').toUpperCase(), colRepuestoW - 4);
-      doc.text(nameLines[0] || '', colRepuestoX + 2.2, y + 5.8);
+      const nameLines: string[] = doc.splitTextToSize(safePdfText(item.name, 'Repuesto').toUpperCase(), colRepuestoW - 4);
+      doc.text(safePdfText(nameLines[0], 'REPUESTO'), colRepuestoX + 2.2, y + 5.8);
       if (nameLines.length > 1) {
         doc.setFont('helvetica', 'normal');
         doc.setFontSize(6.8);
         doc.setTextColor(51, 65, 85);
-        doc.text(nameLines[1], colRepuestoX + 2.2, y + 9.4);
+        doc.text(safePdfText(nameLines[1]), colRepuestoX + 2.2, y + 9.4);
       }
-      if (item.sku) {
+      const itemSku = safePdfText(item.sku);
+      if (itemSku) {
         doc.setFont('helvetica', 'normal');
         doc.setFontSize(6.3);
         doc.setTextColor(100, 116, 139);
-        doc.text(`SKU: ${item.sku}`, colRepuestoX + 2.2, nameLines.length > 1 ? y + 12.8 : y + 10.2);
+        doc.text(`SKU: ${itemSku}`, colRepuestoX + 2.2, nameLines.length > 1 ? y + 12.8 : y + 10.2);
       }
 
       // Cantidad
       doc.setFont('helvetica', 'normal');
       doc.setFontSize(8);
       doc.setTextColor(15, 23, 42);
-      doc.text(item.quantity.toString(), colCantX + colCantW / 2, y + 8.5, { align: 'center' });
+      doc.text(String(qty), colCantX + colCantW / 2, y + 8.5, { align: 'center' });
 
       // Precio
-      doc.text(formatUSD(item.unitPrice), colPrecioX + colPrecioW - 2, y + 8.5, { align: 'right' });
+      doc.text(formatUSD(unitPrice), colPrecioX + colPrecioW - 2, y + 8.5, { align: 'right' });
 
       // Subtotal
       doc.setFont('helvetica', 'bold');
@@ -778,7 +920,9 @@ export async function generateInvoicePDF(
       const rowHeight = 9;
       ensureSpace(rowHeight);
 
-      const srvTotal = srv.unitPrice * srv.quantity;
+      const srvQty = safePdfNumber(srv.quantity, 1);
+      const srvUnitPrice = safePdfNumber(srv.unitPrice, 0);
+      const srvTotal = srvUnitPrice * srvQty;
       serviciosSubtotal += srvTotal;
 
       doc.setDrawColor(226, 232, 240);
@@ -792,11 +936,11 @@ export async function generateInvoicePDF(
       doc.setFont('helvetica', 'normal');
       doc.setFontSize(7.5);
       doc.setTextColor(15, 23, 42);
-      const srvLines: string[] = doc.splitTextToSize((srv.name || 'Mano de obra').toUpperCase(), colServicioW - 4);
-      doc.text(srvLines[0] || '', colServicioX + 3, y + 5.5);
+      const srvLines: string[] = doc.splitTextToSize(safePdfText(srv.name, 'Mano de obra').toUpperCase(), colServicioW - 4);
+      doc.text(safePdfText(srvLines[0], 'MANO DE OBRA'), colServicioX + 3, y + 5.5);
 
-      doc.text(srv.quantity.toString(), colCantX + colCantW / 2, y + 5.5, { align: 'center' });
-      doc.text(formatUSD(srv.unitPrice), colPrecioX + colPrecioW - 2, y + 5.5, { align: 'right' });
+      doc.text(String(srvQty), colCantX + colCantW / 2, y + 5.5, { align: 'center' });
+      doc.text(formatUSD(srvUnitPrice), colPrecioX + colPrecioW - 2, y + 5.5, { align: 'right' });
       doc.setFont('helvetica', 'bold');
       doc.text(formatUSD(srvTotal), colSubtotalX + colSubtotalW - 2, y + 5.5, { align: 'right' });
 
@@ -818,40 +962,43 @@ export async function generateInvoicePDF(
   const totalsRightX = margin + contentWidth;
 
   // Optional Discount
-  if (sale.discount > 0) {
+  if (saleDiscount > 0) {
     doc.setFont('helvetica', 'normal');
     doc.setFontSize(8);
     doc.setTextColor(16, 185, 129); // emerald-500
-    doc.text(`Descuento: -${formatUSD(sale.discount)}`, totalsRightX, y, { align: 'right' });
+    doc.text(`Descuento: -${formatUSD(saleDiscount)}`, totalsRightX, y, { align: 'right' });
     y += 4.5;
   }
 
   // Optional MercadoLibre Surcharge
-  if (isMercadoLibre && (sale.mercadolibreCommissionUSD || 0) > 0) {
+  const mlCommission = safePdfNumber(sale?.mercadolibreCommissionUSD, 0);
+  if (isMercadoLibre && mlCommission > 0) {
     doc.setFont('helvetica', 'normal');
     doc.setFontSize(8);
     doc.setTextColor(161, 98, 7); // yellow-700
-    doc.text(`Recargo MercadoLibre (Adicional): +${formatUSD(sale.mercadolibreCommissionUSD || 0)}`, totalsRightX, y, { align: 'right' });
+    doc.text(`Recargo MercadoLibre (Adicional): +${formatUSD(mlCommission)}`, totalsRightX, y, { align: 'right' });
     y += 4.5;
   }
 
   // Optional National Shipping Cost (otros estados distintos a Mérida)
-  if ((sale.shippingCostUSD || 0) > 0) {
-    const shipUSD = sale.shippingCostUSD || 0;
-    const shipBs = sale.shippingCostBs || shipUSD * rate;
-    const shipLabel = `Gastos de Envío (${sale.shippingAgency || 'Encomienda'}${
-      sale.shippingState ? ` · ${sale.shippingState}` : ''
+  const shipUSD = safePdfNumber(sale?.shippingCostUSD, 0);
+  if (shipUSD > 0) {
+    const shipBs = safePdfNumber(sale?.shippingCostBs, 0) || shipUSD * rate;
+    const shipState = safePdfText(sale?.shippingState);
+    const shipLabel = `Gastos de Envío (${safePdfText(sale?.shippingAgency, 'Encomienda')}${
+      shipState ? ` · ${shipState}` : ''
     }): +${formatUSD(shipUSD)} (${formatBs(shipBs)})`;
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(8);
     doc.setTextColor(3, 105, 161); // sky-700
     doc.text(shipLabel, totalsRightX, y, { align: 'right' });
     y += 4;
-    if (sale.shippingNotes) {
+    const shipNotes = safePdfText(sale?.shippingNotes);
+    if (shipNotes) {
       doc.setFont('helvetica', 'normal');
       doc.setFontSize(7);
       doc.setTextColor(71, 85, 105);
-      doc.text(`Destino / Agencia: ${sale.shippingNotes}`, totalsRightX, y, { align: 'right' });
+      doc.text(`Destino / Agencia: ${shipNotes}`, totalsRightX, y, { align: 'right' });
       y += 4;
     }
   }
@@ -860,7 +1007,7 @@ export async function generateInvoicePDF(
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(13);
   doc.setTextColor(15, 23, 42);
-  doc.text(`Total: ${formatUSD(sale.total)}`, totalsRightX, y, { align: 'right' });
+  doc.text(`Total: ${formatUSD(saleTotal)}`, totalsRightX, y, { align: 'right' });
   y += 5.5;
 
   // Bolívares at official BCV rate
@@ -877,21 +1024,19 @@ export async function generateInvoicePDF(
   y += 8;
 
   // --- PAYMENT DATA CONDITION (CRITICAL USER REQUIREMENT) ---
-  // "Y quiero que los datos para el pago y el monto le llegue solo a los clientes que estan comprando a credito con una nota de credito, a los que compran decontado les llegue solo la factura de compra."
   if (isApartado) {
-    // SISTEMA DE APARTADO: Reserva, abono inicial, saldo para retirar y datos bancarios
-    const paidUSD = sale.creditPaidAmount || 0;
+    const paidUSD = creditPaidAmount;
     const paidBs =
-      sale.creditPayments && sale.creditPayments.length > 0
+      Array.isArray(sale?.creditPayments) && sale.creditPayments.length > 0
         ? paidUSD * rate
-        : sale.creditPaidAmountBs || paidUSD * rate;
+        : safePdfNumber(sale?.creditPaidAmountBs, 0) || paidUSD * rate;
     const initialIsBs =
-      (!sale.creditPayments || sale.creditPayments.length === 0) &&
-      (sale.creditInitialPaymentCurrency === 'BS' ||
-        (!sale.creditInitialPaymentCurrency &&
-          (sale.paymentMethod === 'Pago Móvil' ||
-            sale.paymentMethod === 'Punto de Venta (Bs)' ||
-            sale.paymentMethod === 'Transferencia Bancaria Bs')));
+      (!Array.isArray(sale?.creditPayments) || sale.creditPayments.length === 0) &&
+      (sale?.creditInitialPaymentCurrency === 'BS' ||
+        (!sale?.creditInitialPaymentCurrency &&
+          (sale?.paymentMethod === 'Pago Móvil' ||
+            sale?.paymentMethod === 'Punto de Venta (Bs)' ||
+            sale?.paymentMethod === 'Transferencia Bancaria Bs')));
     const abonoPdfText =
       paidUSD > 0
         ? initialIsBs
@@ -914,8 +1059,8 @@ export async function generateInvoicePDF(
     doc.setFont('helvetica', 'normal');
     doc.setFontSize(7.2);
     doc.setTextColor(49, 46, 129); // indigo-900
-    doc.text(`• Plazo de Reserva: ${sale.creditDays || 15} días  ·  Retirar antes: ${sale.creditDueDate || 'A convenir'}`, margin + 4, y + 9.5);
-    doc.text(`• Total: ${formatUSD(sale.total)}${abonoPdfText}`, margin + 4, y + 14);
+    doc.text(`• Plazo de Reserva: ${safePdfNumber(sale?.creditDays, 15)} días  ·  Retirar antes: ${safePdfText(sale?.creditDueDate, 'A convenir')}`, margin + 4, y + 9.5);
+    doc.text(`• Total: ${formatUSD(saleTotal)}${abonoPdfText}`, margin + 4, y + 14);
 
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(8.2);
@@ -926,30 +1071,29 @@ export async function generateInvoicePDF(
     doc.setFont('helvetica', 'normal');
     doc.setFontSize(7.5);
     doc.setTextColor(49, 46, 129);
-    doc.text(`• Pago Móvil: ${settings.bankDetails.pagoMovilBank}`, rightColX, y + 9.5);
-    doc.text(`  Tel: ${settings.bankDetails.pagoMovilPhone} | RIF: ${settings.bankDetails.pagoMovilId}`, rightColX, y + 13.5);
-    doc.text(`• Transferencia: ${settings.bankDetails.bankTransferName} (Cta: ${settings.bankDetails.bankTransferAccount})`, rightColX, y + 17.5);
+    doc.text(`• Pago Móvil: ${safePdfText(bankDetails.pagoMovilBank, 'Consultar')}`, rightColX, y + 9.5);
+    doc.text(`  Tel: ${safePdfText(bankDetails.pagoMovilPhone)} | RIF: ${safePdfText(bankDetails.pagoMovilId)}`, rightColX, y + 13.5);
+    doc.text(`• Transferencia: ${safePdfText(bankDetails.bankTransferName, 'Consultar')} (Cta: ${safePdfText(bankDetails.bankTransferAccount)})`, rightColX, y + 17.5);
 
     doc.setFont('helvetica', 'italic');
     doc.setFontSize(7);
     doc.setTextColor(55, 48, 163);
-    doc.text(`Por favor reportar sus abonos al WhatsApp ${settings.whatsapp || settings.phone} para retirar su mercancía.`, margin + 4, y + 24.5);
+    doc.text(`Por favor reportar sus abonos al WhatsApp ${safePdfText(safeSettings.whatsapp || safeSettings.phone)} para retirar su mercancía.`, margin + 4, y + 24.5);
 
     y += boxHeight + 6;
   } else if (isCredit) {
-    // VENTA A CRÉDITO: SÍ se muestran los datos para el pago, nota de crédito y saldo pendiente
-    const paidUSD = sale.creditPaidAmount || 0;
+    const paidUSD = creditPaidAmount;
     const paidBs =
-      sale.creditPayments && sale.creditPayments.length > 0
+      Array.isArray(sale?.creditPayments) && sale.creditPayments.length > 0
         ? paidUSD * rate
-        : sale.creditPaidAmountBs || paidUSD * rate;
+        : safePdfNumber(sale?.creditPaidAmountBs, 0) || paidUSD * rate;
     const initialIsBs =
-      (!sale.creditPayments || sale.creditPayments.length === 0) &&
-      (sale.creditInitialPaymentCurrency === 'BS' ||
-        (!sale.creditInitialPaymentCurrency &&
-          (sale.paymentMethod === 'Pago Móvil' ||
-            sale.paymentMethod === 'Punto de Venta (Bs)' ||
-            sale.paymentMethod === 'Transferencia Bancaria Bs')));
+      (!Array.isArray(sale?.creditPayments) || sale.creditPayments.length === 0) &&
+      (sale?.creditInitialPaymentCurrency === 'BS' ||
+        (!sale?.creditInitialPaymentCurrency &&
+          (sale?.paymentMethod === 'Pago Móvil' ||
+            sale?.paymentMethod === 'Punto de Venta (Bs)' ||
+            sale?.paymentMethod === 'Transferencia Bancaria Bs')));
     const abonoPdfText =
       paidUSD > 0
         ? initialIsBs
@@ -964,42 +1108,38 @@ export async function generateInvoicePDF(
     doc.setLineWidth(0.4);
     doc.roundedRect(margin, y, contentWidth, boxHeight, 1.5, 1.5, 'FD');
 
-    // Title Badge
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(8.5);
     doc.setTextColor(146, 64, 14); // amber-800
     doc.text('CONDICIONES DE PAGO Y DATOS BANCARIOS (VENTA A CRÉDITO):', margin + 4, y + 5);
 
-    // Left Col: Financials & Balance
     doc.setFont('helvetica', 'normal');
     doc.setFontSize(7.2);
     doc.setTextColor(120, 53, 15);
-    doc.text(`• Plazo de Crédito: ${sale.creditDays || 15} días  ·  Fecha Límite: ${sale.creditDueDate || 'A convenir'}`, margin + 4, y + 9.5);
-    doc.text(`• Total: ${formatUSD(sale.total)}${abonoPdfText}`, margin + 4, y + 14);
+    doc.text(`• Plazo de Crédito: ${safePdfNumber(sale?.creditDays, 15)} días  ·  Fecha Límite: ${safePdfText(sale?.creditDueDate, 'A convenir')}`, margin + 4, y + 9.5);
+    doc.text(`• Total: ${formatUSD(saleTotal)}${abonoPdfText}`, margin + 4, y + 14);
 
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(8.2);
     doc.setTextColor(180, 83, 9);
     doc.text(`• SALDO PENDIENTE: ${formatUSD(pendingBalanceUSD)} (${formatBs(pendingBalanceBs)} a tasa BCV)`, margin + 4, y + 19);
 
-    // Right Col / Details: Pago Móvil & Accounts
     const rightColX = margin + 100;
     doc.setFont('helvetica', 'normal');
     doc.setFontSize(7.5);
     doc.setTextColor(120, 53, 15);
-    doc.text(`• Pago Móvil: ${settings.bankDetails.pagoMovilBank}`, rightColX, y + 9.5);
-    doc.text(`  Tel: ${settings.bankDetails.pagoMovilPhone} | RIF: ${settings.bankDetails.pagoMovilId}`, rightColX, y + 13.5);
-    doc.text(`• Transferencia: ${settings.bankDetails.bankTransferName} (Cta: ${settings.bankDetails.bankTransferAccount})`, rightColX, y + 17.5);
+    doc.text(`• Pago Móvil: ${safePdfText(bankDetails.pagoMovilBank, 'Consultar')}`, rightColX, y + 9.5);
+    doc.text(`  Tel: ${safePdfText(bankDetails.pagoMovilPhone)} | RIF: ${safePdfText(bankDetails.pagoMovilId)}`, rightColX, y + 13.5);
+    doc.text(`• Transferencia: ${safePdfText(bankDetails.bankTransferName, 'Consultar')} (Cta: ${safePdfText(bankDetails.bankTransferAccount)})`, rightColX, y + 17.5);
 
     doc.setFont('helvetica', 'italic');
     doc.setFontSize(7);
     doc.setTextColor(146, 64, 14);
-    doc.text(`Por favor reportar el comprobante de pago al WhatsApp ${settings.whatsapp || settings.phone}`, margin + 4, y + 24.5);
+    doc.text(`Por favor reportar el comprobante de pago al WhatsApp ${safePdfText(safeSettings.whatsapp || safeSettings.phone)}`, margin + 4, y + 24.5);
 
     y += boxHeight + 6;
-  } else if (isMixtoWithCredit && sale.creditStatus !== 'PAGADO' && pendingBalanceUSD > 0.01) {
-    // VENTA CON PAGO MIXTO (CONTADO + CRÉDITO): Mostrar desglose, saldo pendiente y datos bancarios para pagar el resto
-    const splits = sale.paymentSplits || [];
+  } else if (isMixtoWithCredit && sale?.creditStatus !== 'PAGADO' && pendingBalanceUSD > 0.01) {
+    const splits = safePaymentSplits;
     const splitsBlockH = splits.length * 4;
     const boxHeight = 28 + splitsBlockH;
     ensureSpace(boxHeight + 6);
@@ -1018,22 +1158,21 @@ export async function generateInvoicePDF(
     doc.setTextColor(120, 53, 15);
     let splitY = y + 9.2;
     splits.forEach((sp, idx) => {
-      const spBs = sp.amountBs || sp.amountUSD * rate;
+      const spUsd = safePdfNumber(sp.amountUSD, 0);
+      const spBs = safePdfNumber(sp.amountBs, 0) || spUsd * rate;
+      const spMethod = safePdfText(sp.paymentMethod, 'Pago');
       const isBsMethod =
         sp.splitType !== 'CREDITO' &&
-        (sp.paymentMethod === 'Pago Móvil' ||
-          sp.paymentMethod === 'Punto de Venta (Bs)' ||
-          sp.paymentMethod === 'Transferencia Bancaria Bs');
-      const refPart = sp.reference ? ` · Ref: ${sp.reference}` : '';
-      const label = sp.splitType === 'CREDITO' ? 'A Crédito (Por Cobrar)' : `De Contado - ${sp.paymentMethod}`;
+        (spMethod === 'Pago Móvil' ||
+          spMethod === 'Punto de Venta (Bs)' ||
+          spMethod === 'Transferencia Bancaria Bs');
+      const refVal = safePdfText(sp.reference);
+      const refPart = refVal ? ` · Ref: ${refVal}` : '';
+      const label = sp.splitType === 'CREDITO' ? 'A Crédito (Por Cobrar)' : `De Contado - ${spMethod}`;
       const amountLabel = isBsMethod
-        ? `${formatBs(spBs)} (Equiv. ${formatUSD(sp.amountUSD)} BCV)`
-        : `${formatUSD(sp.amountUSD)} (${formatBs(spBs)})`;
-      doc.text(
-        `${idx + 1}. ${label}: ${amountLabel}${refPart}`,
-        margin + 4,
-        splitY
-      );
+        ? `${formatBs(spBs)} (Equiv. ${formatUSD(spUsd)} BCV)`
+        : `${formatUSD(spUsd)} (${formatBs(spBs)})`;
+      doc.text(`${idx + 1}. ${label}: ${amountLabel}${refPart}`, margin + 4, splitY);
       splitY += 4;
     });
 
@@ -1041,8 +1180,8 @@ export async function generateInvoicePDF(
     doc.setFont('helvetica', 'normal');
     doc.setFontSize(7.5);
     doc.setTextColor(120, 53, 15);
-    doc.text(`• Plazo Crédito: ${sale.creditDays || 15} días · Vence: ${sale.creditDueDate || 'A convenir'}`, margin + 4, infoY);
-    doc.text(`• Pagado / Abonado: ${formatUSD(sale.creditPaidAmount || 0)} de ${formatUSD(sale.total)}`, margin + 4, infoY + 4.2);
+    doc.text(`• Plazo Crédito: ${safePdfNumber(sale?.creditDays, 15)} días · Vence: ${safePdfText(sale?.creditDueDate, 'A convenir')}`, margin + 4, infoY);
+    doc.text(`• Pagado / Abonado: ${formatUSD(creditPaidAmount)} de ${formatUSD(saleTotal)}`, margin + 4, infoY + 4.2);
 
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(8.5);
@@ -1053,19 +1192,18 @@ export async function generateInvoicePDF(
     doc.setFont('helvetica', 'normal');
     doc.setFontSize(7.3);
     doc.setTextColor(120, 53, 15);
-    doc.text(`• Pago Móvil: ${settings.bankDetails.pagoMovilBank}`, rightColX, infoY);
-    doc.text(`  Tel: ${settings.bankDetails.pagoMovilPhone} | RIF: ${settings.bankDetails.pagoMovilId}`, rightColX, infoY + 4);
-    doc.text(`• Transferencia: ${settings.bankDetails.bankTransferName} (Cta: ${settings.bankDetails.bankTransferAccount})`, rightColX, infoY + 8);
+    doc.text(`• Pago Móvil: ${safePdfText(bankDetails.pagoMovilBank, 'Consultar')}`, rightColX, infoY);
+    doc.text(`  Tel: ${safePdfText(bankDetails.pagoMovilPhone)} | RIF: ${safePdfText(bankDetails.pagoMovilId)}`, rightColX, infoY + 4);
+    doc.text(`• Transferencia: ${safePdfText(bankDetails.bankTransferName, 'Consultar')} (Cta: ${safePdfText(bankDetails.bankTransferAccount)})`, rightColX, infoY + 8);
 
     doc.setFont('helvetica', 'italic');
     doc.setFontSize(7);
     doc.setTextColor(146, 64, 14);
-    doc.text(`Por favor reportar el pago del saldo al WhatsApp ${settings.whatsapp || settings.phone}`, margin + 4, infoY + 14.2);
+    doc.text(`Por favor reportar el pago del saldo al WhatsApp ${safePdfText(safeSettings.whatsapp || safeSettings.phone)}`, margin + 4, infoY + 14.2);
 
     y += boxHeight + 6;
   } else if (isMixto) {
-    // VENTA CON PAGO MIXTO (100% PAGADO): Mostrar confirmación de pago completo + desglose
-    const splits = sale.paymentSplits || [];
+    const splits = safePaymentSplits;
     const boxHeight = 11 + splits.length * 4.2;
     ensureSpace(boxHeight + 6);
     doc.setFillColor(240, 253, 250); // teal-50
@@ -1076,36 +1214,33 @@ export async function generateInvoicePDF(
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(8);
     doc.setTextColor(15, 118, 110); // teal-700
-    doc.text('✓ COMPROBANTE DE COMPRA (PAGO MIXTO) - CANCELADO EN SU TOTALIDAD', margin + 4, y + 4.8);
+    doc.text('COMPROBANTE DE COMPRA (PAGO MIXTO) - CANCELADO EN SU TOTALIDAD', margin + 4, y + 4.8);
 
     doc.setFont('helvetica', 'normal');
     doc.setFontSize(7.2);
     doc.setTextColor(51, 65, 85); // slate-700
     let splitY = y + 9.2;
     splits.forEach((sp, idx) => {
-      const spBs = sp.amountBs || sp.amountUSD * rate;
+      const spUsd = safePdfNumber(sp.amountUSD, 0);
+      const spBs = safePdfNumber(sp.amountBs, 0) || spUsd * rate;
+      const spMethod = safePdfText(sp.paymentMethod, 'Pago');
       const isBsMethod =
         sp.splitType !== 'CREDITO' &&
-        (sp.paymentMethod === 'Pago Móvil' ||
-          sp.paymentMethod === 'Punto de Venta (Bs)' ||
-          sp.paymentMethod === 'Transferencia Bancaria Bs');
-      const refPart = sp.reference ? ` · Ref: ${sp.reference}` : '';
-      const label = sp.splitType === 'CREDITO' ? 'Parte a Crédito (Liquidada)' : sp.paymentMethod;
+        (spMethod === 'Pago Móvil' ||
+          spMethod === 'Punto de Venta (Bs)' ||
+          spMethod === 'Transferencia Bancaria Bs');
+      const refVal = safePdfText(sp.reference);
+      const refPart = refVal ? ` · Ref: ${refVal}` : '';
+      const label = sp.splitType === 'CREDITO' ? 'Parte a Crédito (Liquidada)' : spMethod;
       const amountLabel = isBsMethod
-        ? `${formatBs(spBs)} (Equiv. ${formatUSD(sp.amountUSD)} BCV)`
-        : `${formatUSD(sp.amountUSD)} (${formatBs(spBs)})`;
-      doc.text(
-        `${idx + 1}. ${label}: ${amountLabel}${refPart}`,
-        margin + 4,
-        splitY
-      );
+        ? `${formatBs(spBs)} (Equiv. ${formatUSD(spUsd)} BCV)`
+        : `${formatUSD(spUsd)} (${formatBs(spBs)})`;
+      doc.text(`${idx + 1}. ${label}: ${amountLabel}${refPart}`, margin + 4, splitY);
       splitY += 4.2;
     });
 
     y += boxHeight + 6;
   } else {
-    // VENTA DE CONTADO O MERCADOLIBRE: NO se muestran coordenadas bancarias ni deudas.
-    // Solo se muestra confirmación de compra cancelada en su totalidad.
     ensureSpace(14);
     const boxHeight = 11;
     doc.setFillColor(248, 250, 252); // slate-50
@@ -1116,14 +1251,14 @@ export async function generateInvoicePDF(
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(8);
     doc.setTextColor(5, 150, 105); // emerald-600
-    doc.text('✓ COMPROBANTE DE COMPRA DE CONTADO - CANCELADO EN SU TOTALIDAD', margin + 4, y + 4.5);
+    doc.text('COMPROBANTE DE COMPRA DE CONTADO - CANCELADO EN SU TOTALIDAD', margin + 4, y + 4.5);
 
     doc.setFont('helvetica', 'normal');
     doc.setFontSize(7);
     doc.setTextColor(71, 85, 105);
     const methodStr = isMercadoLibre
       ? 'Canal de Venta: MercadoLibre (Mercado Pago)'
-      : `Método de Pago: ${sale.paymentMethod || 'Pago Móvil / Divisas'}`;
+      : `Método de Pago: ${safePdfText(sale?.paymentMethod, 'Pago Móvil / Divisas')}`;
     doc.text(`${methodStr}  ·  ¡Muchas gracias por su compra y preferencia!`, margin + 4, y + 8.5);
 
     y += boxHeight + 6;
@@ -1146,7 +1281,7 @@ export async function generateInvoicePDF(
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(7.5);
   doc.setTextColor(15, 23, 42);
-  const storeBrandUpper = (settings.onlineStoreName || 'MERCADO MOTO CC').toUpperCase();
+  const storeBrandUpper = safePdfText(safeSettings.onlineStoreName, 'MERCADO MOTO CC').toUpperCase();
   doc.text(
     `${storeBrandUpper} · TIENDA ONLINE OFICIAL · STOCK EN TIEMPO REAL`,
     margin + 4,
@@ -1194,7 +1329,9 @@ export async function generateInvoicePDF(
   doc.text('ESCANEA Y ENTRA', bannerQrX + bannerQrSize / 2, y + 30.8, { align: 'center' });
 
   // Make the entire banner clickable in PDF viewers
-  doc.link(margin, y, contentWidth, storeBannerHeight, { url: storeUrl });
+  try {
+    doc.link(margin, y, contentWidth, storeBannerHeight, { url: storeUrl });
+  } catch {}
 
   y += storeBannerHeight + 5;
 
@@ -1226,15 +1363,16 @@ export async function downloadInvoicePDF(
   products?: Product[]
 ): Promise<void> {
   const doc = await generateInvoicePDF(sale, settings, products);
-  const isCredit = sale.paymentType === 'CREDITO';
-  const isApartado = sale.paymentType === 'APARTADO';
+  const isCredit = sale?.paymentType === 'CREDITO';
+  const isApartado = sale?.paymentType === 'APARTADO';
   const prefix = isApartado
     ? 'Comprobante_Apartado'
     : isCredit
     ? 'Nota_Credito'
     : 'Factura_Compra';
-  const fileName = `${prefix}_${sale.invoiceNumber}_MotoCristoc.pdf`;
-  doc.save(fileName);
+  const safeNum = safePdfText(sale?.invoiceNumber, 'Factura').replace(/[^a-zA-Z0-9_-]/g, '_');
+  const fileName = `${prefix}_${safeNum}_MotoCristoc.pdf`;
+  triggerPdfDownload(doc, fileName);
 }
 
 /**
@@ -2114,8 +2252,9 @@ export async function downloadServiceOrderPDF(
   products?: Product[]
 ): Promise<void> {
   const doc = await generateServiceOrderInvoicePDF(order, settings, products);
-  const fileName = `Factura_Servicio_${order.orderNumber}_MotoCristoc.pdf`;
-  doc.save(fileName);
+  const safeNum = safePdfText(order?.orderNumber, 'Orden').replace(/[^a-zA-Z0-9_-]/g, '_');
+  const fileName = `Factura_Servicio_${safeNum}_MotoCristoc.pdf`;
+  triggerPdfDownload(doc, fileName);
 }
 
 /**
@@ -2509,26 +2648,7 @@ export function downloadTechnicianPayoutPDF(
   const safeNumber = String(payout?.payoutNumber || 'LIQ')
     .replace(/[^a-zA-Z0-9_-]/g, '_');
   const fileName = `Factura_Comision_${safeNumber}_${safeName}.pdf`;
-
-  try {
-    if (typeof window !== 'undefined' && typeof document !== 'undefined') {
-      const blob = doc.output('blob');
-      const blobUrl = URL.createObjectURL(blob);
-      const link = document.createElement('a');
-      link.href = blobUrl;
-      link.download = fileName;
-      link.style.display = 'none';
-      document.body.appendChild(link);
-      link.click();
-      document.body.removeChild(link);
-      setTimeout(() => URL.revokeObjectURL(blobUrl), 15000);
-      return;
-    }
-  } catch (err) {
-    console.warn('Blob anchor download fallback to doc.save:', err);
-  }
-
-  doc.save(fileName);
+  triggerPdfDownload(doc, fileName);
 }
 
 /**
@@ -2962,25 +3082,7 @@ export async function downloadPurchaseOrderPDF(
     .replace(/[^a-zA-Z0-9_-]/g, '_')
     .slice(0, 20);
   const fileName = `Orden_Compra_${safeNum}_${safeSupplier}.pdf`;
-
-  try {
-    if (typeof window !== 'undefined' && typeof document !== 'undefined') {
-      const blob = doc.output('blob');
-      const blobUrl = URL.createObjectURL(blob);
-      const link = document.createElement('a');
-      link.href = blobUrl;
-      link.download = fileName;
-      link.style.display = 'none';
-      document.body.appendChild(link);
-      link.click();
-      document.body.removeChild(link);
-      setTimeout(() => URL.revokeObjectURL(blobUrl), 15000);
-      return;
-    }
-  } catch (err) {
-    console.warn('Blob download fallback:', err);
-  }
-  doc.save(fileName);
+  triggerPdfDownload(doc, fileName);
 }
 
 export async function getPurchaseOrderPDFBlob(

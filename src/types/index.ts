@@ -1745,6 +1745,7 @@ export interface Insumo {
   stockDisponible?: number; // Existencia actual en unidades de consumo (metros o unidades)
   stockMinimo?: number; // Umbral de alerta de reposición en unidades de consumo
   proveedor?: string; // Proveedor o referencia opcional
+  imagenUrl?: string; // URL de foto de referencia del insumo (semicuero, hilo, vivo, etc.)
   createdAt?: string;
   updatedAt?: string;
 }

@@ -582,7 +582,11 @@ export const CustomerPendingAccountsModal: React.FC<CustomerPendingAccountsModal
                             </button>
                             <button
                               type="button"
-                              onClick={() => downloadInvoicePDF(sale, settings)}
+                              onClick={() =>
+                                downloadInvoicePDF(sale, settings).catch((err) =>
+                                  console.error('Error descargando PDF de factura:', err)
+                                )
+                              }
                               className="inline-flex items-center gap-1.5 px-3 py-2 bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-bold rounded-lg transition-colors cursor-pointer whitespace-nowrap shrink-0"
                             >
                               <FileDown className="w-3.5 h-3.5" />

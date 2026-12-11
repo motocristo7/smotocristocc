@@ -151,7 +151,7 @@ service cloud.firestore {
       return data.keys().hasAll(['id', 'nombre', 'unidad', 'rendimientoPorUnidad', 'costoUnitarioUSD'])
         && data.keys().hasOnly([
           'id', 'nombre', 'unidad', 'rendimientoPorUnidad', 'costoUnitarioUSD',
-          'categoria', 'stockDisponible', 'stockMinimo', 'proveedor',
+          'categoria', 'stockDisponible', 'stockMinimo', 'proveedor', 'imagenUrl',
           'createdAt', 'updatedAt'
         ])
         && data.id is string && data.id.size() > 0 && data.id.size() <= 128
@@ -161,7 +161,9 @@ service cloud.firestore {
         && data.costoUnitarioUSD is number && data.costoUnitarioUSD >= 0
         && (!('categoria' in data) || data.categoria in ['semicuero', 'hilo', 'vivo', 'elastico', 'empaque', 'otro'])
         && (!('stockDisponible' in data) || (data.stockDisponible is number && data.stockDisponible >= 0))
-        && (!('stockMinimo' in data) || (data.stockMinimo is number && data.stockMinimo >= 0));
+        && (!('stockMinimo' in data) || (data.stockMinimo is number && data.stockMinimo >= 0))
+        && (!('proveedor' in data) || (data.proveedor is string && data.proveedor.size() <= 160))
+        && (!('imagenUrl' in data) || (data.imagenUrl is string && data.imagenUrl.size() <= 2048));
     }
 
     function isValidFichaForro(data) {

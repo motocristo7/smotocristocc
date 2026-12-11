@@ -39,6 +39,8 @@ export const InvoiceModal: React.FC = () => {
     updateMercadoLibreCommission,
   } = useApp();
   const [downloaded, setDownloaded] = useState(false);
+  const [isGeneratingPdf, setIsGeneratingPdf] = useState(false);
+  const [pdfError, setPdfError] = useState<string | null>(null);
   const [showPhoneBar, setShowPhoneBar] = useState(false);
   const [manualPhone, setManualPhone] = useState('');
   const [whatsappNotice, setWhatsappNotice] = useState<string | null>(null);
@@ -47,6 +49,8 @@ export const InvoiceModal: React.FC = () => {
 
   useEffect(() => {
     setDownloaded(false);
+    setIsGeneratingPdf(false);
+    setPdfError(null);
     setShowPhoneBar(false);
     setManualPhone('');
     setWhatsappNotice(null);
@@ -81,16 +85,24 @@ export const InvoiceModal: React.FC = () => {
     window.print();
   };
 
-  const handleDownloadPDF = () => {
-    downloadInvoicePDF(selectedInvoice, settings, products)
-      .then(() => {
-        setDownloaded(true);
-        setTimeout(() => setDownloaded(false), 3000);
-      })
-      .catch((err) => console.warn('Error generando PDF de factura:', err));
+  const handleDownloadPDF = async () => {
+    if (isGeneratingPdf) return;
+    setIsGeneratingPdf(true);
+    setPdfError(null);
+    try {
+      await downloadInvoicePDF(selectedInvoice, settings, products);
+      setDownloaded(true);
+      setTimeout(() => setDownloaded(false), 3000);
+    } catch (err) {
+      console.error('Error generando PDF de factura:', err);
+      setPdfError('No se pudo generar el PDF de esta factura. Intenta nuevamente.');
+    } finally {
+      setIsGeneratingPdf(false);
+    }
   };
 
   const handleDirectWhatsAppAndDownload = () => {
+    setPdfError(null);
     downloadInvoicePDF(selectedInvoice, settings, products)
       .then(() => {
         setDownloaded(true);
@@ -99,7 +111,10 @@ export const InvoiceModal: React.FC = () => {
         );
         setTimeout(() => setDownloaded(false), 3500);
       })
-      .catch((err) => console.warn('Error generando PDF de factura:', err));
+      .catch((err) => {
+        console.error('Error generando PDF de factura:', err);
+        setPdfError('No se pudo descargar el PDF automáticamente. Usa el botón Descargar PDF.');
+      });
   };
 
   const handleOpenWhatsAppPreview = () => {
@@ -130,11 +145,12 @@ export const InvoiceModal: React.FC = () => {
             <button
               type="button"
               onClick={handleDownloadPDF}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold bg-amber-500 hover:bg-amber-400 text-slate-950 rounded-md transition-colors cursor-pointer shadow-xs"
+              disabled={isGeneratingPdf}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold bg-amber-500 hover:bg-amber-400 disabled:opacity-60 text-slate-950 rounded-md transition-colors cursor-pointer shadow-xs"
               title="Descargar documento PDF oficial con membrete y RIF"
             >
               <FileDown className="w-3.5 h-3.5" />
-              <span>{downloaded ? '¡Descargado!' : 'Descargar PDF'}</span>
+              <span>{isGeneratingPdf ? 'Generando PDF...' : downloaded ? '¡Descargado!' : 'Descargar PDF'}</span>
             </button>
 
             {storedPhoneValid ? (
@@ -179,6 +195,19 @@ export const InvoiceModal: React.FC = () => {
             </button>
           </div>
         </div>
+
+        {pdfError && (
+          <div className="px-6 py-2.5 bg-rose-50 border-b border-rose-200 text-rose-700 text-xs font-medium flex items-center justify-between gap-2 no-print">
+            <span>{pdfError}</span>
+            <button
+              type="button"
+              onClick={() => setPdfError(null)}
+              className="text-rose-500 hover:text-rose-800 cursor-pointer"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+        )}
 
         {/* Printable Invoice Body */}
         <div className="p-8 bg-white text-slate-900" id="printable-invoice">

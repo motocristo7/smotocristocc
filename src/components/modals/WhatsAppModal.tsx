@@ -10,6 +10,10 @@ import {
   downloadPurchaseOrderPDF,
   getPurchaseOrderPDFBlob,
 } from '../../utils/pdfInvoice';
+import {
+  downloadCustomerHistoryPDF,
+  getCustomerHistoryPDFBlob,
+} from '../../utils/customerHistoryReport';
 import { buildWhatsAppSendUrl, hasValidWhatsAppPhone } from '../../utils/whatsapp';
 import {
   MessageSquare,
@@ -76,7 +80,10 @@ export const WhatsAppModal: React.FC = () => {
     : undefined;
   const technicianPayout = whatsappModalData.technicianPayout;
   const purchaseOrder = whatsappModalData.purchaseOrder;
-  const hasPdf = !isSecondaryActive && Boolean(sale || serviceOrder || technicianPayout || purchaseOrder);
+  const customerHistoryReport = whatsappModalData.customerHistoryReport;
+  const hasPdf =
+    !isSecondaryActive &&
+    Boolean(sale || serviceOrder || technicianPayout || purchaseOrder || customerHistoryReport);
 
   const hasStoredValidPhone = hasValidWhatsAppPhone(activeStoredPhone);
   const activePhone = hasValidWhatsAppPhone(activeManualPhone)
@@ -100,6 +107,8 @@ export const WhatsAppModal: React.FC = () => {
     ? `Factura_Comision_${technicianPayout.payoutNumber}.pdf`
     : purchaseOrder
     ? `Orden_Compra_${purchaseOrder.orderNumber}_${purchaseOrder.supplierCode || 'Proveedor'}.pdf`
+    : customerHistoryReport
+    ? `Reporte_Historial_${customerHistoryReport.customer.name.replace(/\s+/g, '_').slice(0, 24)}_MotoCristoc.pdf`
     : '';
 
   const handleCopy = () => {
@@ -117,6 +126,17 @@ export const WhatsAppModal: React.FC = () => {
     if (!hasPdf) return;
     if (technicianPayout) {
       downloadTechnicianPayoutPDF(technicianPayout, settings);
+      setDownloadedPdf(true);
+      setTimeout(() => setDownloadedPdf(false), 4000);
+      return;
+    }
+    if (customerHistoryReport) {
+      downloadCustomerHistoryPDF(
+        customerHistoryReport.customer,
+        customerHistoryReport.sales,
+        customerHistoryReport.serviceOrders,
+        settings
+      );
       setDownloadedPdf(true);
       setTimeout(() => setDownloadedPdf(false), 4000);
       return;
@@ -148,6 +168,13 @@ export const WhatsAppModal: React.FC = () => {
         await downloadInvoicePDF(sale, settings, products);
       } else if (technicianPayout) {
         downloadTechnicianPayoutPDF(technicianPayout, settings);
+      } else if (customerHistoryReport) {
+        downloadCustomerHistoryPDF(
+          customerHistoryReport.customer,
+          customerHistoryReport.sales,
+          customerHistoryReport.serviceOrders,
+          settings
+        );
       } else if (purchaseOrder) {
         await downloadPurchaseOrderPDF(purchaseOrder, settings, products);
       } else if (serviceOrder) {
@@ -155,6 +182,8 @@ export const WhatsAppModal: React.FC = () => {
       }
       setDownloadedPdf(true);
       setTimeout(() => setDownloadedPdf(false), 4000);
+    } catch (err) {
+      console.error('Error descargando PDF:', err);
     } finally {
       setIsGeneratingPdf(false);
     }
@@ -182,6 +211,15 @@ export const WhatsAppModal: React.FC = () => {
         blob = getTechnicianPayoutPDFBlob(technicianPayout, settings);
         pdfFileName = `Factura_Comision_${technicianPayout.payoutNumber}.pdf`;
         shareTitle = `Comprobante Comisión ${technicianPayout.payoutNumber} - ${technicianPayout.technicianName}`;
+      } else if (customerHistoryReport) {
+        blob = getCustomerHistoryPDFBlob(
+          customerHistoryReport.customer,
+          customerHistoryReport.sales,
+          customerHistoryReport.serviceOrders,
+          settings
+        );
+        pdfFileName = `Reporte_Historial_${customerHistoryReport.customer.name.replace(/\s+/g, '_').slice(0, 24)}_MotoCristoc.pdf`;
+        shareTitle = `Estado de Cuenta e Historial - ${customerHistoryReport.customer.name}`;
       } else if (purchaseOrder) {
         blob = await getPurchaseOrderPDFBlob(purchaseOrder, settings, products);
         pdfFileName = `Orden_Compra_${purchaseOrder.orderNumber}_${purchaseOrder.supplierCode || 'Proveedor'}.pdf`;

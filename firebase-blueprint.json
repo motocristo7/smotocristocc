@@ -580,6 +580,7 @@
         "stockDisponible": { "type": "number", "description": "Existencia disponible en unidades de consumo (metros o unidades)" },
         "stockMinimo": { "type": "number", "description": "Umbral de alerta de stock bajo" },
         "proveedor": { "type": "string" },
+        "imagenUrl": { "type": "string", "maxLength": 2048, "description": "URL de foto de referencia del insumo" },
         "createdAt": { "type": "string" },
         "updatedAt": { "type": "string" }
       },

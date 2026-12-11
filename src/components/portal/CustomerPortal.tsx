@@ -937,7 +937,11 @@ export const CustomerPortal: React.FC = () => {
                             </button>
                             <button
                               type="button"
-                              onClick={() => downloadInvoicePDF(sale, settings)}
+                              onClick={() =>
+                                downloadInvoicePDF(sale, settings, products).catch((err) =>
+                                  console.error('Error descargando PDF de factura:', err)
+                                )
+                              }
                               className="inline-flex items-center gap-1.5 px-3 py-2 bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-bold rounded-lg transition-colors cursor-pointer shadow-2xs"
                             >
                               <FileDown className="w-3.5 h-3.5" />

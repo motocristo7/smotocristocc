@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useApp } from '../../context/AppContext';
 import {
   Sale,
@@ -8,6 +8,11 @@ import {
   CustomerGeneralPaymentResult,
 } from '../../types';
 import { formatUSD, formatBs } from '../../utils/whatsapp';
+import {
+  fetchBcvRateForDate,
+  formatYmdToVeDisplay,
+  getVenezuelaTodayYmd,
+} from '../../services/bcvService';
 import {
   DollarSign,
   Banknote,
@@ -19,6 +24,9 @@ import {
   AlertCircle,
   Layers,
   Clock,
+  Calendar,
+  RefreshCw,
+  RotateCcw,
 } from 'lucide-react';
 
 interface RecordCustomerGeneralPaymentModalProps {
@@ -46,8 +54,33 @@ export const RecordCustomerGeneralPaymentModal: React.FC<
   onClose,
   onSuccess,
 }) => {
-  const { settings, recordCustomerGeneralPayment } = useApp();
-  const rate = settings.bcvRate > 0 ? settings.bcvRate : 1;
+  const { settings, sales, recordCustomerGeneralPayment } = useApp();
+  const defaultRate = settings.bcvRate > 0 ? settings.bcvRate : 1;
+  const todayYmd = getVenezuelaTodayYmd();
+
+  const [paymentDate, setPaymentDate] = useState<string>(todayYmd);
+  const [rateInput, setRateInput] = useState<string>(() => defaultRate.toFixed(2));
+  const [isLoadingRate, setIsLoadingRate] = useState(false);
+  const [rateMeta, setRateMeta] = useState<{
+    effectiveDate: string;
+    isExactDate: boolean;
+    source: string;
+    isManual: boolean;
+    autoRate: number;
+    error?: string;
+  }>({
+    effectiveDate: todayYmd,
+    isExactDate: true,
+    source: 'Tasa BCV oficial vigente hoy',
+    isManual: false,
+    autoRate: defaultRate,
+  });
+
+  const parsedRateInput = parseFloat(rateInput);
+  const rate =
+    Number.isFinite(parsedRateInput) && parsedRateInput > 0
+      ? Math.round(parsedRateInput * 100) / 100
+      : defaultRate;
 
   // Sort oldest invoice first (FIFO)
   const oldestFirstSales = useMemo(() => {
@@ -81,6 +114,89 @@ export const RecordCustomerGeneralPaymentModal: React.FC<
   const [paymentNotes, setPaymentNotes] = useState('');
   const [sendWhatsAppOnPayment, setSendWhatsAppOnPayment] = useState(true);
   const [formError, setFormError] = useState<string | null>(null);
+
+  const latestAmountStateRef = useRef({ currencyMode, amountBsInput, amountUSDInput });
+  latestAmountStateRef.current = { currencyMode, amountBsInput, amountUSDInput };
+
+  const syncAmountsForNewRate = (nextRate: number) => {
+    if (!Number.isFinite(nextRate) || nextRate <= 0) return;
+    const { currencyMode: curMode, amountBsInput: curBs, amountUSDInput: curUsd } =
+      latestAmountStateRef.current;
+    if (curMode === 'BS') {
+      const bsVal = parseFloat(curBs);
+      if (Number.isFinite(bsVal) && bsVal > 0) {
+        setAmountUSDInput((Math.round((bsVal / nextRate) * 100) / 100).toFixed(2));
+      }
+    } else {
+      const usdVal = parseFloat(curUsd);
+      if (Number.isFinite(usdVal) && usdVal > 0) {
+        setAmountBsInput((Math.round(usdVal * nextRate * 100) / 100).toFixed(2));
+      }
+    }
+  };
+
+  // Consultar automáticamente la tasa oficial BCV correspondiente a la fecha seleccionada
+  useEffect(() => {
+    let cancelled = false;
+    setIsLoadingRate(true);
+
+    fetchBcvRateForDate(paymentDate, {
+      currentLiveRate: defaultRate,
+      localSales: sales,
+    })
+      .then((res) => {
+        if (cancelled) return;
+        if (res.success && res.rate > 0) {
+          setRateInput(res.rate.toFixed(2));
+          setRateMeta({
+            effectiveDate: res.effectiveDate,
+            isExactDate: res.isExactDate,
+            source: res.source,
+            isManual: false,
+            autoRate: res.rate,
+          });
+          syncAmountsForNewRate(res.rate);
+        } else {
+          setRateInput(defaultRate.toFixed(2));
+          setRateMeta({
+            effectiveDate: paymentDate,
+            isExactDate: false,
+            source: res.source || 'Tasa actual del sistema',
+            isManual: false,
+            autoRate: defaultRate,
+            error: res.error,
+          });
+          syncAmountsForNewRate(defaultRate);
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setIsLoadingRate(false);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [paymentDate, defaultRate]);
+
+  const handleManualRateChange = (rawVal: string) => {
+    setFormError(null);
+    setRateInput(rawVal);
+    const parsed = parseFloat(rawVal);
+    setRateMeta((prev) => ({ ...prev, isManual: true, error: undefined }));
+    if (Number.isFinite(parsed) && parsed > 0) {
+      syncAmountsForNewRate(Math.round(parsed * 100) / 100);
+    }
+  };
+
+  const handleRestoreAutoRate = () => {
+    if (rateMeta.autoRate > 0) {
+      setFormError(null);
+      setRateInput(rateMeta.autoRate.toFixed(2));
+      setRateMeta((prev) => ({ ...prev, isManual: false }));
+      syncAmountsForNewRate(rateMeta.autoRate);
+    }
+  };
 
   const handleSelectCurrencyMode = (nextMode: PaymentCurrencyMode) => {
     setCurrencyMode(nextMode);
@@ -204,6 +320,16 @@ export const RecordCustomerGeneralPaymentModal: React.FC<
     e.preventDefault();
     setFormError(null);
 
+    if (!paymentDate || !/^\d{4}-\d{2}-\d{2}$/.test(paymentDate)) {
+      setFormError('Selecciona una fecha válida para el abono.');
+      return;
+    }
+
+    if (!Number.isFinite(parsedRateInput) || parsedRateInput <= 0) {
+      setFormError('Ingresa una tasa BCV de referencia válida mayor a 0.');
+      return;
+    }
+
     if (oldestFirstSales.length === 0) {
       setFormError('Este cliente no tiene facturas pendientes para abonar.');
       return;
@@ -240,6 +366,8 @@ export const RecordCustomerGeneralPaymentModal: React.FC<
         pagoMovilAccount: paymentMethod === 'Pago Móvil' ? pagoMovilAccount : undefined,
         reference: paymentRef.trim() || undefined,
         notes: paymentNotes.trim() || undefined,
+        date: paymentDate,
+        bcvRate: rate,
       }
     );
 
@@ -269,7 +397,7 @@ export const RecordCustomerGeneralPaymentModal: React.FC<
             <div>
               <h3 className="font-bold text-sm">Abono General del Cliente (Más Viejas Primero)</h3>
               <span className="text-[11px] text-amber-300 font-mono">
-                {customerName} · {oldestFirstSales.length} factura(s) · BCV: Bs. {rate.toFixed(2)}
+                {customerName} · {oldestFirstSales.length} factura(s) · {formatYmdToVeDisplay(paymentDate)} · BCV: Bs. {rate.toFixed(2)}
               </span>
             </div>
           </div>
@@ -309,10 +437,106 @@ export const RecordCustomerGeneralPaymentModal: React.FC<
             </div>
           </div>
 
-          {/* 1. Currency Mode */}
+          {/* 1. Fecha del Abono y Tasa BCV Histórica de esa Fecha */}
+          <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 space-y-2.5">
+            <div className="flex items-center justify-between gap-2 flex-wrap">
+              <label className="text-[11px] font-extrabold text-slate-700 uppercase tracking-wide flex items-center gap-1.5">
+                <Calendar className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+                <span>1. Fecha del Abono y Tasa BCV de esa Fecha *</span>
+              </label>
+              {paymentDate !== todayYmd && (
+                <button
+                  type="button"
+                  onClick={() => setPaymentDate(todayYmd)}
+                  className="px-2 py-0.5 text-[10px] font-bold bg-white hover:bg-slate-100 text-slate-700 rounded-md border border-slate-300 cursor-pointer"
+                >
+                  Usar fecha de hoy
+                </button>
+              )}
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              <div>
+                <label className="block text-[10px] font-bold text-slate-600 uppercase mb-1">
+                  Fecha en que se hizo el abono *
+                </label>
+                <input
+                  type="date"
+                  value={paymentDate}
+                  max={todayYmd}
+                  onChange={(e) => {
+                    if (e.target.value) {
+                      setFormError(null);
+                      setPaymentDate(e.target.value);
+                    }
+                  }}
+                  className="w-full p-2 rounded-xl border border-slate-300 bg-white font-mono font-bold text-xs text-slate-900 focus:outline-none focus:ring-2 focus:ring-amber-400/50"
+                />
+              </div>
+
+              <div>
+                <label className="block text-[10px] font-bold text-slate-600 uppercase mb-1">
+                  Tasa BCV de Referencia (Bs. / $) *
+                </label>
+                <div className="relative flex items-center">
+                  <input
+                    type="number"
+                    step="0.01"
+                    min="0.01"
+                    value={rateInput}
+                    onChange={(e) => handleManualRateChange(e.target.value)}
+                    disabled={isLoadingRate}
+                    className="w-full p-2 pr-8 rounded-xl border border-slate-300 bg-white font-mono font-extrabold text-xs text-slate-900 focus:outline-none focus:ring-2 focus:ring-amber-400/50 disabled:opacity-60"
+                  />
+                  {isLoadingRate && (
+                    <RefreshCw className="w-3.5 h-3.5 text-amber-600 animate-spin absolute right-2.5" />
+                  )}
+                </div>
+              </div>
+            </div>
+
+            <div className="flex items-center justify-between gap-2 flex-wrap text-[10px]">
+              {isLoadingRate ? (
+                <span className="text-amber-700 font-semibold">
+                  Consultando tasa oficial BCV del {formatYmdToVeDisplay(paymentDate)}...
+                </span>
+              ) : rateMeta.isManual ? (
+                <span className="text-indigo-700 font-semibold">
+                  Tasa editada manualmente (Bs. {rate.toFixed(2)})
+                </span>
+              ) : rateMeta.error ? (
+                <span className="text-amber-700 font-semibold">{rateMeta.error}</span>
+              ) : paymentDate === todayYmd ? (
+                <span className="text-emerald-700 font-semibold">
+                  ✓ Tasa oficial BCV vigente hoy ({formatYmdToVeDisplay(paymentDate)}): Bs. {rate.toFixed(2)}
+                </span>
+              ) : rateMeta.isExactDate ? (
+                <span className="text-emerald-700 font-semibold">
+                  ✓ Tasa oficial BCV del {formatYmdToVeDisplay(rateMeta.effectiveDate)}: Bs. {rate.toFixed(2)}
+                </span>
+              ) : (
+                <span className="text-sky-800 font-semibold">
+                  ✓ Tasa oficial BCV del {formatYmdToVeDisplay(rateMeta.effectiveDate)} (último día hábil previo al {formatYmdToVeDisplay(paymentDate)}): Bs. {rate.toFixed(2)}
+                </span>
+              )}
+
+              {rateMeta.isManual && rateMeta.autoRate > 0 && (
+                <button
+                  type="button"
+                  onClick={handleRestoreAutoRate}
+                  className="inline-flex items-center gap-1 text-[10px] font-bold text-slate-700 hover:text-slate-950 underline cursor-pointer"
+                >
+                  <RotateCcw className="w-3 h-3" />
+                  <span>Restaurar Bs. {rateMeta.autoRate.toFixed(2)}</span>
+                </button>
+              )}
+            </div>
+          </div>
+
+          {/* 2. Currency Mode */}
           <div className="space-y-1.5">
             <label className="block text-[11px] font-extrabold text-slate-700 uppercase tracking-wide">
-              1. ¿En qué moneda se recibe este abono general? *
+              2. ¿En qué moneda se recibe este abono general? *
             </label>
             <div className="grid grid-cols-2 gap-2">
               <button
@@ -342,11 +566,11 @@ export const RecordCustomerGeneralPaymentModal: React.FC<
             </div>
           </div>
 
-          {/* 2. Amount Input + Quick Fill */}
+          {/* 3. Amount Input + Quick Fill */}
           <div className="space-y-2">
             <div className="flex items-center justify-between gap-2 flex-wrap">
               <label className="block text-[11px] font-extrabold text-slate-700 uppercase tracking-wide">
-                2. Monto del Abono General *
+                3. Monto del Abono General *
               </label>
               <div className="flex items-center gap-1.5">
                 <button
@@ -577,10 +801,10 @@ export const RecordCustomerGeneralPaymentModal: React.FC<
             </div>
           )}
 
-          {/* 3. Payment Method */}
+          {/* 4. Payment Method */}
           <div className="space-y-2">
             <label className="block text-[11px] font-extrabold text-slate-700 uppercase tracking-wide">
-              3. Método de Pago ({currencyMode === 'BS' ? 'Bolívares' : 'Divisas'}) *
+              4. Método de Pago ({currencyMode === 'BS' ? 'Bolívares' : 'Divisas'}) *
             </label>
             <select
               value={paymentMethod}

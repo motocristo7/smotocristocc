@@ -1111,6 +1111,148 @@ app.get('/api/bcv', async (req, res) => {
   return res.json(bcvData);
 });
 
+// Cached historical official BCV rates (by YYYY-MM-DD) for retroactive payments & accounting
+interface HistoricalBcvEntry {
+  fecha: string;
+  rate: number;
+  rawRate: number;
+}
+let cachedBcvHistory: HistoricalBcvEntry[] = [];
+let cachedBcvHistoryAt = 0;
+let inFlightBcvHistoryPromise: Promise<HistoricalBcvEntry[]> | null = null;
+const BCV_HISTORY_CACHE_TTL_MS = 6 * 60 * 60 * 1000; // 6 horas
+
+async function getHistoricalBcvSeries(forceRefresh = false): Promise<HistoricalBcvEntry[]> {
+  const now = Date.now();
+  if (!forceRefresh && cachedBcvHistory.length > 0 && now - cachedBcvHistoryAt < BCV_HISTORY_CACHE_TTL_MS) {
+    return cachedBcvHistory;
+  }
+  if (inFlightBcvHistoryPromise) return inFlightBcvHistoryPromise;
+
+  inFlightBcvHistoryPromise = (async () => {
+    try {
+      const controller = new AbortController();
+      const timeoutId = setTimeout(() => controller.abort(), 10000);
+      try {
+        const res = await fetch('https://ve.dolarapi.com/v1/historicos/dolares/oficial', {
+          headers: { Accept: 'application/json' },
+          signal: controller.signal,
+        });
+        if (res.ok) {
+          const json: any = await res.json();
+          if (Array.isArray(json)) {
+            const normalized: HistoricalBcvEntry[] = [];
+            for (const item of json) {
+              const fecha = typeof item?.fecha === 'string' ? item.fecha.slice(0, 10) : '';
+              const rawVal = Number(item?.promedio || item?.venta || item?.compra);
+              if (/^\d{4}-\d{2}-\d{2}$/.test(fecha) && Number.isFinite(rawVal) && rawVal > 0) {
+                normalized.push({
+                  fecha,
+                  rate: Math.round(rawVal * 100) / 100,
+                  rawRate: rawVal,
+                });
+              }
+            }
+            normalized.sort((a, b) => a.fecha.localeCompare(b.fecha));
+            if (normalized.length > 0) {
+              cachedBcvHistory = normalized;
+              cachedBcvHistoryAt = Date.now();
+              return normalized;
+            }
+          }
+        }
+      } finally {
+        clearTimeout(timeoutId);
+      }
+    } catch (err) {
+      console.warn('Error consultando histórico oficial BCV (dolarapi):', err);
+    }
+    return cachedBcvHistory;
+  })().finally(() => {
+    inFlightBcvHistoryPromise = null;
+  });
+
+  return inFlightBcvHistoryPromise;
+}
+
+// API endpoint to fetch historical BCV rate for a specific date (?date=YYYY-MM-DD)
+app.get('/api/bcv/history', async (req, res) => {
+  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+  const rawDate = typeof req.query.date === 'string' ? req.query.date.trim() : '';
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(rawDate)) {
+    return res.status(400).json({
+      success: false,
+      error: 'Formato de fecha inválido. Use YYYY-MM-DD.',
+    });
+  }
+
+  try {
+    const series = await getHistoricalBcvSeries(false);
+    if (series.length > 0) {
+      // Exact match first, otherwise closest prior business day (fecha <= rawDate)
+      let match: HistoricalBcvEntry | null = null;
+      for (let i = series.length - 1; i >= 0; i--) {
+        if (series[i].fecha <= rawDate) {
+          match = series[i];
+          break;
+        }
+      }
+      if (match) {
+        return res.json({
+          success: true,
+          requestedDate: rawDate,
+          effectiveDate: match.fecha,
+          rate: match.rate,
+          rawRate: match.rawRate,
+          isExactDate: match.fecha === rawDate,
+          source: 'Histórico Oficial BCV',
+        });
+      }
+    }
+
+    // Fallback: inspect local database sales recorded on or before that date
+    const db = readDatabase();
+    const localSales = Array.isArray(db.sales) ? db.sales : [];
+    const localCandidates: Array<{ fecha: string; rate: number }> = [];
+    for (const s of localSales) {
+      const sRate = Number(s?.bcvRate);
+      if (!Number.isFinite(sRate) || sRate <= 0 || !s?.createdAt) continue;
+      const d = new Date(s.createdAt);
+      if (Number.isNaN(d.getTime())) continue;
+      const ymd = d.toLocaleDateString('en-CA', { timeZone: 'America/Caracas' });
+      if (/^\d{4}-\d{2}-\d{2}$/.test(ymd) && ymd <= rawDate) {
+        localCandidates.push({ fecha: ymd, rate: Math.round(sRate * 100) / 100 });
+      }
+    }
+    localCandidates.sort((a, b) => a.fecha.localeCompare(b.fecha));
+    if (localCandidates.length > 0) {
+      const best = localCandidates[localCandidates.length - 1];
+      return res.json({
+        success: true,
+        requestedDate: rawDate,
+        effectiveDate: best.fecha,
+        rate: best.rate,
+        rawRate: best.rate,
+        isExactDate: best.fecha === rawDate,
+        source: 'Registro histórico del sistema',
+      });
+    }
+
+    return res.status(404).json({
+      success: false,
+      requestedDate: rawDate,
+      error: 'No se encontró tasa BCV registrada para la fecha seleccionada.',
+    });
+  } catch (err) {
+    console.error('Error en /api/bcv/history:', err);
+    return res.status(500).json({
+      success: false,
+      requestedDate: rawDate,
+      error: 'No se pudo consultar la tasa BCV histórica.',
+    });
+  }
+});
+
 // Real-time Server-Sent Events stream: pushes BCV changes to all connected browsers the moment bcv.org.ve updates
 app.get('/api/bcv/stream', async (req, res) => {
   res.setHeader('Content-Type', 'text/event-stream');

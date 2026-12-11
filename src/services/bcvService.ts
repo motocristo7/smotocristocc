@@ -380,3 +380,229 @@ export async function fetchBinanceUsdtRate(): Promise<BcvSyncResult> {
     error: 'No se pudo consultar la tasa USDT Binance automáticamente. Puedes ingresarla manualmente.',
   };
 }
+
+export interface BcvHistoricalRateResult {
+  success: boolean;
+  requestedDate: string; // YYYY-MM-DD
+  effectiveDate: string; // YYYY-MM-DD (exacta o último día hábil previo)
+  rate: number;
+  rawRate?: number;
+  isExactDate: boolean;
+  source: string;
+  error?: string;
+}
+
+interface ClientHistoricalBcvItem {
+  fecha: string;
+  rate: number;
+  rawRate: number;
+}
+
+const historicalRateByDateCache = new Map<string, BcvHistoricalRateResult>();
+let clientFullHistorySeries: ClientHistoricalBcvItem[] | null = null;
+let clientFullHistoryPromise: Promise<ClientHistoricalBcvItem[]> | null = null;
+
+/**
+ * Devuelve la fecha actual en zona horaria de Venezuela (America/Caracas) en formato YYYY-MM-DD.
+ */
+export function getVenezuelaTodayYmd(date: Date = new Date()): string {
+  try {
+    return date.toLocaleDateString('en-CA', { timeZone: 'America/Caracas' });
+  } catch {
+    const pad = (n: number) => String(n).padStart(2, '0');
+    return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
+  }
+}
+
+/**
+ * Formatea YYYY-MM-DD a DD/MM/YYYY sin desplazar por zona horaria.
+ */
+export function formatYmdToVeDisplay(ymd: string): string {
+  const m = (ymd || '').trim().match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (!m) return ymd;
+  return `${m[3]}/${m[2]}/${m[1]}`;
+}
+
+async function fetchDirectHistoricalBcvSeries(): Promise<ClientHistoricalBcvItem[]> {
+  if (clientFullHistorySeries && clientFullHistorySeries.length > 0) {
+    return clientFullHistorySeries;
+  }
+  if (clientFullHistoryPromise) return clientFullHistoryPromise;
+
+  clientFullHistoryPromise = (async () => {
+    try {
+      const res = await fetch('https://ve.dolarapi.com/v1/historicos/dolares/oficial', {
+        headers: { Accept: 'application/json' },
+      });
+      if (res.ok) {
+        const json = await res.json();
+        if (Array.isArray(json)) {
+          const parsed: ClientHistoricalBcvItem[] = [];
+          for (const item of json) {
+            const fecha = typeof item?.fecha === 'string' ? item.fecha.slice(0, 10) : '';
+            const raw = Number(item?.promedio || item?.venta || item?.compra);
+            if (/^\d{4}-\d{2}-\d{2}$/.test(fecha) && Number.isFinite(raw) && raw > 0) {
+              parsed.push({
+                fecha,
+                rate: Math.round(raw * 100) / 100,
+                rawRate: raw,
+              });
+            }
+          }
+          parsed.sort((a, b) => a.fecha.localeCompare(b.fecha));
+          if (parsed.length > 0) {
+            clientFullHistorySeries = parsed;
+            return parsed;
+          }
+        }
+      }
+    } catch (err) {
+      console.warn('No se pudo consultar histórico BCV directo desde DolarApi:', err);
+    }
+    return [];
+  })().finally(() => {
+    clientFullHistoryPromise = null;
+  });
+
+  return clientFullHistoryPromise;
+}
+
+/**
+ * Consulta la tasa oficial del BCV correspondiente a una fecha específica (YYYY-MM-DD).
+ * - Si la fecha es hoy (Venezuela), retorna la tasa activa vigente del sistema si se provee.
+ * - Si es un día anterior, consulta /api/bcv/history y como respaldo el histórico oficial DolarApi
+ *   (usando la fecha exacta o el último día hábil previo si fue fin de semana/feriado).
+ * - Si no hay conexión, busca en el historial local de ventas registradas en esa fecha.
+ */
+export async function fetchBcvRateForDate(
+  dateYmd: string,
+  options?: {
+    currentLiveRate?: number;
+    localSales?: Array<{ createdAt?: string; bcvRate?: number }>;
+  }
+): Promise<BcvHistoricalRateResult> {
+  const cleanDate = (dateYmd || '').trim().slice(0, 10);
+  const todayYmd = getVenezuelaTodayYmd();
+
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(cleanDate)) {
+    return {
+      success: false,
+      requestedDate: cleanDate,
+      effectiveDate: cleanDate,
+      rate: options?.currentLiveRate || 0,
+      isExactDate: false,
+      source: 'Fecha inválida',
+      error: 'Selecciona una fecha válida.',
+    };
+  }
+
+  // Si es la fecha de hoy y tenemos la tasa activa vigente del sistema, usarla como referencia exacta
+  if (cleanDate === todayYmd && options?.currentLiveRate && options.currentLiveRate > 0) {
+    const rounded = Math.round(options.currentLiveRate * 100) / 100;
+    return {
+      success: true,
+      requestedDate: cleanDate,
+      effectiveDate: cleanDate,
+      rate: rounded,
+      rawRate: rounded,
+      isExactDate: true,
+      source: 'Tasa BCV oficial vigente hoy',
+    };
+  }
+
+  const cached = historicalRateByDateCache.get(cleanDate);
+  if (cached && cached.success && cached.rate > 0) {
+    return cached;
+  }
+
+  // Intento 1: Backend local /api/bcv/history
+  try {
+    const res = await fetch(`/api/bcv/history?date=${encodeURIComponent(cleanDate)}`, {
+      headers: { Accept: 'application/json' },
+    });
+    const contentType = res.headers.get('content-type') || '';
+    if (res.ok && contentType.includes('application/json')) {
+      const data = await res.json();
+      const parsedRate = Number(data?.rate);
+      if (data?.success && Number.isFinite(parsedRate) && parsedRate > 0) {
+        const result: BcvHistoricalRateResult = {
+          success: true,
+          requestedDate: cleanDate,
+          effectiveDate: data.effectiveDate || cleanDate,
+          rate: Math.round(parsedRate * 100) / 100,
+          rawRate: data.rawRate ? Number(data.rawRate) : parsedRate,
+          isExactDate: Boolean(data.isExactDate),
+          source: data.source || 'Histórico Oficial BCV',
+        };
+        historicalRateByDateCache.set(cleanDate, result);
+        return result;
+      }
+    }
+  } catch (err) {
+    console.warn('Error consultando /api/bcv/history, intentando respaldo directo:', err);
+  }
+
+  // Intento 2: Histórico oficial directo desde DolarApi (CORS habilitado)
+  const series = await fetchDirectHistoricalBcvSeries();
+  if (series.length > 0) {
+    let match: ClientHistoricalBcvItem | null = null;
+    for (let i = series.length - 1; i >= 0; i--) {
+      if (series[i].fecha <= cleanDate) {
+        match = series[i];
+        break;
+      }
+    }
+    if (match) {
+      const result: BcvHistoricalRateResult = {
+        success: true,
+        requestedDate: cleanDate,
+        effectiveDate: match.fecha,
+        rate: match.rate,
+        rawRate: match.rawRate,
+        isExactDate: match.fecha === cleanDate,
+        source: 'Histórico Oficial BCV',
+      };
+      historicalRateByDateCache.set(cleanDate, result);
+      return result;
+    }
+  }
+
+  // Intento 3: Respaldo offline usando ventas del sistema registradas en esa fecha o fecha previa
+  if (Array.isArray(options?.localSales) && options.localSales.length > 0) {
+    const candidates: Array<{ fecha: string; rate: number }> = [];
+    for (const s of options.localSales) {
+      const sRate = Number(s?.bcvRate);
+      if (!Number.isFinite(sRate) || sRate <= 0 || !s?.createdAt) continue;
+      const d = new Date(s.createdAt);
+      if (Number.isNaN(d.getTime())) continue;
+      const ymd = getVenezuelaTodayYmd(d);
+      if (ymd <= cleanDate) {
+        candidates.push({ fecha: ymd, rate: Math.round(sRate * 100) / 100 });
+      }
+    }
+    candidates.sort((a, b) => a.fecha.localeCompare(b.fecha));
+    if (candidates.length > 0) {
+      const best = candidates[candidates.length - 1];
+      return {
+        success: true,
+        requestedDate: cleanDate,
+        effectiveDate: best.fecha,
+        rate: best.rate,
+        rawRate: best.rate,
+        isExactDate: best.fecha === cleanDate,
+        source: 'Historial local del sistema',
+      };
+    }
+  }
+
+  return {
+    success: false,
+    requestedDate: cleanDate,
+    effectiveDate: cleanDate,
+    rate: options?.currentLiveRate ? Math.round(options.currentLiveRate * 100) / 100 : 0,
+    isExactDate: false,
+    source: 'Tasa actual del sistema',
+    error: 'No se pudo obtener la tasa histórica de esa fecha. Puedes editarla manualmente.',
+  };
+}
+

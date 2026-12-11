@@ -605,7 +605,11 @@ export function buildCreditPaymentReceiptWhatsAppMessage(
   settings: BusinessSettings,
   totalCustomerDebtAfterUSD?: number
 ): { message: string; url: string } {
-  const rate = settings.bcvRate || sale.bcvRate;
+  const paymentRate =
+    payment.bcvRate && payment.bcvRate > 0
+      ? payment.bcvRate
+      : settings.bcvRate || sale.bcvRate || 1;
+  const rate = paymentRate;
   const businessName = (settings.commercialName || settings.name || 'MotoCristoc').toUpperCase();
   const isApartado = sale.paymentType === 'APARTADO';
 
@@ -619,12 +623,11 @@ export function buildCreditPaymentReceiptWhatsAppMessage(
       : remainingInvoiceUSD;
   const totalDebtAfterBs = totalDebtAfterUSD * rate;
 
-  const dateStr = new Date(payment.date).toLocaleString('es-VE', {
+  const dateStr = new Date(payment.date).toLocaleDateString('es-VE', {
+    timeZone: 'America/Caracas',
     day: '2-digit',
     month: '2-digit',
     year: 'numeric',
-    hour: '2-digit',
-    minute: '2-digit',
   });
 
   const appOrigin = getPublicAppOrigin().replace(/\/+$/, '');
@@ -664,13 +667,13 @@ Hola estimado(a) *${sale.customerName}*, hemos aplicado exitosamente su abono en
 
 📋 *${isApartado ? 'Comprobante de Apartado' : 'Factura'}:* #${sale.invoiceNumber}
 📅 *Fecha del Abono:* ${dateStr}
-💵 *MONTO ABONADO HOY:* ${paidTodayDisplay}
+💵 *MONTO ABONADO:* ${paidTodayDisplay}
 💳 *Método:* ${payment.paymentMethod}
 ${payment.reference ? `🔖 *Referencia:* ${payment.reference}\n` : ''}${payment.notes ? `📝 *Nota:* ${payment.notes}\n` : ''}───────────────────────
 📊 *Total de la ${isApartado ? 'nota' : 'factura'}:* ${formatUSD(sale.total)} (${formatBs(sale.total * rate)})
 ✅ *Total abonado acumulado:* ${formatUSD(totalPaidAfterUSD)} (${formatBs(totalPaidAfterUSD * rate)})
 ${balanceSection}${consolidatedDebtLine}
-_(Calculado a Tasa Oficial BCV: Bs. ${rate.toFixed(2)})_${paymentAccountsBlock}
+_(Tasa Oficial BCV de la fecha del abono: Bs. ${rate.toFixed(2)})_${paymentAccountsBlock}
 
 ───────────────────────
 🔥🛵 *¡ENTRA EN NUESTRA TIENDA ONLINE PARA MÁS REPUESTOS Y OFERTAS!*
@@ -694,12 +697,11 @@ export function buildCustomerGeneralPaymentReceiptWhatsAppMessage(
   const businessName = (settings.commercialName || settings.name || 'MotoCristoc').toUpperCase();
   const appOrigin = getPublicAppOrigin().replace(/\/+$/, '');
 
-  const dateStr = new Date(result.date).toLocaleString('es-VE', {
+  const dateStr = new Date(result.date).toLocaleDateString('es-VE', {
+    timeZone: 'America/Caracas',
     day: '2-digit',
     month: '2-digit',
     year: 'numeric',
-    hour: '2-digit',
-    minute: '2-digit',
   });
 
   const paidInBs = result.currencyMode === 'BS';
@@ -734,8 +736,8 @@ export function buildCustomerGeneralPaymentReceiptWhatsAppMessage(
 ───────────────────────
 Hola estimado(a) *${result.customerName}*, hemos registrado exitosamente su abono general y lo descontamos en orden desde sus facturas más antiguas:
 
-📅 *Fecha:* ${dateStr}
-💵 *MONTO ABONADO HOY:* ${paidTodayDisplay}
+📅 *Fecha del Abono:* ${dateStr}
+💵 *MONTO ABONADO:* ${paidTodayDisplay}
 💳 *Método:* ${result.paymentMethod}
 ${result.reference ? `🔖 *Referencia:* ${result.reference}\n` : ''}${result.notes ? `📝 *Nota:* ${result.notes}\n` : ''}───────────────────────
 📋 *DETALLE DE DESCUENTO POR ANTIGÜEDAD:*
@@ -743,7 +745,7 @@ ${breakdownLines}
 ───────────────────────
 📊 *Deuda anterior:* ${formatUSD(result.totalCustomerDebtBeforeUSD)}
 ${balanceLine}
-_(Calculado a Tasa Oficial BCV: Bs. ${rate.toFixed(2)})_${paymentAccountsBlock}
+_(Tasa Oficial BCV de la fecha del abono: Bs. ${rate.toFixed(2)})_${paymentAccountsBlock}
 
 ───────────────────────
 🔥🛵 *¡ENTRA EN NUESTRA TIENDA ONLINE PARA MÁS REPUESTOS Y OFERTAS!*

@@ -454,6 +454,8 @@ interface AppContextType {
       pagoMovilAccount?: PagoMovilAccountOption;
       reference?: string;
       notes?: string;
+      date?: string;
+      bcvRate?: number;
     }
   ) => {
     updatedSale: Sale;
@@ -470,6 +472,8 @@ interface AppContextType {
       pagoMovilAccount?: PagoMovilAccountOption;
       reference?: string;
       notes?: string;
+      date?: string;
+      bcvRate?: number;
     }
   ) => CustomerGeneralPaymentResult | null;
   deleteSale: (saleId: string, restoreStock?: boolean) => Promise<boolean>;
@@ -8349,6 +8353,25 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
     }
   };
 
+  const resolvePaymentDateParts = (dateInput?: string): { iso: string; ymd: string } => {
+    const todayYmd = getVenezuelaDateYMD();
+    const trimmed = (dateInput || '').trim();
+    if (!trimmed || trimmed === todayYmd) {
+      return { iso: new Date().toISOString(), ymd: todayYmd };
+    }
+    if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) {
+      const noonVet = new Date(`${trimmed}T12:00:00-04:00`);
+      if (!Number.isNaN(noonVet.getTime())) {
+        return { iso: noonVet.toISOString(), ymd: trimmed };
+      }
+    }
+    const parsed = new Date(trimmed);
+    if (!Number.isNaN(parsed.getTime())) {
+      return { iso: parsed.toISOString(), ymd: getVenezuelaDateYMD(parsed) };
+    }
+    return { iso: new Date().toISOString(), ymd: todayYmd };
+  };
+
   const recordCreditPayment = (
     saleId: string,
     payment: {
@@ -8359,9 +8382,18 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
       pagoMovilAccount?: PagoMovilAccountOption;
       reference?: string;
       notes?: string;
+      date?: string;
+      bcvRate?: number;
     }
   ) => {
-    const rate = settingsRef.current.bcvRate;
+    const explicitRate = Number(payment.bcvRate);
+    const rate =
+      Number.isFinite(explicitRate) && explicitRate > 0
+        ? Math.round(explicitRate * 100) / 100
+        : settingsRef.current.bcvRate > 0
+          ? settingsRef.current.bcvRate
+          : 1;
+    const { iso: resolvedDateIso, ymd: resolvedDateYmd } = resolvePaymentDateParts(payment.date);
     const existingSale = salesRef.current.find((s) => s.id === saleId);
     if (!existingSale) return null;
 
@@ -8399,6 +8431,8 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
             amountUSD: cleanUSD,
             amountBs: cleanBs,
             bcvRate: rate,
+            date: resolvedDateYmd,
+            saleCreatedAt: resolvedDateIso,
             paymentMethod: payment.paymentMethod,
             pagoMovilAccount: resolvedPagoMovilAccount,
             category: 'Cobro Cuentas por Cobrar',
@@ -8409,7 +8443,7 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
 
     const paymentRecord: CreditPaymentRecord = {
       id: `pay-${Date.now()}`,
-      date: new Date().toISOString(),
+      date: resolvedDateIso,
       amountUSD: cleanUSD,
       amountBs: cleanBs,
       currencyMode: resolvedCurrencyMode,
@@ -8495,9 +8529,18 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
       pagoMovilAccount?: PagoMovilAccountOption;
       reference?: string;
       notes?: string;
+      date?: string;
+      bcvRate?: number;
     }
   ): CustomerGeneralPaymentResult | null => {
-    const rate = settingsRef.current.bcvRate > 0 ? settingsRef.current.bcvRate : 1;
+    const explicitRate = Number(payment.bcvRate);
+    const rate =
+      Number.isFinite(explicitRate) && explicitRate > 0
+        ? Math.round(explicitRate * 100) / 100
+        : settingsRef.current.bcvRate > 0
+          ? settingsRef.current.bcvRate
+          : 1;
+    const { iso: resolvedDateIso, ymd: resolvedDateYmd } = resolvePaymentDateParts(payment.date);
     const requestedSet = new Set(saleIds);
 
     // Filter to active pending credit sales and sort chronologically OLDEST FIRST (FIFO)
@@ -8611,6 +8654,8 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
       amountUSD: appliedTotalUSD,
       amountBs: appliedTotalBs,
       bcvRate: rate,
+      date: resolvedDateYmd,
+      saleCreatedAt: resolvedDateIso,
       paymentMethod: payment.paymentMethod,
       pagoMovilAccount: resolvedPagoMovilAccount,
       category: 'Cobro Cuentas por Cobrar',
@@ -8620,7 +8665,7 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
       }`,
     });
 
-    const nowIso = new Date().toISOString();
+    const nowIso = resolvedDateIso;
     const baseTimestamp = Date.now();
     const totalBsCents = Math.round(appliedTotalBs * 100);
     let distributedBsCents = 0;

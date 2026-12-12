@@ -42,6 +42,7 @@ import {
   Maximize2,
   Scale,
   Scissors,
+  Package,
 } from 'lucide-react';
 import { ProductImageLightbox } from './ProductImageLightbox';
 import {
@@ -490,6 +491,14 @@ export const Storefront: React.FC<StorefrontProps> = ({ onOpenCart }) => {
                 >
                   <Scissors className="w-4 h-4 text-purple-100 shrink-0" />
                   <span>Rastrear mi Forro (Cédula)</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setCurrentView('consulta_cliente')}
+                  className="px-4 py-2.5 rounded-lg bg-[#FFE600] hover:bg-yellow-300 text-slate-950 border border-yellow-400 font-extrabold text-sm transition-colors flex items-center gap-2 cursor-pointer whitespace-nowrap shrink-0 shadow-xs"
+                >
+                  <Package className="w-4 h-4 text-slate-900 shrink-0" />
+                  <span>Seguimiento MercadoLibre</span>
                 </button>
                 <button
                   type="button"

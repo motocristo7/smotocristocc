@@ -979,24 +979,42 @@ export async function generateInvoicePDF(
     doc.text(`Recargo MercadoLibre (Adicional): +${formatUSD(mlCommission)}`, totalsRightX, y, { align: 'right' });
     y += 4.5;
   }
-  if (
-    isMercadoLibre &&
-    (sale?.mercadolibreDeliveryType ||
+  if (isMercadoLibre) {
+    if (
+      sale?.mercadolibreDeliveryType ||
       sale?.mercadolibreShippingCourier ||
-      sale?.mercadolibreTrackingNumber)
-  ) {
-    const mlDeliveryLabel =
-      sale.mercadolibreDeliveryType === 'RETIRO_TIENDA'
-        ? 'Entrega MercadoLibre: Retiro en Tienda Física'
-        : `Envío MercadoLibre (${safePdfText(sale.mercadolibreShippingCourier, 'Encomienda')})${
-            safePdfText(sale.mercadolibreTrackingNumber)
-              ? ` · Guía: ${safePdfText(sale.mercadolibreTrackingNumber)}`
-              : ''
-          }`;
-    doc.setFont('helvetica', 'bold');
-    doc.setFontSize(8);
-    doc.setTextColor(161, 98, 7);
-    doc.text(mlDeliveryLabel, totalsRightX, y, { align: 'right' });
+      sale?.mercadolibreTrackingNumber
+    ) {
+      const mlDeliveryLabel =
+        sale.mercadolibreDeliveryType === 'RETIRO_TIENDA'
+          ? 'Entrega MercadoLibre: Retiro en Tienda Física'
+          : `Envío MercadoLibre (${safePdfText(sale.mercadolibreShippingCourier, 'Encomienda')})${
+              safePdfText(sale.mercadolibreTrackingNumber)
+                ? ` · Guía: ${safePdfText(sale.mercadolibreTrackingNumber)}`
+                : ''
+            }`;
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(8);
+      doc.setTextColor(161, 98, 7);
+      doc.text(mlDeliveryLabel, totalsRightX, y, { align: 'right' });
+      y += 4.2;
+    }
+
+    const isMlPickup = sale?.mercadolibreDeliveryType === 'RETIRO_TIENDA';
+    const isMlDelivered =
+      sale?.mercadolibreDeliveryStatus === 'ENTREGADO_AGENCIA' ||
+      sale?.mercadolibreDeliveryStatus === 'ENTREGADO_CLIENTE';
+    const mlStatusLabel = isMlPickup
+      ? isMlDelivered
+        ? 'Estatus MercadoLibre: Entregado al cliente en Tienda Física'
+        : 'Estatus MercadoLibre: En espera de retiro en Tienda Física'
+      : isMlDelivered
+        ? `Estatus MercadoLibre: Ya fue entregado en agencia (${safePdfText(sale?.mercadolibreShippingCourier, 'Encomienda')})`
+        : `Estatus MercadoLibre: En espera por ser entregado en agencia (${safePdfText(sale?.mercadolibreShippingCourier, 'Encomienda')})`;
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(7.5);
+    doc.setTextColor(isMlDelivered ? 4 : 161, isMlDelivered ? 120 : 98, isMlDelivered ? 87 : 7);
+    doc.text(mlStatusLabel, totalsRightX, y, { align: 'right' });
     y += 4.5;
   }
 

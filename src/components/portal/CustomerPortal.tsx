@@ -5,6 +5,7 @@ import { ServiceOrderStatus, OnlineOrderStatus, Sale, ServiceOrder, isSaleWithCr
 import { downloadInvoicePDF, downloadServiceOrderPDF } from '../../utils/pdfInvoice';
 import { SeatCoverProgressCard } from '../store/SeatCoverTrackerSection';
 import { ShipmentTrackingCard } from '../shared/ShipmentTrackingModule';
+import { MercadoLibreTrackingCard } from '../shared/MercadoLibreTrackingCard';
 import {
   Search,
   Phone,
@@ -82,14 +83,26 @@ export const CustomerPortal: React.FC = () => {
       const p = s.customerPhone.replace(/\D/g, '');
       const docAlnum = (s.customerDocument || '').toLowerCase().replace(/[^a-z0-9]/g, '');
       const docDigits = (s.customerDocument || '').replace(/\D/g, '');
+      const invoiceAlnum = (s.invoiceNumber || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+      const mlGuideAlnum = (s.mercadolibreTrackingNumber || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+      const shipGuideAlnum = (s.shipmentTracking?.guideNumber || '').toLowerCase().replace(/[^a-z0-9]/g, '');
       return (
         (cleanSearch && p && (p.includes(cleanSearch) || cleanSearch.includes(p))) ||
         (matchedCustPhone && p && (p.includes(matchedCustPhone) || matchedCustPhone.includes(p))) ||
         (cleanSearch.length >= 5 && docDigits && docDigits === cleanSearch) ||
-        (cleanSearchAlnum && docAlnum.includes(cleanSearchAlnum))
+        (cleanSearchAlnum && docAlnum.includes(cleanSearchAlnum)) ||
+        (cleanSearchAlnum.length >= 3 && invoiceAlnum && invoiceAlnum.includes(cleanSearchAlnum)) ||
+        (cleanSearchAlnum.length >= 3 && mlGuideAlnum && mlGuideAlnum.includes(cleanSearchAlnum)) ||
+        (cleanSearchAlnum.length >= 3 && shipGuideAlnum && shipGuideAlnum.includes(cleanSearchAlnum))
       );
     });
   }, [sales, matchedCustomer, cleanSearch, cleanSearchAlnum, inputPhone]);
+
+  const matchingMercadoLibreSales = useMemo(() => {
+    return matchingSales
+      .filter((s) => s.paymentType === 'MERCADOLIBRE' && !s.isVoided)
+      .sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
+  }, [matchingSales]);
 
   const matchingPendingSales = useMemo(() => {
     return matchingSales.filter((s) => {
@@ -151,14 +164,21 @@ export const CustomerPortal: React.FC = () => {
 
   useEffect(() => {
     if (!cleanSearch && !inputPhone.trim()) return;
-    if (matchingOnlineOrders.length > 0) {
+    if (matchingOnlineOrders.length > 0 || matchingMercadoLibreSales.length > 0) {
       setActiveTab('pedidos');
     } else if (matchingServices.length > 0) {
       setActiveTab('servicios');
     } else if (matchingSales.length > 0) {
       setActiveTab('ventas');
     }
-  }, [cleanSearch, inputPhone, matchingOnlineOrders.length, matchingServices.length, matchingSales.length]);
+  }, [
+    cleanSearch,
+    inputPhone,
+    matchingOnlineOrders.length,
+    matchingMercadoLibreSales.length,
+    matchingServices.length,
+    matchingSales.length,
+  ]);
 
   const getOnlineOrderStatusMeta = (status: OnlineOrderStatus) => {
     switch (status) {
@@ -246,10 +266,10 @@ export const CustomerPortal: React.FC = () => {
             Portal de Autoservicio para Clientes (Venezuela)
           </span>
           <h1 className="text-2xl sm:text-4xl font-extrabold font-display text-slate-900 mt-1">
-            Consulta tus Pedidos, Envíos, Facturas y Taller
+            Seguimiento de Envíos, MercadoLibre, Facturas y Taller
           </h1>
           <p className="text-xs sm:text-sm text-slate-600 mt-2 leading-relaxed">
-            Ingresa tu cédula, celular, código de pedido, número de guía o placa de tu moto para rastrear tus envíos en vivo y ver tus facturas en <strong>Dólares ($ USD)</strong> y <strong>Bolívares (Bs.) a tasa oficial BCV</strong>.
+            Ingresa tu <strong>cédula, celular, N° de guía, factura de MercadoLibre</strong> o placa de tu moto para verificar en tiempo real si tu envío está en espera por ser entregado en agencia o ya fue entregado.
           </p>
         </div>
 
@@ -304,7 +324,7 @@ export const CustomerPortal: React.FC = () => {
                 type="text"
                 value={inputPhone}
                 onChange={(e) => setInputPhone(e.target.value)}
-                placeholder="Cédula, celular, código de pedido (PED-...) o N° de guía..."
+                placeholder="Cédula, celular, N° de guía, factura (FACT-...) o código de pedido..."
                 className="w-full pl-10 pr-4 py-3 text-sm rounded-xl border border-slate-200 bg-slate-50 focus:bg-white focus:outline-hidden focus:border-amber-500 font-mono transition-colors"
               />
             </div>
@@ -362,8 +382,10 @@ export const CustomerPortal: React.FC = () => {
                 </div>
                 <div className="flex items-center gap-3 text-xs text-slate-600">
                   <div className="bg-white px-3 py-1.5 rounded-lg border border-amber-200 text-center">
-                    <span className="block text-[10px] text-slate-400 uppercase font-medium">Pedidos</span>
-                    <span className="font-bold text-slate-900 font-mono">{matchingOnlineOrders.length}</span>
+                    <span className="block text-[10px] text-slate-400 uppercase font-medium">Envíos / Pedidos</span>
+                    <span className="font-bold text-slate-900 font-mono">
+                      {matchingOnlineOrders.length + matchingMercadoLibreSales.length}
+                    </span>
                   </div>
                   <div className="bg-white px-3 py-1.5 rounded-lg border border-amber-200 text-center">
                     <span className="block text-[10px] text-slate-400 uppercase font-medium">Facturas</span>
@@ -389,7 +411,9 @@ export const CustomerPortal: React.FC = () => {
                 }`}
               >
                 <Truck className="w-4 h-4 shrink-0" />
-                <span>Pedidos y Envíos ({matchingOnlineOrders.length})</span>
+                <span>
+                  Pedidos y Envíos ({matchingOnlineOrders.length + matchingMercadoLibreSales.length})
+                </span>
               </button>
               <button
                 type="button"
@@ -429,19 +453,36 @@ export const CustomerPortal: React.FC = () => {
               </button>
             </div>
 
-            {/* Tab: Online Orders & Shipment Tracking */}
+            {/* Tab: Online Orders & MercadoLibre Shipment Tracking */}
             {activeTab === 'pedidos' && (
               <div className="space-y-5">
-                {matchingOnlineOrders.length === 0 ? (
+                {matchingOnlineOrders.length === 0 && matchingMercadoLibreSales.length === 0 ? (
                   <div className="bg-white rounded-xl border border-slate-200 p-8 text-center text-slate-500">
                     <ShoppingBag className="w-10 h-10 mx-auto text-slate-300 mb-2" />
-                    <h4 className="font-bold text-slate-800 text-sm">No hay pedidos online registrados</h4>
+                    <h4 className="font-bold text-slate-800 text-sm">
+                      No hay pedidos ni envíos de MercadoLibre registrados
+                    </h4>
                     <p className="text-xs text-slate-500 mt-1 max-w-sm mx-auto">
-                      No encontramos pedidos con este teléfono, cédula, código de pedido o número de guía. Si compraste un forro de asiento, revisa también la pestaña <strong>Taller & Tapicería</strong>.
+                      No encontramos pedidos online ni envíos de MercadoLibre con este teléfono, cédula, número de factura o número de guía. Si compraste un forro de asiento, revisa también la pestaña <strong>Taller & Tapicería</strong>.
                     </p>
                   </div>
                 ) : (
-                  matchingOnlineOrders.map((order) => {
+                  <>
+                    {matchingMercadoLibreSales.map((mlSale) => (
+                      <MercadoLibreTrackingCard
+                        key={mlSale.id}
+                        sale={mlSale}
+                        settings={settings}
+                        onViewInvoice={(s) => setSelectedInvoice(s)}
+                        onDownloadPdf={(s) => {
+                          downloadInvoicePDF(s, settings, products).catch((err) =>
+                            console.error('Error descargando PDF de factura MercadoLibre:', err)
+                          );
+                        }}
+                      />
+                    ))}
+
+                    {matchingOnlineOrders.map((order) => {
                     const statusBadge = getOnlineOrderStatusMeta(order.status);
                     const orderRate = order.bcvRate || settings.bcvRate;
                     const orderTotalBs = order.totalBs || order.total * orderRate;
@@ -514,7 +555,8 @@ export const CustomerPortal: React.FC = () => {
                         </div>
                       </div>
                     );
-                  })
+                  })}
+                  </>
                 )}
               </div>
             )}
@@ -842,6 +884,10 @@ export const CustomerPortal: React.FC = () => {
                             </div>
                           </div>
                         </div>
+
+                        {sale.paymentType === 'MERCADOLIBRE' && !sale.isVoided && (
+                          <MercadoLibreTrackingCard sale={sale} settings={settings} compact />
+                        )}
 
                         {sale.shipmentTracking && (
                           <ShipmentTrackingCard

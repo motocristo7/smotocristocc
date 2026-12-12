@@ -200,7 +200,7 @@ export const Navbar: React.FC<NavbarProps> = ({ onOpenCart }) => {
                 : 'border-transparent'
             }`}
           >
-            Consultar Moto
+            Rastreo y Taller
           </button>
 
           {/* Admin / Staff panel link: ONLY visible to authenticated Staff/Admin */}

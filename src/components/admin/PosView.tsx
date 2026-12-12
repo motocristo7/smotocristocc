@@ -12,6 +12,7 @@ import {
   SalePaymentType,
   MercadoLibreDeliveryType,
   MercadoLibreShippingCourier,
+  MercadoLibreDeliveryStatus,
   SalePaymentSplit,
   SaleSplitCondition,
   PaymentCurrencyMode,
@@ -321,6 +322,8 @@ export const PosView: React.FC = () => {
   const [mlDeliveryType, setMlDeliveryType] = useState<MercadoLibreDeliveryType>('ENVIO');
   const [mlShippingCourier, setMlShippingCourier] = useState<MercadoLibreShippingCourier>('Zoom');
   const [mlTrackingNumber, setMlTrackingNumber] = useState('');
+  const [mlDeliveryStatus, setMlDeliveryStatus] =
+    useState<MercadoLibreDeliveryStatus>('EN_ESPERA_AGENCIA');
   const [lastMlNotification, setLastMlNotification] = useState<{ message: string; url: string; debtUSD: number } | null>(null);
 
   // Manual service/labor entry (in USD)
@@ -1350,6 +1353,7 @@ export const PosView: React.FC = () => {
           isMercadoLibre && mlDeliveryType === 'ENVIO' && mlTrackingNumber.trim()
             ? mlTrackingNumber.trim()
             : undefined,
+        mercadolibreDeliveryStatus: isMercadoLibre ? mlDeliveryStatus : undefined,
         hasShipping: hasShipping && shippingCostUSD > 0 ? true : undefined,
         shippingCostUSD: hasShipping && shippingCostUSD > 0 ? shippingCostUSD : undefined,
         shippingCostBs: hasShipping && shippingCostUSD > 0 ? shippingCostBs : undefined,
@@ -1401,6 +1405,7 @@ export const PosView: React.FC = () => {
       setMlDeliveryType('ENVIO');
       setMlShippingCourier('Zoom');
       setMlTrackingNumber('');
+      setMlDeliveryStatus('EN_ESPERA_AGENCIA');
       setMixtoSplits(createDefaultMixtoSplits());
       setCreditDays(15);
       setCreditDueDate(getDefaultDueDate(15));
@@ -4213,13 +4218,73 @@ export const PosView: React.FC = () => {
                             className="w-full px-2.5 py-1.5 rounded-lg border border-yellow-300 bg-white text-xs font-mono font-bold text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-yellow-500/40"
                           />
                           <p className="text-[10px] text-slate-500 mt-1">
-                            Al facturar, la agencia ({mlShippingCourier}) y el número de guía se enviarán automáticamente en el comprobante de WhatsApp del cliente.
+                            Al facturar, la agencia ({mlShippingCourier}), el número de guía y el link de seguimiento se enviarán automáticamente al WhatsApp del cliente.
                           </p>
+                        </div>
+
+                        <div className="pt-1.5 border-t border-yellow-200/80">
+                          <label className="block text-[10px] font-bold text-slate-700 uppercase mb-1">
+                            Estatus de Seguimiento para el Cliente
+                          </label>
+                          <div className="grid grid-cols-2 gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => setMlDeliveryStatus('EN_ESPERA_AGENCIA')}
+                              className={`py-1.5 px-2 rounded-lg text-[10px] font-bold border transition-colors cursor-pointer flex items-center justify-center gap-1 ${
+                                mlDeliveryStatus === 'EN_ESPERA_AGENCIA'
+                                  ? 'bg-amber-500 text-slate-950 border-amber-600 shadow-2xs'
+                                  : 'bg-slate-50 text-slate-600 border-slate-200 hover:bg-amber-50'
+                              }`}
+                            >
+                              <Clock className="w-3 h-3 shrink-0" />
+                              <span>En espera de agencia</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setMlDeliveryStatus('ENTREGADO_AGENCIA')}
+                              className={`py-1.5 px-2 rounded-lg text-[10px] font-bold border transition-colors cursor-pointer flex items-center justify-center gap-1 ${
+                                mlDeliveryStatus === 'ENTREGADO_AGENCIA'
+                                  ? 'bg-emerald-600 text-white border-emerald-700 shadow-2xs'
+                                  : 'bg-slate-50 text-slate-600 border-slate-200 hover:bg-emerald-50'
+                              }`}
+                            >
+                              <CheckCircle2 className="w-3 h-3 shrink-0" />
+                              <span>Ya entregado en agencia</span>
+                            </button>
+                          </div>
                         </div>
                       </div>
                     ) : (
-                      <div className="p-2.5 rounded-lg bg-emerald-50 border border-emerald-200 text-[11px] text-emerald-900 font-medium">
-                        ✓ Registrado como <strong>Retiro en nuestra Tienda Física</strong>. Se reflejará en la factura y en el mensaje de WhatsApp del cliente.
+                      <div className="space-y-2 bg-emerald-50 p-2.5 rounded-lg border border-emerald-200">
+                        <p className="text-[11px] text-emerald-900 font-medium">
+                          ✓ Registrado como <strong>Retiro en nuestra Tienda Física</strong>. Se reflejará en la factura y en el seguimiento del cliente.
+                        </p>
+                        <div className="grid grid-cols-2 gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => setMlDeliveryStatus('EN_ESPERA_AGENCIA')}
+                            className={`py-1.5 px-2 rounded-lg text-[10px] font-bold border transition-colors cursor-pointer flex items-center justify-center gap-1 ${
+                              mlDeliveryStatus === 'EN_ESPERA_AGENCIA'
+                                ? 'bg-amber-500 text-slate-950 border-amber-600 shadow-2xs'
+                                : 'bg-white text-slate-600 border-emerald-200 hover:bg-amber-50'
+                            }`}
+                          >
+                            <Clock className="w-3 h-3 shrink-0" />
+                            <span>En espera de retiro</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setMlDeliveryStatus('ENTREGADO_CLIENTE')}
+                            className={`py-1.5 px-2 rounded-lg text-[10px] font-bold border transition-colors cursor-pointer flex items-center justify-center gap-1 ${
+                              mlDeliveryStatus === 'ENTREGADO_CLIENTE'
+                                ? 'bg-emerald-600 text-white border-emerald-700 shadow-2xs'
+                                : 'bg-white text-slate-600 border-emerald-200 hover:bg-emerald-100'
+                            }`}
+                          >
+                            <CheckCircle2 className="w-3 h-3 shrink-0" />
+                            <span>Ya retirado / Entregado</span>
+                          </button>
+                        </div>
                       </div>
                     )}
                   </div>

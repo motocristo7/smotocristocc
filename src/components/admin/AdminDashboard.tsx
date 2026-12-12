@@ -610,17 +610,30 @@ Ingresa directamente desde tu teléfono aquí:
                 </h4>
                 <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-2 max-h-48 overflow-y-auto pr-1">
                   {pendingMercadoLibreSales.map((s) => (
-                    <div key={s.id} className="p-2.5 bg-white rounded-lg border border-yellow-200 text-xs space-y-1">
+                    <button
+                      key={s.id}
+                      type="button"
+                      onClick={() => setSelectedInvoice(s)}
+                      className="p-2.5 bg-white hover:bg-yellow-50/70 rounded-lg border border-yellow-200 hover:border-yellow-400 text-xs space-y-1 text-left transition-colors cursor-pointer"
+                      title="Abrir factura para editar envío, agencia, guía o estado de entrega"
+                    >
                       <div className="flex justify-between items-center">
                         <span className="font-mono font-bold text-slate-900">#{s.invoiceNumber}</span>
                         <span className="text-[10px] text-slate-500">{new Date(s.createdAt).toLocaleDateString('es-VE')}</span>
                       </div>
                       <p className="text-slate-700 truncate font-medium">{s.customerName}</p>
+                      <p className="text-[10px] text-slate-500 truncate">
+                        {s.mercadolibreDeliveryType === 'RETIRO_TIENDA'
+                          ? 'Retiro en tienda física'
+                          : s.mercadolibreShippingCourier
+                            ? `${s.mercadolibreShippingCourier}${s.mercadolibreTrackingNumber ? ` · Guía: ${s.mercadolibreTrackingNumber}` : ' · Sin guía'}`
+                            : 'Sin envío/guía · Clic para editar'}
+                      </p>
                       <div className="flex justify-between items-center pt-1 border-t border-slate-100 font-mono text-[11px]">
                         <span className="text-slate-500">Venta: {formatUSD(s.total)}</span>
                         <span className="font-bold text-amber-900">Debe ML: {formatUSD(s.mercadolibreCommissionUSD || 0)}</span>
                       </div>
-                    </div>
+                    </button>
                   ))}
                 </div>
               </div>

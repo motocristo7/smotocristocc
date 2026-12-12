@@ -407,6 +407,10 @@ export type PaymentMethod =
 export type SalePaymentType = 'CONTADO' | 'CREDITO' | 'APARTADO' | 'MERCADOLIBRE' | 'MIXTO';
 export type MercadoLibreDeliveryType = 'ENVIO' | 'RETIRO_TIENDA';
 export type MercadoLibreShippingCourier = 'Zoom' | 'MRW' | 'Tealca' | 'Domesa';
+export type MercadoLibreDeliveryStatus =
+  | 'EN_ESPERA_AGENCIA'
+  | 'ENTREGADO_AGENCIA'
+  | 'ENTREGADO_CLIENTE';
 export type SaleCreditStatus = 'PENDIENTE' | 'PAGADO' | 'ANULADO';
 
 export type PagoMovilAccountOption = 'BANESCO_PERSONAL' | 'PROVINCIAL' | 'BANESCO_SMCC';
@@ -549,6 +553,9 @@ export interface Sale {
   mercadolibreDeliveryType?: MercadoLibreDeliveryType; // 'ENVIO' | 'RETIRO_TIENDA'
   mercadolibreShippingCourier?: MercadoLibreShippingCourier; // 'Zoom' | 'MRW' | 'Tealca' | 'Domesa'
   mercadolibreTrackingNumber?: string; // Número de guía de encomienda
+  mercadolibreDeliveryStatus?: MercadoLibreDeliveryStatus; // 'EN_ESPERA_AGENCIA' | 'ENTREGADO_AGENCIA' | 'ENTREGADO_CLIENTE'
+  mercadolibreDeliveryStatusUpdatedAt?: string; // Fecha/hora ISO de última actualización de seguimiento
+  mercadolibreDeliveredAt?: string; // Fecha/hora ISO cuando fue entregado en agencia o retirado por el cliente
 
   // Gastos de Envío Nacional (Ventas a otros estados distintos a Mérida)
   hasShipping?: boolean;
@@ -567,6 +574,58 @@ export interface Sale {
 
   // Mano de obra interna de fabricación del forro (cortador y cosedor incluidos en el costo del forro)
   coverFabricationLabor?: SeatCoverFabricationLabor;
+}
+
+export function getMercadoLibreDeliveryStatusMeta(
+  sale: Pick<
+    Sale,
+    'mercadolibreDeliveryType' | 'mercadolibreShippingCourier' | 'mercadolibreDeliveryStatus'
+  >
+): {
+  status: MercadoLibreDeliveryStatus;
+  isPickup: boolean;
+  isDelivered: boolean;
+  shortLabel: string;
+  headline: string;
+  description: string;
+  progressPct: number;
+} {
+  const isPickup = sale.mercadolibreDeliveryType === 'RETIRO_TIENDA';
+  const rawStatus: MercadoLibreDeliveryStatus =
+    sale.mercadolibreDeliveryStatus || 'EN_ESPERA_AGENCIA';
+  const courier = sale.mercadolibreShippingCourier || 'la agencia';
+
+  if (isPickup) {
+    const isDelivered = rawStatus === 'ENTREGADO_CLIENTE' || rawStatus === 'ENTREGADO_AGENCIA';
+    return {
+      status: isDelivered ? 'ENTREGADO_CLIENTE' : 'EN_ESPERA_AGENCIA',
+      isPickup: true,
+      isDelivered,
+      shortLabel: isDelivered ? 'Entregado en tienda' : 'En espera de retiro',
+      headline: isDelivered
+        ? 'Entregado al cliente en Tienda Física'
+        : 'En espera de retiro en Tienda Física',
+      description: isDelivered
+        ? 'Tu compra de MercadoLibre ya fue retirada y entregada en nuestra tienda física.'
+        : 'Tu compra de MercadoLibre está lista y en espera para ser retirada en nuestra tienda física.',
+      progressPct: isDelivered ? 100 : 50,
+    };
+  }
+
+  const isDelivered = rawStatus === 'ENTREGADO_AGENCIA' || rawStatus === 'ENTREGADO_CLIENTE';
+  return {
+    status: isDelivered ? 'ENTREGADO_AGENCIA' : 'EN_ESPERA_AGENCIA',
+    isPickup: false,
+    isDelivered,
+    shortLabel: isDelivered ? 'Entregado en agencia' : 'En espera de agencia',
+    headline: isDelivered
+      ? `Ya fue entregado en agencia (${courier})`
+      : `En espera por ser entregado en la agencia (${courier})`,
+    description: isDelivered
+      ? `Tu paquete ya fue entregado en la agencia de envíos ${courier} y se encuentra en proceso de despacho.`
+      : `Tu compra está confirmada y en espera por ser entregada en la agencia de envíos ${courier}.`,
+    progressPct: isDelivered ? 100 : 50,
+  };
 }
 
 export function isUpholsterySale(

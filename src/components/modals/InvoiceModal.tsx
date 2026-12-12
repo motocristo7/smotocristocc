@@ -1,16 +1,18 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { useApp } from '../../context/AppContext';
-import { isSaleWithCredit } from '../../types';
+import { isSaleWithCredit, getMercadoLibreDeliveryStatusMeta } from '../../types';
 import {
   formatUSD,
   formatBs,
   buildInvoiceWhatsAppMessage,
   buildCreditPaymentReceiptWhatsAppMessage,
+  buildMercadoLibreDeliveryStatusWhatsAppMessage,
   hasValidWhatsAppPhone,
   getPublicAppOrigin,
 } from '../../utils/whatsapp';
 import { downloadInvoicePDF } from '../../utils/pdfInvoice';
 import { RecordCreditPaymentModal } from './RecordCreditPaymentModal';
+import { MercadoLibreDeliveryManager } from '../shared/MercadoLibreTrackingCard';
 import {
   X,
   Printer,
@@ -26,6 +28,8 @@ import {
   Eye,
   DollarSign,
   Truck,
+  Clock,
+  Edit2,
 } from 'lucide-react';
 
 export const InvoiceModal: React.FC = () => {
@@ -35,8 +39,10 @@ export const InvoiceModal: React.FC = () => {
     settings,
     products,
     setWhatsappModalData,
+    updateSale,
     updateSaleCreditStatus,
     updateMercadoLibreCommission,
+    isStaff,
   } = useApp();
   const [downloaded, setDownloaded] = useState(false);
   const [isGeneratingPdf, setIsGeneratingPdf] = useState(false);
@@ -45,6 +51,7 @@ export const InvoiceModal: React.FC = () => {
   const [manualPhone, setManualPhone] = useState('');
   const [whatsappNotice, setWhatsappNotice] = useState<string | null>(null);
   const [showAddAbonoModal, setShowAddAbonoModal] = useState(false);
+  const [showMlDeliveryEditor, setShowMlDeliveryEditor] = useState(false);
   const phoneBarRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
@@ -55,6 +62,7 @@ export const InvoiceModal: React.FC = () => {
     setManualPhone('');
     setWhatsappNotice(null);
     setShowAddAbonoModal(false);
+    setShowMlDeliveryEditor(false);
   }, [selectedInvoice?.id]);
 
   useEffect(() => {
@@ -538,29 +546,146 @@ export const InvoiceModal: React.FC = () => {
                     </span>
                   </div>
 
-                  {(selectedInvoice.mercadolibreDeliveryType ||
-                    selectedInvoice.mercadolibreShippingCourier ||
-                    selectedInvoice.mercadolibreTrackingNumber) && (
-                    <div className="border-t border-yellow-200/90 pt-1.5 mt-1 space-y-0.5 text-[10px]">
-                      <div className="flex justify-between gap-2 text-yellow-950 font-semibold">
-                        <span>Modalidad de entrega:</span>
-                        <span className="font-bold text-right">
-                          {selectedInvoice.mercadolibreDeliveryType === 'RETIRO_TIENDA'
-                            ? 'Retiro en Tienda Física'
-                            : `Envío por ${selectedInvoice.mercadolibreShippingCourier || 'Encomienda'}`}
-                        </span>
-                      </div>
-                      {selectedInvoice.mercadolibreDeliveryType !== 'RETIRO_TIENDA' &&
-                        selectedInvoice.mercadolibreTrackingNumber && (
-                          <div className="flex justify-between gap-2 text-slate-800">
-                            <span>N° de Guía:</span>
-                            <span className="font-mono font-bold text-slate-950">
-                              {selectedInvoice.mercadolibreTrackingNumber}
-                            </span>
+                  {(() => {
+                    const mlStatusMeta = getMercadoLibreDeliveryStatusMeta(selectedInvoice);
+                    return (
+                      <div className="border-t border-yellow-200/90 pt-1.5 mt-1 space-y-1 text-[10px]">
+                        {(selectedInvoice.mercadolibreDeliveryType ||
+                          selectedInvoice.mercadolibreShippingCourier ||
+                          selectedInvoice.mercadolibreTrackingNumber) && (
+                          <>
+                            <div className="flex justify-between gap-2 text-yellow-950 font-semibold">
+                              <span>Modalidad de entrega:</span>
+                              <span className="font-bold text-right">
+                                {selectedInvoice.mercadolibreDeliveryType === 'RETIRO_TIENDA'
+                                  ? 'Retiro en Tienda Física'
+                                  : `Envío por ${selectedInvoice.mercadolibreShippingCourier || 'Encomienda'}`}
+                              </span>
+                            </div>
+                            {selectedInvoice.mercadolibreDeliveryType !== 'RETIRO_TIENDA' &&
+                              selectedInvoice.mercadolibreTrackingNumber && (
+                                <div className="flex justify-between gap-2 text-slate-800">
+                                  <span>N° de Guía:</span>
+                                  <span className="font-mono font-bold text-slate-950">
+                                    {selectedInvoice.mercadolibreTrackingNumber}
+                                  </span>
+                                </div>
+                              )}
+                          </>
+                        )}
+
+                        <div className="flex items-center justify-between gap-2 pt-0.5">
+                          <span className="text-yellow-950 font-semibold">Seguimiento:</span>
+                          <span
+                            className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded font-extrabold border ${
+                              mlStatusMeta.isDelivered
+                                ? 'bg-emerald-100 text-emerald-900 border-emerald-300'
+                                : 'bg-amber-100 text-amber-950 border-amber-300'
+                            }`}
+                          >
+                            {mlStatusMeta.isDelivered ? (
+                              <CheckCircle2 className="w-2.5 h-2.5 text-emerald-700" />
+                            ) : (
+                              <Clock className="w-2.5 h-2.5 text-amber-700" />
+                            )}
+                            <span>{mlStatusMeta.shortLabel}</span>
+                          </span>
+                        </div>
+
+                        {isStaff && !selectedInvoice.isVoided && (
+                          <div className="space-y-1 pt-1 no-print">
+                            <div className="flex items-center gap-1">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const now = new Date().toISOString();
+                                  const nextStatus = mlStatusMeta.isDelivered
+                                    ? 'EN_ESPERA_AGENCIA'
+                                    : mlStatusMeta.isPickup
+                                      ? 'ENTREGADO_CLIENTE'
+                                      : 'ENTREGADO_AGENCIA';
+                                  const updated = updateSale(selectedInvoice.id, {
+                                    mercadolibreDeliveryStatus: nextStatus,
+                                    mercadolibreDeliveryStatusUpdatedAt: now,
+                                    mercadolibreDeliveredAt:
+                                      nextStatus === 'EN_ESPERA_AGENCIA' ? undefined : now,
+                                  });
+                                  if (updated) {
+                                    setSelectedInvoice(updated);
+                                  }
+                                }}
+                                className={`flex-1 py-1 px-2 rounded text-[10px] font-bold flex items-center justify-center gap-1 transition-colors cursor-pointer ${
+                                  mlStatusMeta.isDelivered
+                                    ? 'bg-amber-200 hover:bg-amber-300 text-amber-950'
+                                    : 'bg-emerald-600 hover:bg-emerald-700 text-white'
+                                }`}
+                              >
+                                {mlStatusMeta.isDelivered ? (
+                                  <>
+                                    <Clock className="w-3 h-3" />
+                                    <span>Volver a En Espera</span>
+                                  </>
+                                ) : (
+                                  <>
+                                    <CheckCircle2 className="w-3 h-3" />
+                                    <span>
+                                      {mlStatusMeta.isPickup
+                                        ? 'Marcar Entregado en Tienda'
+                                        : 'Marcar Entregado en Agencia'}
+                                    </span>
+                                  </>
+                                )}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const { message, url } = buildMercadoLibreDeliveryStatusWhatsAppMessage(
+                                    selectedInvoice,
+                                    settings
+                                  );
+                                  setWhatsappModalData({
+                                    title: `Seguimiento MercadoLibre #${selectedInvoice.invoiceNumber}`,
+                                    message,
+                                    url,
+                                    phone: selectedInvoice.customerPhone,
+                                    recipientName: selectedInvoice.customerName,
+                                  });
+                                }}
+                                className="py-1 px-2 bg-slate-900 hover:bg-slate-800 text-amber-300 rounded text-[10px] font-bold flex items-center justify-center gap-1 cursor-pointer"
+                                title="Avisar estatus de seguimiento al cliente por WhatsApp"
+                              >
+                                <MessageSquare className="w-3 h-3" />
+                              </button>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() => setShowMlDeliveryEditor((prev) => !prev)}
+                              className={`w-full py-1 px-2 rounded text-[10px] font-extrabold flex items-center justify-center gap-1 transition-colors cursor-pointer border ${
+                                showMlDeliveryEditor
+                                  ? 'bg-slate-900 text-amber-300 border-slate-900'
+                                  : !selectedInvoice.mercadolibreDeliveryType ||
+                                      (selectedInvoice.mercadolibreDeliveryType === 'ENVIO' &&
+                                        !(selectedInvoice.mercadolibreTrackingNumber || '').trim())
+                                    ? 'bg-yellow-400 hover:bg-yellow-500 text-slate-950 border-yellow-600'
+                                    : 'bg-white hover:bg-yellow-100 text-yellow-950 border-yellow-300'
+                              }`}
+                            >
+                              <Edit2 className="w-3 h-3" />
+                              <span>
+                                {showMlDeliveryEditor
+                                  ? 'Ocultar Editor de Envío y Guía'
+                                  : !selectedInvoice.mercadolibreDeliveryType ||
+                                      (selectedInvoice.mercadolibreDeliveryType === 'ENVIO' &&
+                                        !(selectedInvoice.mercadolibreTrackingNumber || '').trim())
+                                    ? 'Colocar Agencia, Guía y Estado de Envío'
+                                    : 'Editar Agencia / Guía / Estado de Envío'}
+                              </span>
+                            </button>
                           </div>
                         )}
-                    </div>
-                  )}
+                      </div>
+                    );
+                  })()}
 
                   {selectedInvoice.mercadolibreFeeStatus !== 'PAGADO' && (
                     <button
@@ -682,6 +807,38 @@ export const InvoiceModal: React.FC = () => {
               )}
             </div>
           </div>
+
+          {/* Inline MercadoLibre Delivery & Guide Editor (staff only, hidden when printing) */}
+          {isStaff &&
+            selectedInvoice.paymentType === 'MERCADOLIBRE' &&
+            !selectedInvoice.isVoided &&
+            showMlDeliveryEditor && (
+              <div className="pt-4 no-print">
+                <MercadoLibreDeliveryManager
+                  sale={selectedInvoice}
+                  onUpdate={(updates) => {
+                    const updated = updateSale(selectedInvoice.id, updates);
+                    if (updated) {
+                      setSelectedInvoice(updated);
+                    }
+                    return updated;
+                  }}
+                  onNotifyWhatsApp={(updatedSale) => {
+                    const { message, url } = buildMercadoLibreDeliveryStatusWhatsAppMessage(
+                      updatedSale,
+                      settings
+                    );
+                    setWhatsappModalData({
+                      title: `Seguimiento MercadoLibre #${updatedSale.invoiceNumber}`,
+                      message,
+                      url,
+                      phone: updatedSale.customerPhone,
+                      recipientName: updatedSale.customerName,
+                    });
+                  }}
+                />
+              </div>
+            )}
 
           {/* Items Table */}
           <div className="py-4">

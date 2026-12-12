@@ -40,6 +40,7 @@ import {
   SalePaymentType,
   MercadoLibreDeliveryType,
   MercadoLibreShippingCourier,
+  MercadoLibreDeliveryStatus,
   SalePaymentSplit,
   isSaleWithCredit,
   PaymentCurrencyMode,
@@ -430,6 +431,7 @@ interface AppContextType {
     mercadolibreDeliveryType?: MercadoLibreDeliveryType;
     mercadolibreShippingCourier?: MercadoLibreShippingCourier;
     mercadolibreTrackingNumber?: string;
+    mercadolibreDeliveryStatus?: MercadoLibreDeliveryStatus;
     hasShipping?: boolean;
     shippingCostUSD?: number;
     shippingCostBs?: number;
@@ -1300,7 +1302,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const getInitialTrackedPhone = (): string => {
     if (typeof window !== 'undefined') {
       const params = new URLSearchParams(window.location.search);
-      return params.get('trackPhone') || '';
+      return (
+        params.get('trackPhone') ||
+        params.get('trackMl') ||
+        params.get('guia') ||
+        params.get('factura') ||
+        ''
+      );
     }
     return '';
   };
@@ -7265,6 +7273,7 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
     mercadolibreDeliveryType?: MercadoLibreDeliveryType;
     mercadolibreShippingCourier?: MercadoLibreShippingCourier;
     mercadolibreTrackingNumber?: string;
+    mercadolibreDeliveryStatus?: MercadoLibreDeliveryStatus;
     hasShipping?: boolean;
     shippingCostUSD?: number;
     shippingCostBs?: number;
@@ -7574,6 +7583,18 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
         saleData.mercadolibreDeliveryType === 'ENVIO' &&
         saleData.mercadolibreTrackingNumber?.trim()
           ? saleData.mercadolibreTrackingNumber.trim()
+          : undefined,
+      mercadolibreDeliveryStatus:
+        resolvedPaymentType === 'MERCADOLIBRE'
+          ? saleData.mercadolibreDeliveryStatus || 'EN_ESPERA_AGENCIA'
+          : undefined,
+      mercadolibreDeliveryStatusUpdatedAt:
+        resolvedPaymentType === 'MERCADOLIBRE' ? new Date().toISOString() : undefined,
+      mercadolibreDeliveredAt:
+        resolvedPaymentType === 'MERCADOLIBRE' &&
+        (saleData.mercadolibreDeliveryStatus === 'ENTREGADO_AGENCIA' ||
+          saleData.mercadolibreDeliveryStatus === 'ENTREGADO_CLIENTE')
+          ? new Date().toISOString()
           : undefined,
       soldByUserId: (saleData as any).soldByUserId || currentUser?.id,
       soldByUserName: (saleData as any).soldByUserName || currentUser?.name,

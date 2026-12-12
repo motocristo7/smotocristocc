@@ -13,6 +13,7 @@ import {
   OpenAccount,
   isSaleWithCredit,
   getServiceOrderPaymentSummary,
+  getMercadoLibreDeliveryStatusMeta,
 } from '../types';
 
 export function formatUSD(amount: number): string {
@@ -98,6 +99,15 @@ export function getPublicAppOrigin(): string {
     return origin;
   }
   return PUBLIC_APP_ORIGIN;
+}
+
+export function buildMercadoLibreTrackingUrl(sale: Pick<Sale, 'invoiceNumber' | 'mercadolibreTrackingNumber' | 'customerPhone'>): string {
+  const appOrigin = getPublicAppOrigin().replace(/\/+$/, '');
+  const lookupToken =
+    (sale.mercadolibreTrackingNumber || '').trim() ||
+    (sale.invoiceNumber || '').trim() ||
+    (sale.customerPhone && sale.customerPhone !== 'N/A' ? sale.customerPhone.trim() : '');
+  return `${appOrigin}/?trackMl=${encodeURIComponent(lookupToken)}`;
 }
 
 /**
@@ -265,18 +275,22 @@ ${mixtoLines}
           })
           .join('\n')
       : '';
+    const mlStatusMeta = isMercadoLibre ? getMercadoLibreDeliveryStatusMeta(sale) : null;
+    const mlTrackingUrl = isMercadoLibre ? buildMercadoLibreTrackingUrl(sale) : '';
     const mlDeliveryLines = isMercadoLibre
-      ? sale.mercadolibreDeliveryType === 'RETIRO_TIENDA'
-        ? `\n🏪 *Modalidad de Entrega:* Retiro en nuestra Tienda Física`
-        : sale.mercadolibreDeliveryType === 'ENVIO' ||
-            sale.mercadolibreShippingCourier ||
-            sale.mercadolibreTrackingNumber
-          ? `\n🚚 *Modalidad de Entrega:* Envío por *${sale.mercadolibreShippingCourier || 'Encomienda'}*${
-              sale.mercadolibreTrackingNumber
-                ? `\n🔎 *Número de Guía:* *${sale.mercadolibreTrackingNumber}*`
-                : ''
-            }`
-          : ''
+      ? `${
+          sale.mercadolibreDeliveryType === 'RETIRO_TIENDA'
+            ? `\n🏪 *Modalidad de Entrega:* Retiro en nuestra Tienda Física`
+            : `\n🚚 *Modalidad de Entrega:* Envío por *${sale.mercadolibreShippingCourier || 'Encomienda'}*${
+                sale.mercadolibreTrackingNumber
+                  ? `\n🔎 *Número de Guía:* *${sale.mercadolibreTrackingNumber}*`
+                  : ''
+              }`
+        }${
+          mlStatusMeta
+            ? `\n📦 *Estado:* ${mlStatusMeta.isDelivered ? '✅' : '⏳'} *${mlStatusMeta.headline}*`
+            : ''
+        }\n🔗 *Haz seguimiento en vivo aquí:*\n${mlTrackingUrl}`
       : '';
 
     const conditionText = isMercadoLibre
@@ -299,6 +313,59 @@ ${conditionText}
 
   const url = buildWhatsAppSendUrl(sale.customerPhone, message);
 
+  return { message, url };
+}
+
+/**
+ * Builds WhatsApp notification sent to the MercadoLibre customer when their shipping/pickup status changes
+ * (e.g. from "En espera por entregar en agencia" to "Ya fue entregado en la agencia").
+ */
+export function buildMercadoLibreDeliveryStatusWhatsAppMessage(
+  sale: Sale,
+  settings: BusinessSettings
+): { message: string; url: string } {
+  const businessName = (settings.commercialName || settings.name || 'MotoCristoc').toUpperCase();
+  const statusMeta = getMercadoLibreDeliveryStatusMeta(sale);
+  const trackingUrl = buildMercadoLibreTrackingUrl(sale);
+  const itemsText = sale.items
+    .map((item) => `▪ ${item.quantity}x ${item.name}`)
+    .join('\n');
+
+  const deliveryInfo = statusMeta.isPickup
+    ? `🏪 *Modalidad:* Retiro en nuestra Tienda Física`
+    : `🚚 *Agencia de Envío:* *${sale.mercadolibreShippingCourier || 'Encomienda'}*${
+        sale.mercadolibreTrackingNumber
+          ? `\n🔎 *Número de Guía:* *${sale.mercadolibreTrackingNumber}*`
+          : ''
+      }`;
+
+  const statusEmoji = statusMeta.isDelivered ? '✅' : '⏳';
+  const headerTitle = statusMeta.isDelivered
+    ? statusMeta.isPickup
+      ? 'COMPRA ENTREGADA EN TIENDA FÍSICA'
+      : '¡TU ENVÍO YA FUE ENTREGADO EN LA AGENCIA!'
+    : statusMeta.isPickup
+      ? 'COMPRA LISTA PARA RETIRO EN TIENDA'
+      : 'ENVÍO EN ESPERA DE ENTREGA EN AGENCIA';
+
+  const message = `📦 *ACTUALIZACIÓN DE TU COMPRA MERCADOLIBRE* · *${businessName}*
+───────────────────────
+${statusEmoji} *${headerTitle}*
+Hola *${sale.customerName}*, te informamos el estatus actualizado de tu compra:
+
+🧾 *Factura:* #${sale.invoiceNumber}
+${deliveryInfo}
+📍 *Estatus actual:* *${statusMeta.headline}*
+
+🛒 *Artículos:*
+${itemsText}
+
+🔎 *Consulta el seguimiento en tiempo real aquí:*
+🔗 ${trackingUrl}
+
+¡Gracias por tu compra en ${settings.commercialName || settings.name}! 🛵💨`;
+
+  const url = buildWhatsAppSendUrl(sale.customerPhone, message);
   return { message, url };
 }
 

@@ -16,6 +16,10 @@ import {
   isUpholsterySale,
   isMechanicWorkshopSale,
   isWorkshopSale,
+  MercadoLibreDeliveryType,
+  MercadoLibreShippingCourier,
+  MercadoLibreDeliveryStatus,
+  getMercadoLibreDeliveryStatusMeta,
 } from '../../types';
 import {
   formatUSD,
@@ -23,6 +27,7 @@ import {
   buildInvoiceWhatsAppMessage,
   buildCreditReminderWhatsAppMessage,
   buildCreditPaymentReceiptWhatsAppMessage,
+  buildMercadoLibreDeliveryStatusWhatsAppMessage,
 } from '../../utils/whatsapp';
 import { downloadInvoicePDF } from '../../utils/pdfInvoice';
 import {
@@ -32,6 +37,7 @@ import {
 } from '../../utils/treasurySettlement';
 import { RecordCreditPaymentModal } from '../modals/RecordCreditPaymentModal';
 import { SeatCoverLaborSummaryBadge } from './SeatCoverLaborSection';
+import { MercadoLibreDeliveryManager } from '../shared/MercadoLibreTrackingCard';
 import {
   FileText,
   Search,
@@ -69,6 +75,8 @@ import {
   Store,
   ChevronLeft,
   ChevronRight,
+  Truck,
+  Building2,
 } from 'lucide-react';
 
 function getVenezuelaYmd(input?: string | Date): string {
@@ -227,7 +235,11 @@ export const SalesDatabaseView: React.FC = () => {
   const [sellerFilter, setSellerFilter] = useState<string>('ALL');
   const [paymentMethodFilter, setPaymentMethodFilter] = useState<'ALL' | PaymentMethod>('ALL');
   const [originFilter, setOriginFilter] = useState<'ALL' | 'POS' | 'TALLER' | 'TAPICERIA'>('ALL');
+  const [mlDeliveryFilter, setMlDeliveryFilter] = useState<
+    'ALL' | 'PENDING' | 'DELIVERED' | 'MISSING_GUIDE'
+  >('ALL');
   const [selectedSaleDetail, setSelectedSaleDetail] = useState<Sale | null>(null);
+  const [mlLogisticsModalSale, setMlLogisticsModalSale] = useState<Sale | null>(null);
 
   // Modal para registrar abono (en Bolívares o Divisas)
   const [paymentModalSale, setPaymentModalSale] = useState<Sale | null>(null);
@@ -272,6 +284,13 @@ export const SalesDatabaseView: React.FC = () => {
   const [manualItemName, setManualItemName] = useState<string>('');
   const [manualItemQty, setManualItemQty] = useState<string>('1');
   const [manualItemPrice, setManualItemPrice] = useState<string>('');
+  const [editMlDeliveryType, setEditMlDeliveryType] = useState<MercadoLibreDeliveryType>('ENVIO');
+  const [editMlShippingCourier, setEditMlShippingCourier] =
+    useState<MercadoLibreShippingCourier>('Zoom');
+  const [editMlTrackingNumber, setEditMlTrackingNumber] = useState<string>('');
+  const [editMlDeliveryStatus, setEditMlDeliveryStatus] =
+    useState<MercadoLibreDeliveryStatus>('EN_ESPERA_AGENCIA');
+  const [editMlSendWhatsAppAfterSave, setEditMlSendWhatsAppAfterSave] = useState<boolean>(false);
 
   // Modales de confirmación (reemplazan window.prompt / window.confirm bloqueados en iframes)
   const [voidModalSale, setVoidModalSale] = useState<Sale | null>(null);
@@ -415,6 +434,17 @@ export const SalesDatabaseView: React.FC = () => {
       if (originFilter === 'TALLER' && !isMechanicWorkshopSale(sale)) return false;
       if (originFilter === 'TAPICERIA' && !isUpholsterySale(sale)) return false;
 
+      // MercadoLibre delivery / tracking status sub-filter
+      if (conditionFilter === 'MERCADOLIBRE' && mlDeliveryFilter !== 'ALL') {
+        const mlMeta = getMercadoLibreDeliveryStatusMeta(sale);
+        const missingGuide =
+          !sale.mercadolibreDeliveryType ||
+          (sale.mercadolibreDeliveryType === 'ENVIO' && !(sale.mercadolibreTrackingNumber || '').trim());
+        if (mlDeliveryFilter === 'PENDING' && mlMeta.isDelivered) return false;
+        if (mlDeliveryFilter === 'DELIVERED' && !mlMeta.isDelivered) return false;
+        if (mlDeliveryFilter === 'MISSING_GUIDE' && !missingGuide) return false;
+      }
+
       // Search term
       if (searchTerm.trim()) {
         const q = searchTerm.toLowerCase().trim();
@@ -442,6 +472,9 @@ export const SalesDatabaseView: React.FC = () => {
           (sale.paymentMethod || '').toLowerCase().includes(q) ||
           (sale.paymentSplits || []).some((sp) => (sp.paymentMethod || '').toLowerCase().includes(q)) ||
           (sale.creditPayments || []).some((cp) => (cp.paymentMethod || '').toLowerCase().includes(q));
+        const matchesMlTracking =
+          (sale.mercadolibreTrackingNumber || '').toLowerCase().includes(q) ||
+          (sale.mercadolibreShippingCourier || '').toLowerCase().includes(q);
         if (
           !matchesInvoice &&
           !matchesCustomer &&
@@ -453,7 +486,8 @@ export const SalesDatabaseView: React.FC = () => {
           !matchesUpholsteryKeyword &&
           !matchesMechanicKeyword &&
           !matchesItem &&
-          !matchesPaymentMethod
+          !matchesPaymentMethod &&
+          !matchesMlTracking
         ) {
           return false;
         }
@@ -461,7 +495,7 @@ export const SalesDatabaseView: React.FC = () => {
 
       return true;
     });
-  }, [sales, conditionFilter, sellerFilter, creditStatusFilter, dateFilter, specificDate, searchTerm, originFilter]);
+  }, [sales, conditionFilter, sellerFilter, creditStatusFilter, dateFilter, specificDate, searchTerm, originFilter, mlDeliveryFilter]);
 
   // Counts per payment method within the current non-method filters
   const paymentMethodCounts = useMemo(() => {
@@ -536,6 +570,7 @@ export const SalesDatabaseView: React.FC = () => {
     Boolean(searchTerm.trim()) ||
     conditionFilter !== 'ALL' ||
     creditStatusFilter !== 'ALL' ||
+    mlDeliveryFilter !== 'ALL' ||
     dateFilter !== 'ALL' ||
     Boolean(specificDate) ||
     sellerFilter !== 'ALL' ||
@@ -546,6 +581,7 @@ export const SalesDatabaseView: React.FC = () => {
     setSearchTerm('');
     setConditionFilter('ALL');
     setCreditStatusFilter('ALL');
+    setMlDeliveryFilter('ALL');
     setDateFilter('ALL');
     setSpecificDate('');
     setSellerFilter('ALL');
@@ -570,8 +606,18 @@ export const SalesDatabaseView: React.FC = () => {
     const apartadoPendingUSD = Math.max(0, apartadoTotalUSD - apartadoPaidTotalUSD);
 
     const mlSales = sales.filter((s) => s.paymentType === 'MERCADOLIBRE');
+    const activeMlSales = mlSales.filter((s) => !s.isVoided);
     const mlTotalUSD = mlSales.reduce((sum, s) => sum + s.total, 0);
     const mlCommissionsUSD = mlSales.reduce((sum, s) => sum + (s.mercadolibreCommissionUSD || 0), 0);
+    const mlDeliveredCount = activeMlSales.filter(
+      (s) => getMercadoLibreDeliveryStatusMeta(s).isDelivered
+    ).length;
+    const mlPendingCount = activeMlSales.length - mlDeliveredCount;
+    const mlMissingGuideCount = activeMlSales.filter(
+      (s) =>
+        !s.mercadolibreDeliveryType ||
+        (s.mercadolibreDeliveryType === 'ENVIO' && !(s.mercadolibreTrackingNumber || '').trim())
+    ).length;
 
     const mixtoSales = sales.filter((s) => s.paymentType === 'MIXTO');
     const mixtoTotalUSD = mixtoSales.reduce((sum, s) => sum + s.total, 0);
@@ -607,6 +653,9 @@ export const SalesDatabaseView: React.FC = () => {
       mlCount: mlSales.length,
       mlTotalUSD,
       mlCommissionsUSD,
+      mlPendingCount,
+      mlDeliveredCount,
+      mlMissingGuideCount,
       posCount: posSales.length,
       posTotalUSD,
       mechanicCount: mechanicSales.length,
@@ -620,6 +669,41 @@ export const SalesDatabaseView: React.FC = () => {
   const handleOpenPaymentModal = (sale: Sale, e?: React.MouseEvent) => {
     if (e) e.stopPropagation();
     setPaymentModalSale(sale);
+  };
+
+  const handleQuickToggleMlDeliveryStatus = (sale: Sale, e: React.MouseEvent) => {
+    e.stopPropagation();
+    const currentMeta = getMercadoLibreDeliveryStatusMeta(sale);
+    const now = new Date().toISOString();
+    const nextStatus = currentMeta.isDelivered
+      ? 'EN_ESPERA_AGENCIA'
+      : currentMeta.isPickup
+        ? 'ENTREGADO_CLIENTE'
+        : 'ENTREGADO_AGENCIA';
+    const updated = updateSale(sale.id, {
+      mercadolibreDeliveryStatus: nextStatus,
+      mercadolibreDeliveryStatusUpdatedAt: now,
+      mercadolibreDeliveredAt: nextStatus === 'EN_ESPERA_AGENCIA' ? undefined : now,
+    });
+    if (updated && selectedSaleDetail?.id === updated.id) {
+      setSelectedSaleDetail(updated);
+    }
+    const nextMeta = getMercadoLibreDeliveryStatusMeta({
+      ...sale,
+      mercadolibreDeliveryStatus: nextStatus,
+    });
+    showToast(`MercadoLibre #${sale.invoiceNumber}: ${nextMeta.headline}`);
+  };
+
+  const handleNotifyMlDeliveryWhatsApp = (sale: Sale) => {
+    const { message, url } = buildMercadoLibreDeliveryStatusWhatsAppMessage(sale, settings);
+    setWhatsappModalData({
+      title: `Seguimiento MercadoLibre #${sale.invoiceNumber}`,
+      message,
+      url,
+      phone: sale.customerPhone,
+      recipientName: sale.customerName,
+    });
   };
 
   const findMatchingTreasuryAccountId = (
@@ -852,6 +936,11 @@ export const SalesDatabaseView: React.FC = () => {
     setManualItemName('');
     setManualItemQty('1');
     setManualItemPrice('');
+    setEditMlDeliveryType(sale.mercadolibreDeliveryType || 'ENVIO');
+    setEditMlShippingCourier(sale.mercadolibreShippingCourier || 'Zoom');
+    setEditMlTrackingNumber(sale.mercadolibreTrackingNumber || '');
+    setEditMlDeliveryStatus(sale.mercadolibreDeliveryStatus || 'EN_ESPERA_AGENCIA');
+    setEditMlSendWhatsAppAfterSave(false);
   };
 
   // Helpers para edición de repuestos y cálculo de reposición / descuento en inventario
@@ -1246,6 +1335,18 @@ export const SalesDatabaseView: React.FC = () => {
         ? parsedEditCreditDays
         : undefined;
 
+    const isMlEdit = editSaleModal.paymentType === 'MERCADOLIBRE';
+    const nowIso = new Date().toISOString();
+    const resolvedEditMlStatus: MercadoLibreDeliveryStatus =
+      editMlDeliveryStatus === 'EN_ESPERA_AGENCIA'
+        ? 'EN_ESPERA_AGENCIA'
+        : editMlDeliveryType === 'RETIRO_TIENDA'
+          ? 'ENTREGADO_CLIENTE'
+          : 'ENTREGADO_AGENCIA';
+    const isMlNowDelivered =
+      resolvedEditMlStatus === 'ENTREGADO_AGENCIA' ||
+      resolvedEditMlStatus === 'ENTREGADO_CLIENTE';
+
     const updated = updateSale(editSaleModal.id, {
       customerId: editCustomerId || undefined,
       customerName: cleanName,
@@ -1254,6 +1355,22 @@ export const SalesDatabaseView: React.FC = () => {
       ...(validEditCreditDays !== undefined ? { creditDays: validEditCreditDays } : {}),
       creditDueDate: editCreditDueDate || undefined,
       notes: editNotes.trim() || undefined,
+      ...(isMlEdit
+        ? {
+            mercadolibreDeliveryType: editMlDeliveryType,
+            mercadolibreShippingCourier:
+              editMlDeliveryType === 'ENVIO' ? editMlShippingCourier : undefined,
+            mercadolibreTrackingNumber:
+              editMlDeliveryType === 'ENVIO' && editMlTrackingNumber.trim()
+                ? editMlTrackingNumber.trim()
+                : undefined,
+            mercadolibreDeliveryStatus: resolvedEditMlStatus,
+            mercadolibreDeliveryStatusUpdatedAt: nowIso,
+            mercadolibreDeliveredAt: isMlNowDelivered
+              ? editSaleModal.mercadolibreDeliveredAt || nowIso
+              : undefined,
+          }
+        : {}),
       ...(editItemsTouched
         ? {
             items: cleanedItems,
@@ -1288,6 +1405,10 @@ export const SalesDatabaseView: React.FC = () => {
       setSelectedSaleDetail(updated);
     }
 
+    if (isMlEdit && editMlSendWhatsAppAfterSave && updated) {
+      handleNotifyMlDeliveryWhatsApp(updated);
+    }
+
     if (restoredUnits > 0 || deductedUnits > 0) {
       const parts: string[] = [];
       if (restoredUnits > 0) parts.push(`+${restoredUnits} repuestos repuestos`);
@@ -1309,6 +1430,14 @@ export const SalesDatabaseView: React.FC = () => {
           `Factura ${editSaleModal.invoiceNumber} actualizada: ${editPaymentMethod}${resolvedExplicitTotalBs ? ` (${formatBs(resolvedExplicitTotalBs)})` : ''} → ${destAccountLabel} (Tesorería sincronizada)`
         );
       }
+    } else if (isMlEdit) {
+      const mlSummary =
+        editMlDeliveryType === 'RETIRO_TIENDA'
+          ? 'Retiro en Tienda'
+          : `${editMlShippingCourier}${editMlTrackingNumber.trim() ? ` · Guía ${editMlTrackingNumber.trim()}` : ''}`;
+      showToast(
+        `Venta MercadoLibre ${editSaleModal.invoiceNumber} actualizada (${mlSummary})`
+      );
     } else {
       showToast(`Factura ${editSaleModal.invoiceNumber} actualizada y asignada a ${cleanName}`);
     }
@@ -1913,6 +2042,33 @@ export const SalesDatabaseView: React.FC = () => {
               ))}
             </div>
           )}
+          {conditionFilter === 'MERCADOLIBRE' && (
+            <div className="flex items-center gap-1.5 flex-wrap">
+              <span className="text-[11px] font-semibold text-yellow-950 flex items-center gap-1">
+                <Truck className="w-3.5 h-3.5 text-yellow-700" />
+                <span>Envío ML:</span>
+              </span>
+              {[
+                { id: 'ALL', label: `Todas (${stats.mlCount})` },
+                { id: 'MISSING_GUIDE', label: `Sin guía (${stats.mlMissingGuideCount})` },
+                { id: 'PENDING', label: `En espera de agencia (${stats.mlPendingCount})` },
+                { id: 'DELIVERED', label: `Entregadas (${stats.mlDeliveredCount})` },
+              ].map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => setMlDeliveryFilter(opt.id as any)}
+                  className={`px-2.5 py-1 rounded-lg text-[11px] font-bold cursor-pointer ${
+                    mlDeliveryFilter === opt.id
+                      ? 'bg-yellow-500 text-slate-950 shadow-2xs'
+                      : 'bg-yellow-50 text-yellow-900 hover:bg-yellow-100 border border-yellow-300'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+          )}
         </div>
 
         {/* Forma de Pago Filter */}
@@ -2178,27 +2334,72 @@ export const SalesDatabaseView: React.FC = () => {
                             )}
                           </div>
                         )}
-                        {saleType === 'MERCADOLIBRE' && (
-                          <div className="space-y-0.5">
-                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-bold bg-yellow-200 text-yellow-950 border border-yellow-300">
-                              <Package className="w-3 h-3 text-yellow-800" />
-                              <span>MercadoLibre</span>
-                            </span>
-                            {(sale.mercadolibreDeliveryType ||
-                              sale.mercadolibreShippingCourier ||
-                              sale.mercadolibreTrackingNumber) && (
-                              <span className="block text-[10px] font-semibold text-slate-600 leading-tight">
-                                {sale.mercadolibreDeliveryType === 'RETIRO_TIENDA'
-                                  ? 'Retiro en tienda'
-                                  : `${sale.mercadolibreShippingCourier || 'Envío'}${
-                                      sale.mercadolibreTrackingNumber
-                                        ? ` · Guía: ${sale.mercadolibreTrackingNumber}`
-                                        : ''
-                                    }`}
+                        {saleType === 'MERCADOLIBRE' && (() => {
+                          const mlMeta = getMercadoLibreDeliveryStatusMeta(sale);
+                          const isMissingGuideOrMode =
+                            !sale.mercadolibreDeliveryType ||
+                            (sale.mercadolibreDeliveryType === 'ENVIO' &&
+                              !(sale.mercadolibreTrackingNumber || '').trim());
+                          return (
+                            <div className="space-y-1">
+                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-bold bg-yellow-200 text-yellow-950 border border-yellow-300">
+                                <Package className="w-3 h-3 text-yellow-800" />
+                                <span>MercadoLibre</span>
                               </span>
-                            )}
-                          </div>
-                        )}
+                              {(sale.mercadolibreDeliveryType ||
+                                sale.mercadolibreShippingCourier ||
+                                sale.mercadolibreTrackingNumber) && (
+                                <span className="block text-[10px] font-semibold text-slate-600 leading-tight">
+                                  {sale.mercadolibreDeliveryType === 'RETIRO_TIENDA'
+                                    ? 'Retiro en tienda'
+                                    : `${sale.mercadolibreShippingCourier || 'Envío'}${
+                                        sale.mercadolibreTrackingNumber
+                                          ? ` · Guía: ${sale.mercadolibreTrackingNumber}`
+                                          : ' · Sin guía'
+                                      }`}
+                                </span>
+                              )}
+                              {!sale.isVoided && (
+                                <div className="flex flex-wrap items-center gap-1">
+                                  <button
+                                    type="button"
+                                    onClick={(e) => handleQuickToggleMlDeliveryStatus(sale, e)}
+                                    title="Clic para cambiar entre En espera de agencia y Entregado"
+                                    className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[9px] font-extrabold border transition-colors cursor-pointer ${
+                                      mlMeta.isDelivered
+                                        ? 'bg-emerald-100 text-emerald-900 border-emerald-300 hover:bg-emerald-200'
+                                        : 'bg-amber-100 text-amber-950 border-amber-300 hover:bg-amber-200'
+                                    }`}
+                                  >
+                                    {mlMeta.isDelivered ? (
+                                      <CheckCircle2 className="w-2.5 h-2.5 shrink-0 text-emerald-700" />
+                                    ) : (
+                                      <Clock className="w-2.5 h-2.5 shrink-0 text-amber-700" />
+                                    )}
+                                    <span>{mlMeta.shortLabel}</span>
+                                  </button>
+
+                                  <button
+                                    type="button"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      setMlLogisticsModalSale(sale);
+                                    }}
+                                    title="Colocar o editar agencia (Zoom/MRW/Tealca/Domesa), guía y estado de entrega"
+                                    className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[9px] font-extrabold border transition-colors cursor-pointer ${
+                                      isMissingGuideOrMode
+                                        ? 'bg-slate-900 text-amber-300 border-slate-900 hover:bg-slate-800'
+                                        : 'bg-white text-slate-700 border-slate-300 hover:bg-yellow-50 hover:border-yellow-400'
+                                    }`}
+                                  >
+                                    <Truck className="w-2.5 h-2.5 shrink-0" />
+                                    <span>{isMissingGuideOrMode ? '+ Guía / Envío' : 'Editar envío'}</span>
+                                  </button>
+                                </div>
+                              )}
+                            </div>
+                          );
+                        })()}
                         {saleType === 'MIXTO' && (
                           <div className="space-y-1">
                             <span
@@ -2453,12 +2654,27 @@ export const SalesDatabaseView: React.FC = () => {
                             </button>
                           )}
 
+                          {/* Envío / Guía / Seguimiento MercadoLibre (1 clic) */}
+                          {saleType === 'MERCADOLIBRE' && !sale.isVoided && (
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setMlLogisticsModalSale(sale);
+                              }}
+                              className="p-1.5 text-yellow-800 bg-yellow-100 hover:bg-yellow-200 border border-yellow-300 rounded-lg cursor-pointer transition-colors"
+                              title="Editar envío, agencia (Zoom/MRW/Tealca/Domesa), guía y seguimiento MercadoLibre"
+                            >
+                              <Truck className="w-3.5 h-3.5" />
+                            </button>
+                          )}
+
                           {/* Editar Tipo de Pago / Cuenta / Cliente */}
                           <button
                             type="button"
                             onClick={(e) => handleOpenEditSaleModal(sale, e)}
                             className="p-1.5 text-slate-600 hover:text-amber-700 hover:bg-amber-50 rounded-lg cursor-pointer transition-colors"
-                            title="Editar tipo de venta, cuenta destino y datos de la factura"
+                            title="Editar tipo de venta, envío, cuenta destino y datos de la factura"
                           >
                             <Edit2 className="w-3.5 h-3.5" />
                           </button>
@@ -2552,24 +2768,6 @@ export const SalesDatabaseView: React.FC = () => {
                             : ''
                         }`}
                   </span>
-                  {selectedSaleDetail.paymentType === 'MERCADOLIBRE' &&
-                    (selectedSaleDetail.mercadolibreDeliveryType ||
-                      selectedSaleDetail.mercadolibreShippingCourier ||
-                      selectedSaleDetail.mercadolibreTrackingNumber) && (
-                      <div className="mt-1 p-1.5 rounded-lg bg-yellow-50 border border-yellow-200 text-[11px] text-yellow-950 space-y-0.5">
-                        <span className="font-bold block">
-                          {selectedSaleDetail.mercadolibreDeliveryType === 'RETIRO_TIENDA'
-                            ? 'Entrega: Retiro en Tienda Física'
-                            : `Envío por: ${selectedSaleDetail.mercadolibreShippingCourier || 'Encomienda'}`}
-                        </span>
-                        {selectedSaleDetail.mercadolibreDeliveryType !== 'RETIRO_TIENDA' &&
-                          selectedSaleDetail.mercadolibreTrackingNumber && (
-                            <span className="font-mono font-bold block text-slate-900">
-                              Guía: {selectedSaleDetail.mercadolibreTrackingNumber}
-                            </span>
-                          )}
-                      </div>
-                    )}
                   {selectedSaleDetail.soldByUserName && (
                     <span className="text-slate-700 font-semibold block mt-1">
                       Atendido por: {selectedSaleDetail.soldByUserName}
@@ -2577,6 +2775,23 @@ export const SalesDatabaseView: React.FC = () => {
                   )}
                 </div>
               </div>
+
+              {/* Control y Seguimiento de Envío / Entrega MercadoLibre */}
+              {selectedSaleDetail.paymentType === 'MERCADOLIBRE' && !selectedSaleDetail.isVoided && (
+                <MercadoLibreDeliveryManager
+                  sale={selectedSaleDetail}
+                  onUpdate={(updates) => {
+                    const updated = updateSale(selectedSaleDetail.id, updates);
+                    if (updated) {
+                      setSelectedSaleDetail(updated);
+                      const nextMeta = getMercadoLibreDeliveryStatusMeta(updated);
+                      showToast(`Seguimiento #${updated.invoiceNumber}: ${nextMeta.headline}`);
+                    }
+                    return updated;
+                  }}
+                  onNotifyWhatsApp={(updatedSale) => handleNotifyMlDeliveryWhatsApp(updatedSale)}
+                />
+              )}
 
               {/* Desglose de Pago Mixto en modal de detalle */}
               {selectedSaleDetail.paymentType === 'MIXTO' &&
@@ -3341,8 +3556,173 @@ export const SalesDatabaseView: React.FC = () => {
                     </div>
                   </div>
 
-                  {/* COLUMNA DERECHA (5 cols): Tipo de Pago, Tesorería y Datos del Cliente */}
+                  {/* COLUMNA DERECHA (5 cols): Envío ML (si aplica), Tipo de Pago, Tesorería y Datos del Cliente */}
                   <div className="lg:col-span-5 space-y-4">
+              {/* Sección 0 (MercadoLibre): Envío, Agencia, Guía y Estado de Seguimiento */}
+              {editSaleModal.paymentType === 'MERCADOLIBRE' && (
+                <div className="p-3.5 rounded-xl bg-yellow-50/90 border border-yellow-300 space-y-3 shadow-2xs">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[11px] font-extrabold uppercase tracking-wider text-yellow-950 flex items-center gap-1.5">
+                      <Truck className="w-3.5 h-3.5 text-yellow-800" />
+                      <span>Envío, Guía y Seguimiento MercadoLibre</span>
+                    </span>
+                    <span
+                      className={`px-2 py-0.5 rounded text-[10px] font-extrabold border ${
+                        editMlDeliveryStatus !== 'EN_ESPERA_AGENCIA'
+                          ? 'bg-emerald-600 text-white border-emerald-700'
+                          : 'bg-amber-200 text-amber-950 border-amber-400'
+                      }`}
+                    >
+                      {editMlDeliveryStatus !== 'EN_ESPERA_AGENCIA'
+                        ? editMlDeliveryType === 'RETIRO_TIENDA'
+                          ? 'Entregado'
+                          : 'Entregado en agencia'
+                        : editMlDeliveryType === 'RETIRO_TIENDA'
+                          ? 'En espera de retiro'
+                          : 'En espera de agencia'}
+                    </span>
+                  </div>
+
+                  {/* Modalidad: Envío Nacional vs Retiro en Tienda */}
+                  <div className="grid grid-cols-2 gap-1.5 bg-white/90 p-1 rounded-lg border border-yellow-200">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setEditMlDeliveryType('ENVIO');
+                        if (editMlDeliveryStatus === 'ENTREGADO_CLIENTE') {
+                          setEditMlDeliveryStatus('ENTREGADO_AGENCIA');
+                        }
+                      }}
+                      className={`py-1.5 px-2 text-[11px] font-bold rounded-md cursor-pointer flex items-center justify-center gap-1.5 ${
+                        editMlDeliveryType === 'ENVIO'
+                          ? 'bg-slate-900 text-white shadow-2xs'
+                          : 'text-slate-600 hover:text-slate-900'
+                      }`}
+                    >
+                      <Truck className="w-3.5 h-3.5" />
+                      <span>Envío Nacional</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setEditMlDeliveryType('RETIRO_TIENDA');
+                        if (editMlDeliveryStatus === 'ENTREGADO_AGENCIA') {
+                          setEditMlDeliveryStatus('ENTREGADO_CLIENTE');
+                        }
+                      }}
+                      className={`py-1.5 px-2 text-[11px] font-bold rounded-md cursor-pointer flex items-center justify-center gap-1.5 ${
+                        editMlDeliveryType === 'RETIRO_TIENDA'
+                          ? 'bg-emerald-700 text-white shadow-2xs'
+                          : 'text-slate-600 hover:text-slate-900'
+                      }`}
+                    >
+                      <Building2 className="w-3.5 h-3.5" />
+                      <span>Retiro en Tienda</span>
+                    </button>
+                  </div>
+
+                  {/* Agencia + Guía (solo cuando es Envío Nacional) */}
+                  {editMlDeliveryType === 'ENVIO' && (
+                    <div className="space-y-2.5 bg-white/90 p-2.5 rounded-xl border border-yellow-200">
+                      <div>
+                        <label className="block text-[10px] font-bold uppercase text-slate-600 mb-1">
+                          Agencia por donde se envió
+                        </label>
+                        <div className="grid grid-cols-4 gap-1.5">
+                          {(['Zoom', 'MRW', 'Tealca', 'Domesa'] as MercadoLibreShippingCourier[]).map(
+                            (courierOpt) => (
+                              <button
+                                key={courierOpt}
+                                type="button"
+                                onClick={() => setEditMlShippingCourier(courierOpt)}
+                                className={`py-1.5 px-1.5 text-[11px] font-extrabold rounded-lg border cursor-pointer transition-colors ${
+                                  editMlShippingCourier === courierOpt
+                                    ? 'bg-yellow-500 text-slate-950 border-yellow-600 shadow-2xs'
+                                    : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-yellow-50'
+                                }`}
+                              >
+                                {courierOpt}
+                              </button>
+                            )
+                          )}
+                        </div>
+                      </div>
+
+                      <div>
+                        <label className="block text-[10px] font-bold uppercase text-slate-600 mb-1">
+                          Número de Guía ({editMlShippingCourier})
+                        </label>
+                        <input
+                          type="text"
+                          value={editMlTrackingNumber}
+                          onChange={(e) => setEditMlTrackingNumber(e.target.value)}
+                          placeholder="Ej: 04829173"
+                          className="w-full px-3 py-2 rounded-lg border border-slate-300 bg-white text-xs font-mono font-bold text-slate-900 focus:outline-hidden focus:border-yellow-500"
+                        />
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Estado de Seguimiento */}
+                  <div>
+                    <label className="block text-[10px] font-bold uppercase text-yellow-950 mb-1">
+                      Estado del Seguimiento para el Cliente
+                    </label>
+                    <div className="grid grid-cols-2 gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => setEditMlDeliveryStatus('EN_ESPERA_AGENCIA')}
+                        className={`py-2 px-2.5 rounded-lg border text-[11px] font-bold cursor-pointer flex items-center justify-center gap-1.5 transition-all ${
+                          editMlDeliveryStatus === 'EN_ESPERA_AGENCIA'
+                            ? 'bg-amber-400 text-slate-950 border-amber-500 shadow-2xs'
+                            : 'bg-white text-slate-600 border-slate-200 hover:bg-amber-50'
+                        }`}
+                      >
+                        <Clock className="w-3.5 h-3.5 shrink-0" />
+                        <span>
+                          {editMlDeliveryType === 'RETIRO_TIENDA'
+                            ? 'En espera de retiro'
+                            : 'En espera de agencia'}
+                        </span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setEditMlDeliveryStatus(
+                            editMlDeliveryType === 'RETIRO_TIENDA'
+                              ? 'ENTREGADO_CLIENTE'
+                              : 'ENTREGADO_AGENCIA'
+                          )
+                        }
+                        className={`py-2 px-2.5 rounded-lg border text-[11px] font-bold cursor-pointer flex items-center justify-center gap-1.5 transition-all ${
+                          editMlDeliveryStatus !== 'EN_ESPERA_AGENCIA'
+                            ? 'bg-emerald-600 text-white border-emerald-700 shadow-2xs'
+                            : 'bg-white text-slate-600 border-slate-200 hover:bg-emerald-50'
+                        }`}
+                      >
+                        <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                        <span>
+                          {editMlDeliveryType === 'RETIRO_TIENDA'
+                            ? 'Ya entregado'
+                            : 'Entregado en agencia'}
+                        </span>
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Opción de notificar por WhatsApp al guardar */}
+                  <label className="flex items-center gap-2 p-2 rounded-lg bg-emerald-50 border border-emerald-200 text-[11px] font-semibold text-emerald-950 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={editMlSendWhatsAppAfterSave}
+                      onChange={(e) => setEditMlSendWhatsAppAfterSave(e.target.checked)}
+                      className="rounded border-emerald-400 text-emerald-600 focus:ring-emerald-500"
+                    />
+                    <span>Al guardar, abrir WhatsApp para enviar guía y seguimiento al cliente</span>
+                  </label>
+                </div>
+              )}
+
               {/* Sección 1: Tipo de Venta / Método de Pago y Cuenta Destino en Tesorería */}
               <div className="p-3.5 rounded-xl bg-white border border-slate-200 space-y-3 shadow-2xs">
                 <div className="flex items-center justify-between gap-2">
@@ -4769,6 +5149,73 @@ export const SalesDatabaseView: React.FC = () => {
                 >
                   <RotateCcw className="w-4 h-4" />
                   <span>{isProcessingReactivate ? 'Reactivando...' : 'Sí, Reactivar'}</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Modal Rápido: Editar Envío, Agencia, Guía y Seguimiento MercadoLibre */}
+      {mlLogisticsModalSale && (
+        <div
+          className="fixed inset-0 bg-slate-950/70 backdrop-blur-xs z-[60] flex items-center justify-center p-4 overflow-y-auto"
+          onClick={() => setMlLogisticsModalSale(null)}
+        >
+          <div
+            className="bg-white rounded-2xl max-w-xl w-full border border-yellow-300 shadow-2xl overflow-hidden animate-in fade-in zoom-in-95"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="bg-slate-900 px-5 py-3.5 text-white flex items-center justify-between gap-3">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <div className="w-8 h-8 rounded-lg bg-[#FFE600] text-slate-950 flex items-center justify-center shrink-0">
+                  <Truck className="w-4 h-4" />
+                </div>
+                <div className="min-w-0">
+                  <h3 className="font-bold text-sm truncate">
+                    Envío y Guía MercadoLibre · {mlLogisticsModalSale.invoiceNumber}
+                  </h3>
+                  <p className="text-[11px] text-slate-300 truncate">
+                    {mlLogisticsModalSale.customerName} · {mlLogisticsModalSale.customerPhone}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setMlLogisticsModalSale(null)}
+                className="p-1 text-slate-400 hover:text-white rounded-lg cursor-pointer shrink-0"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="p-4 space-y-3">
+              <MercadoLibreDeliveryManager
+                sale={mlLogisticsModalSale}
+                onUpdate={(updates) => {
+                  const updated = updateSale(mlLogisticsModalSale.id, updates);
+                  if (updated) {
+                    setMlLogisticsModalSale(updated);
+                    if (selectedSaleDetail?.id === updated.id) {
+                      setSelectedSaleDetail(updated);
+                    }
+                    const nextMeta = getMercadoLibreDeliveryStatusMeta(updated);
+                    showToast(`MercadoLibre #${updated.invoiceNumber}: ${nextMeta.headline}`);
+                  }
+                  return updated;
+                }}
+                onNotifyWhatsApp={(updatedSale) => {
+                  handleNotifyMlDeliveryWhatsApp(updatedSale);
+                }}
+              />
+
+              <div className="flex items-center justify-end pt-1">
+                <button
+                  type="button"
+                  onClick={() => setMlLogisticsModalSale(null)}
+                  className="px-4 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-bold cursor-pointer"
+                >
+                  Cerrar
                 </button>
               </div>
             </div>

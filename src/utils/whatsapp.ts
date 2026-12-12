@@ -265,8 +265,22 @@ ${mixtoLines}
           })
           .join('\n')
       : '';
+    const mlDeliveryLines = isMercadoLibre
+      ? sale.mercadolibreDeliveryType === 'RETIRO_TIENDA'
+        ? `\n🏪 *Modalidad de Entrega:* Retiro en nuestra Tienda Física`
+        : sale.mercadolibreDeliveryType === 'ENVIO' ||
+            sale.mercadolibreShippingCourier ||
+            sale.mercadolibreTrackingNumber
+          ? `\n🚚 *Modalidad de Entrega:* Envío por *${sale.mercadolibreShippingCourier || 'Encomienda'}*${
+              sale.mercadolibreTrackingNumber
+                ? `\n🔎 *Número de Guía:* *${sale.mercadolibreTrackingNumber}*`
+                : ''
+            }`
+          : ''
+      : '';
+
     const conditionText = isMercadoLibre
-      ? `📌 Condición: *MERCADOLIBRE* 📦 (Pagado)`
+      ? `📌 Condición: *MERCADOLIBRE* 📦 (Pagado)${mlDeliveryLines}`
       : isMixto
       ? `📌 Condición: *PAGO MIXTO (PAGADO)* ✅\n💳 *Desglose de pago:*\n${mixtoLines}`
       : `📌 Condición: *DE CONTADO (PAGADO)* ✅\n💳 Método: ${sale.paymentMethod || 'Pago Móvil / Divisas'}`;

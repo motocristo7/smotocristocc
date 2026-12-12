@@ -405,6 +405,8 @@ export type PaymentMethod =
   | 'Binance Pay (USDT)';
 
 export type SalePaymentType = 'CONTADO' | 'CREDITO' | 'APARTADO' | 'MERCADOLIBRE' | 'MIXTO';
+export type MercadoLibreDeliveryType = 'ENVIO' | 'RETIRO_TIENDA';
+export type MercadoLibreShippingCourier = 'Zoom' | 'MRW' | 'Tealca' | 'Domesa';
 export type SaleCreditStatus = 'PENDIENTE' | 'PAGADO' | 'ANULADO';
 
 export type PagoMovilAccountOption = 'BANESCO_PERSONAL' | 'PROVINCIAL' | 'BANESCO_SMCC';
@@ -539,11 +541,14 @@ export interface Sale {
   stockRestoredOnVoid?: boolean; // Indica si los repuestos de esta venta ya fueron devueltos al inventario
   stockRestoredAt?: string; // Fecha y hora en que se devolvió el stock al inventario
 
-  // MercadoLibre Comisión y Deuda
+  // MercadoLibre Comisión, Deuda y Logística de Envío/Retiro
   mercadolibreCommissionUSD?: number; // Comisión adeudada a MercadoLibre en USD
   mercadolibreCommissionRate?: number; // % de comisión aplicada
   mercadolibreFeeStatus?: 'PENDIENTE' | 'PAGADO'; // Estado de liquidación con MercadoLibre
   mercadolibreSettledAt?: string; // Fecha de liquidación
+  mercadolibreDeliveryType?: MercadoLibreDeliveryType; // 'ENVIO' | 'RETIRO_TIENDA'
+  mercadolibreShippingCourier?: MercadoLibreShippingCourier; // 'Zoom' | 'MRW' | 'Tealca' | 'Domesa'
+  mercadolibreTrackingNumber?: string; // Número de guía de encomienda
 
   // Gastos de Envío Nacional (Ventas a otros estados distintos a Mérida)
   hasShipping?: boolean;

@@ -2179,10 +2179,25 @@ export const SalesDatabaseView: React.FC = () => {
                           </div>
                         )}
                         {saleType === 'MERCADOLIBRE' && (
-                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-bold bg-yellow-200 text-yellow-950 border border-yellow-300">
-                            <Package className="w-3 h-3 text-yellow-800" />
-                            <span>MercadoLibre</span>
-                          </span>
+                          <div className="space-y-0.5">
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-bold bg-yellow-200 text-yellow-950 border border-yellow-300">
+                              <Package className="w-3 h-3 text-yellow-800" />
+                              <span>MercadoLibre</span>
+                            </span>
+                            {(sale.mercadolibreDeliveryType ||
+                              sale.mercadolibreShippingCourier ||
+                              sale.mercadolibreTrackingNumber) && (
+                              <span className="block text-[10px] font-semibold text-slate-600 leading-tight">
+                                {sale.mercadolibreDeliveryType === 'RETIRO_TIENDA'
+                                  ? 'Retiro en tienda'
+                                  : `${sale.mercadolibreShippingCourier || 'Envío'}${
+                                      sale.mercadolibreTrackingNumber
+                                        ? ` · Guía: ${sale.mercadolibreTrackingNumber}`
+                                        : ''
+                                    }`}
+                              </span>
+                            )}
+                          </div>
                         )}
                         {saleType === 'MIXTO' && (
                           <div className="space-y-1">
@@ -2537,6 +2552,24 @@ export const SalesDatabaseView: React.FC = () => {
                             : ''
                         }`}
                   </span>
+                  {selectedSaleDetail.paymentType === 'MERCADOLIBRE' &&
+                    (selectedSaleDetail.mercadolibreDeliveryType ||
+                      selectedSaleDetail.mercadolibreShippingCourier ||
+                      selectedSaleDetail.mercadolibreTrackingNumber) && (
+                      <div className="mt-1 p-1.5 rounded-lg bg-yellow-50 border border-yellow-200 text-[11px] text-yellow-950 space-y-0.5">
+                        <span className="font-bold block">
+                          {selectedSaleDetail.mercadolibreDeliveryType === 'RETIRO_TIENDA'
+                            ? 'Entrega: Retiro en Tienda Física'
+                            : `Envío por: ${selectedSaleDetail.mercadolibreShippingCourier || 'Encomienda'}`}
+                        </span>
+                        {selectedSaleDetail.mercadolibreDeliveryType !== 'RETIRO_TIENDA' &&
+                          selectedSaleDetail.mercadolibreTrackingNumber && (
+                            <span className="font-mono font-bold block text-slate-900">
+                              Guía: {selectedSaleDetail.mercadolibreTrackingNumber}
+                            </span>
+                          )}
+                      </div>
+                    )}
                   {selectedSaleDetail.soldByUserName && (
                     <span className="text-slate-700 font-semibold block mt-1">
                       Atendido por: {selectedSaleDetail.soldByUserName}

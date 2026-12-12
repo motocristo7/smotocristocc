@@ -38,6 +38,8 @@ import {
   PaymentMethod,
   PagoMovilAccountOption,
   SalePaymentType,
+  MercadoLibreDeliveryType,
+  MercadoLibreShippingCourier,
   SalePaymentSplit,
   isSaleWithCredit,
   PaymentCurrencyMode,
@@ -425,6 +427,9 @@ interface AppContextType {
     mercadolibreCommissionUSD?: number;
     mercadolibreCommissionRate?: number;
     mercadolibreFeeStatus?: 'PENDIENTE' | 'PAGADO';
+    mercadolibreDeliveryType?: MercadoLibreDeliveryType;
+    mercadolibreShippingCourier?: MercadoLibreShippingCourier;
+    mercadolibreTrackingNumber?: string;
     hasShipping?: boolean;
     shippingCostUSD?: number;
     shippingCostBs?: number;
@@ -7257,6 +7262,9 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
     mercadolibreCommissionUSD?: number;
     mercadolibreCommissionRate?: number;
     mercadolibreFeeStatus?: 'PENDIENTE' | 'PAGADO';
+    mercadolibreDeliveryType?: MercadoLibreDeliveryType;
+    mercadolibreShippingCourier?: MercadoLibreShippingCourier;
+    mercadolibreTrackingNumber?: string;
     hasShipping?: boolean;
     shippingCostUSD?: number;
     shippingCostBs?: number;
@@ -7555,6 +7563,18 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
       mercadolibreCommissionUSD: resolvedPaymentType === 'MERCADOLIBRE' ? (saleData.mercadolibreCommissionUSD || 0) : undefined,
       mercadolibreCommissionRate: resolvedPaymentType === 'MERCADOLIBRE' ? saleData.mercadolibreCommissionRate : undefined,
       mercadolibreFeeStatus: resolvedPaymentType === 'MERCADOLIBRE' ? (saleData.mercadolibreFeeStatus || 'PENDIENTE') : undefined,
+      mercadolibreDeliveryType:
+        resolvedPaymentType === 'MERCADOLIBRE' ? saleData.mercadolibreDeliveryType : undefined,
+      mercadolibreShippingCourier:
+        resolvedPaymentType === 'MERCADOLIBRE' && saleData.mercadolibreDeliveryType === 'ENVIO'
+          ? saleData.mercadolibreShippingCourier
+          : undefined,
+      mercadolibreTrackingNumber:
+        resolvedPaymentType === 'MERCADOLIBRE' &&
+        saleData.mercadolibreDeliveryType === 'ENVIO' &&
+        saleData.mercadolibreTrackingNumber?.trim()
+          ? saleData.mercadolibreTrackingNumber.trim()
+          : undefined,
       soldByUserId: (saleData as any).soldByUserId || currentUser?.id,
       soldByUserName: (saleData as any).soldByUserName || currentUser?.name,
       soldByUserRole: (saleData as any).soldByUserRole || currentUser?.role,

@@ -970,13 +970,33 @@ export async function generateInvoicePDF(
     y += 4.5;
   }
 
-  // Optional MercadoLibre Surcharge
+  // Optional MercadoLibre Surcharge & Delivery Info
   const mlCommission = safePdfNumber(sale?.mercadolibreCommissionUSD, 0);
   if (isMercadoLibre && mlCommission > 0) {
     doc.setFont('helvetica', 'normal');
     doc.setFontSize(8);
     doc.setTextColor(161, 98, 7); // yellow-700
     doc.text(`Recargo MercadoLibre (Adicional): +${formatUSD(mlCommission)}`, totalsRightX, y, { align: 'right' });
+    y += 4.5;
+  }
+  if (
+    isMercadoLibre &&
+    (sale?.mercadolibreDeliveryType ||
+      sale?.mercadolibreShippingCourier ||
+      sale?.mercadolibreTrackingNumber)
+  ) {
+    const mlDeliveryLabel =
+      sale.mercadolibreDeliveryType === 'RETIRO_TIENDA'
+        ? 'Entrega MercadoLibre: Retiro en Tienda Física'
+        : `Envío MercadoLibre (${safePdfText(sale.mercadolibreShippingCourier, 'Encomienda')})${
+            safePdfText(sale.mercadolibreTrackingNumber)
+              ? ` · Guía: ${safePdfText(sale.mercadolibreTrackingNumber)}`
+              : ''
+          }`;
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(8);
+    doc.setTextColor(161, 98, 7);
+    doc.text(mlDeliveryLabel, totalsRightX, y, { align: 'right' });
     y += 4.5;
   }
 

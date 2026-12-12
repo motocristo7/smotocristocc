@@ -10,6 +10,8 @@ import {
   PagoMovilAccountOption,
   SaleItem,
   SalePaymentType,
+  MercadoLibreDeliveryType,
+  MercadoLibreShippingCourier,
   SalePaymentSplit,
   SaleSplitCondition,
   PaymentCurrencyMode,
@@ -312,10 +314,13 @@ export const PosView: React.FC = () => {
   ];
   const [mixtoSplits, setMixtoSplits] = useState<MixtoSplitDraft[]>(() => createDefaultMixtoSplits());
 
-  // MercadoLibre Commission State
+  // MercadoLibre Commission & Delivery/Tracking State
   const [mlCommissionMode, setMlCommissionMode] = useState<'PERCENT' | 'FIXED'>('PERCENT');
   const [mlCommissionRate, setMlCommissionRate] = useState<number | ''>(11);
   const [mlCommissionUSD, setMlCommissionUSD] = useState<number | ''>('');
+  const [mlDeliveryType, setMlDeliveryType] = useState<MercadoLibreDeliveryType>('ENVIO');
+  const [mlShippingCourier, setMlShippingCourier] = useState<MercadoLibreShippingCourier>('Zoom');
+  const [mlTrackingNumber, setMlTrackingNumber] = useState('');
   const [lastMlNotification, setLastMlNotification] = useState<{ message: string; url: string; debtUSD: number } | null>(null);
 
   // Manual service/labor entry (in USD)
@@ -1338,6 +1343,13 @@ export const PosView: React.FC = () => {
         mercadolibreCommissionUSD: mlCommissionToRecord,
         mercadolibreCommissionRate: isMercadoLibre && mlCommissionMode === 'PERCENT' ? Number(mlCommissionRate || 0) : undefined,
         mercadolibreFeeStatus: isMercadoLibre ? 'PENDIENTE' : undefined,
+        mercadolibreDeliveryType: isMercadoLibre ? mlDeliveryType : undefined,
+        mercadolibreShippingCourier:
+          isMercadoLibre && mlDeliveryType === 'ENVIO' ? mlShippingCourier : undefined,
+        mercadolibreTrackingNumber:
+          isMercadoLibre && mlDeliveryType === 'ENVIO' && mlTrackingNumber.trim()
+            ? mlTrackingNumber.trim()
+            : undefined,
         hasShipping: hasShipping && shippingCostUSD > 0 ? true : undefined,
         shippingCostUSD: hasShipping && shippingCostUSD > 0 ? shippingCostUSD : undefined,
         shippingCostBs: hasShipping && shippingCostUSD > 0 ? shippingCostBs : undefined,
@@ -1386,6 +1398,9 @@ export const PosView: React.FC = () => {
       setShippingAgency('MRW');
       setShippingNotes('');
       setPaymentType('CONTADO');
+      setMlDeliveryType('ENVIO');
+      setMlShippingCourier('Zoom');
+      setMlTrackingNumber('');
       setMixtoSplits(createDefaultMixtoSplits());
       setCreditDays(15);
       setCreditDueDate(getDefaultDueDate(15));
@@ -4119,6 +4134,94 @@ export const PosView: React.FC = () => {
                     <p className="text-[10px] text-yellow-800">
                       🔔 La comisión de <strong>{formatUSD(computedMlCommissionUSD)}</strong> se sumará a tu <strong>Deuda a MercadoLibre</strong> para notificarte por WhatsApp.
                     </p>
+                  </div>
+
+                  {/* Modalidad de Entrega / Envío MercadoLibre (Zoom, MRW, Tealca, Domesa o Retiro en Tienda) */}
+                  <div className="pt-2.5 border-t border-yellow-300/90 space-y-2">
+                    <div className="flex items-center justify-between gap-2 text-xs font-bold text-yellow-950">
+                      <span className="flex items-center gap-1.5">
+                        <Truck className="w-3.5 h-3.5 text-yellow-700 shrink-0" />
+                        <span>Entrega / Envío MercadoLibre:</span>
+                      </span>
+                      <span className="text-[10px] font-semibold bg-white/90 text-yellow-900 border border-yellow-300 px-2 py-0.5 rounded">
+                        Se envía al WhatsApp
+                      </span>
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-1.5 bg-yellow-100/80 p-1 rounded-lg">
+                      <button
+                        type="button"
+                        onClick={() => setMlDeliveryType('ENVIO')}
+                        className={`py-1.5 px-2 text-[11px] font-bold rounded-md transition-colors cursor-pointer flex items-center justify-center gap-1.5 ${
+                          mlDeliveryType === 'ENVIO'
+                            ? 'bg-slate-900 text-white shadow-2xs'
+                            : 'text-yellow-950 hover:bg-yellow-200/70'
+                        }`}
+                      >
+                        <Truck className="w-3.5 h-3.5 shrink-0" />
+                        <span>Envío Nacional</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setMlDeliveryType('RETIRO_TIENDA')}
+                        className={`py-1.5 px-2 text-[11px] font-bold rounded-md transition-colors cursor-pointer flex items-center justify-center gap-1.5 ${
+                          mlDeliveryType === 'RETIRO_TIENDA'
+                            ? 'bg-emerald-700 text-white shadow-2xs'
+                            : 'text-yellow-950 hover:bg-yellow-200/70'
+                        }`}
+                      >
+                        <Building2 className="w-3.5 h-3.5 shrink-0" />
+                        <span>Retiro en Tienda</span>
+                      </button>
+                    </div>
+
+                    {mlDeliveryType === 'ENVIO' ? (
+                      <div className="space-y-2 bg-white/90 p-2.5 rounded-lg border border-yellow-300">
+                        <div>
+                          <label className="block text-[10px] font-bold text-slate-700 uppercase mb-1">
+                            ¿Por qué empresa de encomienda se envió?
+                          </label>
+                          <div className="grid grid-cols-4 gap-1.5">
+                            {(['Zoom', 'MRW', 'Tealca', 'Domesa'] as MercadoLibreShippingCourier[]).map(
+                              (courier) => (
+                                <button
+                                  key={courier}
+                                  type="button"
+                                  onClick={() => setMlShippingCourier(courier)}
+                                  className={`py-1.5 px-1.5 text-[11px] font-extrabold rounded-lg border transition-colors cursor-pointer text-center ${
+                                    mlShippingCourier === courier
+                                      ? 'bg-yellow-500 text-slate-950 border-yellow-600 shadow-2xs'
+                                      : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-yellow-50'
+                                  }`}
+                                >
+                                  {courier}
+                                </button>
+                              )
+                            )}
+                          </div>
+                        </div>
+
+                        <div>
+                          <label className="block text-[10px] font-bold text-slate-700 uppercase mb-1">
+                            Número de Guía del Envío ({mlShippingCourier})
+                          </label>
+                          <input
+                            type="text"
+                            value={mlTrackingNumber}
+                            onChange={(e) => setMlTrackingNumber(e.target.value)}
+                            placeholder={`Ej: Guía ${mlShippingCourier} #04829173`}
+                            className="w-full px-2.5 py-1.5 rounded-lg border border-yellow-300 bg-white text-xs font-mono font-bold text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-yellow-500/40"
+                          />
+                          <p className="text-[10px] text-slate-500 mt-1">
+                            Al facturar, la agencia ({mlShippingCourier}) y el número de guía se enviarán automáticamente en el comprobante de WhatsApp del cliente.
+                          </p>
+                        </div>
+                      </div>
+                    ) : (
+                      <div className="p-2.5 rounded-lg bg-emerald-50 border border-emerald-200 text-[11px] text-emerald-900 font-medium">
+                        ✓ Registrado como <strong>Retiro en nuestra Tienda Física</strong>. Se reflejará en la factura y en el mensaje de WhatsApp del cliente.
+                      </div>
+                    )}
                   </div>
                 </div>
               )}

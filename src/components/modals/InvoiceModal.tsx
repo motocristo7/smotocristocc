@@ -538,6 +538,30 @@ export const InvoiceModal: React.FC = () => {
                     </span>
                   </div>
 
+                  {(selectedInvoice.mercadolibreDeliveryType ||
+                    selectedInvoice.mercadolibreShippingCourier ||
+                    selectedInvoice.mercadolibreTrackingNumber) && (
+                    <div className="border-t border-yellow-200/90 pt-1.5 mt-1 space-y-0.5 text-[10px]">
+                      <div className="flex justify-between gap-2 text-yellow-950 font-semibold">
+                        <span>Modalidad de entrega:</span>
+                        <span className="font-bold text-right">
+                          {selectedInvoice.mercadolibreDeliveryType === 'RETIRO_TIENDA'
+                            ? 'Retiro en Tienda Física'
+                            : `Envío por ${selectedInvoice.mercadolibreShippingCourier || 'Encomienda'}`}
+                        </span>
+                      </div>
+                      {selectedInvoice.mercadolibreDeliveryType !== 'RETIRO_TIENDA' &&
+                        selectedInvoice.mercadolibreTrackingNumber && (
+                          <div className="flex justify-between gap-2 text-slate-800">
+                            <span>N° de Guía:</span>
+                            <span className="font-mono font-bold text-slate-950">
+                              {selectedInvoice.mercadolibreTrackingNumber}
+                            </span>
+                          </div>
+                        )}
+                    </div>
+                  )}
+
                   {selectedInvoice.mercadolibreFeeStatus !== 'PAGADO' && (
                     <button
                       type="button"

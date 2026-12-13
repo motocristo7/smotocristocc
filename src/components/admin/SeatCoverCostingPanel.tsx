@@ -28,6 +28,9 @@ import {
   Loader2,
   Image as ImageIcon,
   ZoomIn,
+  Landmark,
+  Store,
+  BookmarkCheck,
 } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
 import {
@@ -37,6 +40,9 @@ import {
   FichaForro,
   FichaForroMaterial,
   OrdenFabricacion,
+  TreasuryAccount,
+  ExpensePaymentCurrency,
+  ExpensePaymentMethod,
   calculateFichaForroBreakdown,
   calculateSuggestedSalePriceFromMargin,
   getInsumoCostoPorConsumoUSD,
@@ -123,6 +129,69 @@ function getLastNDaysBounds(days: number): { start: string; end: string } {
   return { start: toISO(start), end: toISO(now) };
 }
 
+function mapTreasuryAccountToExpensePayment(acc?: TreasuryAccount): {
+  paymentCurrencyType: ExpensePaymentCurrency;
+  paymentMethod: ExpensePaymentMethod;
+} {
+  if (!acc) {
+    return {
+      paymentCurrencyType: 'EFECTIVO_USD',
+      paymentMethod: 'Efectivo en Dólares ($)',
+    };
+  }
+  if (acc.currency === 'USDT') {
+    return {
+      paymentCurrencyType: 'USDT',
+      paymentMethod: 'USDT (Binance Pay)',
+    };
+  }
+  if (acc.currency === 'USD') {
+    return {
+      paymentCurrencyType: 'EFECTIVO_USD',
+      paymentMethod: 'Efectivo en Dólares ($)',
+    };
+  }
+  if (acc.group === 'EFECTIVO') {
+    return {
+      paymentCurrencyType: 'EFECTIVO_BS',
+      paymentMethod: 'Efectivo Bs',
+    };
+  }
+  return {
+    paymentCurrencyType: 'BS',
+    paymentMethod: 'Bolívares (Transferencia / Pago Móvil)',
+  };
+}
+
+function formatTreasuryAccountNative(acc: TreasuryAccount, nativeAmount: number): string {
+  const safe = Number(nativeAmount) || 0;
+  if (acc.currency === 'BS') {
+    return `Bs. ${safe.toLocaleString('es-VE', {
+      minimumFractionDigits: 2,
+      maximumFractionDigits: 2,
+    })}`;
+  }
+  if (acc.currency === 'USDT') {
+    return `${safe.toLocaleString('es-VE', {
+      minimumFractionDigits: 2,
+      maximumFractionDigits: 2,
+    })} USDT`;
+  }
+  return `$${safe.toLocaleString('es-VE', {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  })}`;
+}
+
+function getDefaultTreasuryAccountId(accounts: TreasuryAccount[]): string {
+  if (accounts.length === 0) return '';
+  return (
+    accounts.find((a) => a.currency === 'USD' && a.group === 'EFECTIVO')?.id ||
+    accounts.find((a) => a.currency === 'USD')?.id ||
+    accounts[0].id
+  );
+}
+
 interface FieldHelpSpec {
   description: string;
   example?: string;
@@ -170,8 +239,13 @@ const FIELD_HELP: Record<string, FieldHelpSpec> = {
   },
   ins_proveedor: {
     description:
-      'Nombre de la tienda o distribuidor donde compras este material, para tenerlo a mano cuando necesites reponerlo. Es opcional.',
+      'Nombre de la tienda o distribuidor donde compras este material. Puedes elegir un proveedor guardado o escribir uno nuevo y marcar la casilla para guardarlo para futuras compras.',
     example: 'Textil Centro o Distribuidora El Hilo.',
+  },
+  ins_compra_tesoreria: {
+    description:
+      'Cuando estás ingresando material recién comprado, activa esta opción para elegir de qué cuenta de Tesorería salió el dinero. Se creará automáticamente el registro en Gastos del Negocio y se descontará el saldo de esa cuenta.',
+    example: 'Si pagaste $120 de la Caja Efectivo USD o de Banco Banesco Bs, selecciónala aquí.',
   },
   ins_foto: {
     description:
@@ -188,6 +262,14 @@ const FIELD_HELP: Record<string, FieldHelpSpec> = {
     description:
       'Escribe cuánto material nuevo llegó al taller para sumarlo a tu existencia actual.',
     example: 'Si compraste 25 metros de semicuero escribe 25. Si compraste 2 conos de hilo escribe 2.',
+  },
+  restock_proveedor: {
+    description:
+      'Selecciona el proveedor a quien compraste este material o escribe uno nuevo y guárdalo para futuras reposiciones.',
+  },
+  restock_tesoreria: {
+    description:
+      'Elige la cuenta de Tesorería desde la cual se pagó esta compra. Al confirmar, se registrará automáticamente en Gastos del Negocio y se descontará de la cuenta seleccionada.',
   },
 
   // Modal 3: Ficha Técnica (Receta de Modelo)
@@ -289,6 +371,7 @@ const INSUMO_HELP_KEYS = [
   'ins_stock',
   'ins_stock_min',
   'ins_proveedor',
+  'ins_compra_tesoreria',
 ];
 
 const FICHA_HELP_KEYS = [
@@ -456,6 +539,13 @@ export const SeatCoverCostingPanel: React.FC = () => {
     products,
     technicians,
     settings,
+    treasuryAccounts,
+    initializeDefaultTreasuryAccounts,
+    addExpense,
+    suppliers,
+    materialSuppliers,
+    addMaterialSupplier,
+    deleteMaterialSupplier,
     addInsumo,
     updateInsumo,
     adjustInsumoStock,
@@ -527,6 +617,13 @@ export const SeatCoverCostingPanel: React.FC = () => {
   const [insStock, setInsStock] = useState('0');
   const [insStockMin, setInsStockMin] = useState('');
   const [insProveedor, setInsProveedor] = useState('');
+  const [insSaveSupplier, setInsSaveSupplier] = useState(true);
+  const [insRecordExpense, setInsRecordExpense] = useState(true);
+  const [insExpenseDate, setInsExpenseDate] = useState(getLocalTodayISO());
+  const [insTreasuryAccountId, setInsTreasuryAccountId] = useState('');
+  const [insExpenseTotalUSD, setInsExpenseTotalUSD] = useState('');
+  const [insExpenseTotalManual, setInsExpenseTotalManual] = useState(false);
+  const [insExpenseReference, setInsExpenseReference] = useState('');
   const [insImagenUrl, setInsImagenUrl] = useState('');
   const [insPhotoUploading, setInsPhotoUploading] = useState(false);
   const [insPhotoError, setInsPhotoError] = useState<string | null>(null);
@@ -550,6 +647,15 @@ export const SeatCoverCostingPanel: React.FC = () => {
   const [restockTarget, setRestockTarget] = useState<Insumo | null>(null);
   const [restockUnits, setRestockUnits] = useState('1');
   const [restockMode, setRestockMode] = useState<'compra' | 'consumo'>('compra');
+  const [restockProveedor, setRestockProveedor] = useState('');
+  const [restockSaveSupplier, setRestockSaveSupplier] = useState(true);
+  const [restockRecordExpense, setRestockRecordExpense] = useState(true);
+  const [restockDate, setRestockDate] = useState(getLocalTodayISO());
+  const [restockTreasuryAccountId, setRestockTreasuryAccountId] = useState('');
+  const [restockTotalUSD, setRestockTotalUSD] = useState('');
+  const [restockTotalManual, setRestockTotalManual] = useState(false);
+  const [restockUpdateUnitCost, setRestockUpdateUnitCost] = useState(false);
+  const [restockReference, setRestockReference] = useState('');
 
   // ==================== FICHA FORRO MODAL STATE ====================
   const [isFichaModalOpen, setIsFichaModalOpen] = useState(false);
@@ -625,6 +731,29 @@ export const SeatCoverCostingPanel: React.FC = () => {
     () => new Map(insumosForros.map((i) => [i.id, i])),
     [insumosForros]
   );
+
+  // Saved & known material suppliers for dropdown selection
+  const savedMaterialSupplierSet = useMemo(
+    () => new Set(materialSuppliers.map((s) => s.trim().toLowerCase())),
+    [materialSuppliers]
+  );
+
+  const supplierChoices = useMemo(() => {
+    const result: string[] = [];
+    const seen = new Set<string>();
+    const addChoice = (raw?: string) => {
+      const cleaned = (raw || '').trim().replace(/\s+/g, ' ');
+      if (!cleaned) return;
+      const key = cleaned.toLowerCase();
+      if (seen.has(key)) return;
+      seen.add(key);
+      result.push(cleaned);
+    };
+    materialSuppliers.forEach(addChoice);
+    suppliers.forEach((s) => addChoice(s.name));
+    insumosForros.forEach((i) => addChoice(i.proveedor));
+    return result.sort((a, b) => a.localeCompare(b, 'es', { sensitivity: 'base' }));
+  }, [materialSuppliers, suppliers, insumosForros]);
 
   // Map how many fichas use each insumo
   const insumoUsageCount = useMemo(() => {
@@ -856,6 +985,30 @@ export const SeatCoverCostingPanel: React.FC = () => {
   }, [ordenesFabricacionForros, fichasForros, searchTerm]);
 
   // ==================== INSUMO HANDLERS ====================
+  const computeSuggestedInsExpenseUSD = (
+    stockStr: string,
+    rendStr: string,
+    costStr: string
+  ): string => {
+    const stockVal = Math.max(0, parseFloat(stockStr) || 0);
+    const rendVal = Math.max(0.0001, parseFloat(rendStr) || 1);
+    const costVal = Math.max(0, parseFloat(costStr) || 0);
+    const total = Math.round((stockVal / rendVal) * costVal * 100) / 100;
+    return total > 0 ? total.toFixed(2) : '';
+  };
+
+  const computeSuggestedRestockUSD = (
+    ins: Insumo,
+    unitsStr: string,
+    mode: 'compra' | 'consumo'
+  ): string => {
+    const rawQty = Math.max(0, parseFloat(unitsStr) || 0);
+    const purchaseUnits =
+      mode === 'compra' ? rawQty : rawQty / Math.max(0.0001, ins.rendimientoPorUnidad || 1);
+    const total = Math.round(purchaseUnits * (ins.costoUnitarioUSD || 0) * 100) / 100;
+    return total > 0 ? total.toFixed(2) : '';
+  };
+
   const openCreateInsumoModal = (defaultCat: InsumoCategoria = 'semicuero') => {
     const preset = CATEGORIA_DEFAULTS[defaultCat];
     setEditingInsumo(null);
@@ -867,6 +1020,13 @@ export const SeatCoverCostingPanel: React.FC = () => {
     setInsStock('0');
     setInsStockMin('');
     setInsProveedor('');
+    setInsSaveSupplier(true);
+    setInsRecordExpense(true);
+    setInsExpenseDate(getLocalTodayISO());
+    setInsTreasuryAccountId(getDefaultTreasuryAccountId(treasuryAccounts));
+    setInsExpenseTotalUSD('');
+    setInsExpenseTotalManual(false);
+    setInsExpenseReference('');
     setInsImagenUrl('');
     setInsPhotoError(null);
     setShowInsPhotoLinkBox(false);
@@ -884,6 +1044,13 @@ export const SeatCoverCostingPanel: React.FC = () => {
     setInsStock(String(ins.stockDisponible ?? 0));
     setInsStockMin(ins.stockMinimo !== undefined ? String(ins.stockMinimo) : '');
     setInsProveedor(ins.proveedor || '');
+    setInsSaveSupplier(true);
+    setInsRecordExpense(false);
+    setInsExpenseDate(getLocalTodayISO());
+    setInsTreasuryAccountId(getDefaultTreasuryAccountId(treasuryAccounts));
+    setInsExpenseTotalUSD('');
+    setInsExpenseTotalManual(false);
+    setInsExpenseReference('');
     setInsImagenUrl(ins.imagenUrl || '');
     setInsPhotoError(null);
     setShowInsPhotoLinkBox(false);
@@ -942,14 +1109,20 @@ export const SeatCoverCostingPanel: React.FC = () => {
       const preset = CATEGORIA_DEFAULTS[nextCat];
       setInsUnidad(preset.unidad);
       setInsRendimiento(preset.rendimiento);
+      if (!insExpenseTotalManual) {
+        setInsExpenseTotalUSD(computeSuggestedInsExpenseUSD(insStock, preset.rendimiento, insCosto));
+      }
     }
   };
 
   const handleUnidadChange = (nextUnidad: InsumoUnidad) => {
     setInsUnidad(nextUnidad);
     if (!editingInsumo) {
-      if (nextUnidad === 'cono') setInsRendimiento('1500');
-      else setInsRendimiento('1');
+      const nextRend = nextUnidad === 'cono' ? '1500' : '1';
+      setInsRendimiento(nextRend);
+      if (!insExpenseTotalManual) {
+        setInsExpenseTotalUSD(computeSuggestedInsExpenseUSD(insStock, nextRend, insCosto));
+      }
     }
   };
 
@@ -961,6 +1134,7 @@ export const SeatCoverCostingPanel: React.FC = () => {
     const stock = Math.max(0, parseFloat(insStock) || 0);
     const stockMin = insStockMin.trim() ? Math.max(0, parseFloat(insStockMin) || 0) : undefined;
     const cleanImg = insImagenUrl.trim();
+    const rawProveedor = insProveedor.trim().replace(/\s+/g, ' ');
 
     if (!nombre) {
       showToast('Ingresa el nombre de la materia prima.', 'error');
@@ -975,6 +1149,23 @@ export const SeatCoverCostingPanel: React.FC = () => {
       return;
     }
 
+    const parsedExpenseUSD = Math.round((parseFloat(insExpenseTotalUSD) || 0) * 100) / 100;
+    if (!editingInsumo && insRecordExpense && (!Number.isFinite(parsedExpenseUSD) || parsedExpenseUSD <= 0)) {
+      showToast(
+        'Ingresa la existencia inicial comprada o un monto mayor a $0 para registrar el gasto en Tesorería (o desmarca la casilla de gasto).',
+        'error'
+      );
+      return;
+    }
+
+    let finalProveedor = rawProveedor;
+    let supplierSavedNow = false;
+    if (rawProveedor && insSaveSupplier) {
+      const supRes = addMaterialSupplier(rawProveedor);
+      finalProveedor = supRes.supplier || rawProveedor;
+      supplierSavedNow = supRes.added;
+    }
+
     if (editingInsumo) {
       const res = updateInsumo(editingInsumo.id, {
         nombre,
@@ -984,7 +1175,7 @@ export const SeatCoverCostingPanel: React.FC = () => {
         costoUnitarioUSD: costo,
         stockDisponible: stock,
         stockMinimo: stockMin,
-        proveedor: insProveedor.trim() || undefined,
+        proveedor: finalProveedor || undefined,
         imagenUrl: cleanImg,
       });
       if (res) {
@@ -994,12 +1185,12 @@ export const SeatCoverCostingPanel: React.FC = () => {
                 res.recalculatedFichasCount === 1
                   ? 'modelo recalculado'
                   : 'modelos recalculados'
-              } automáticamente.`
-            : `Materia prima "${nombre}" actualizada.`;
+              } automáticamente.${supplierSavedNow ? ` · Proveedor "${finalProveedor}" guardado.` : ''}`
+            : `Materia prima "${nombre}" actualizada.${supplierSavedNow ? ` · Proveedor "${finalProveedor}" guardado.` : ''}`;
         showToast(msg, 'success');
       }
     } else {
-      addInsumo({
+      const createdInsumo = addInsumo({
         nombre,
         categoria: insCategoria,
         unidad: insUnidad,
@@ -1007,10 +1198,51 @@ export const SeatCoverCostingPanel: React.FC = () => {
         costoUnitarioUSD: costo,
         stockDisponible: stock,
         stockMinimo: stockMin,
-        proveedor: insProveedor.trim() || undefined,
+        proveedor: finalProveedor || undefined,
         imagenUrl: cleanImg || undefined,
       });
-      showToast(`"${nombre}" agregado al catálogo de materia prima.`, 'success');
+
+      let expenseSummary = '';
+      if (insRecordExpense && parsedExpenseUSD > 0) {
+        const availableAccounts =
+          treasuryAccounts.length > 0 ? treasuryAccounts : initializeDefaultTreasuryAccounts();
+        const selectedAcc =
+          availableAccounts.find((a) => a.id === insTreasuryAccountId) ||
+          availableAccounts.find((a) => a.id === getDefaultTreasuryAccountId(availableAccounts)) ||
+          availableAccounts[0];
+        const { paymentCurrencyType, paymentMethod } =
+          mapTreasuryAccountToExpensePayment(selectedAcc);
+        const activeRate = bcvRate > 0 ? bcvRate : 1;
+        const unitLabel = getInsumoConsumoUnitLabel(createdInsumo);
+        const qtyDesc = stock > 0 ? ` (${formatQty(stock)} ${unitLabel})` : '';
+        const newExpense = addExpense({
+          date: insExpenseDate || getLocalTodayISO(),
+          category: 'Compra Materia Prima (Tapicería)',
+          description: `Compra materia prima: ${nombre}${qtyDesc}`,
+          beneficiary: finalProveedor || undefined,
+          amountUSD: parsedExpenseUSD,
+          amountBs: Math.round(parsedExpenseUSD * activeRate * 100) / 100,
+          bcvRate: activeRate,
+          paymentCurrencyType,
+          paymentMethod,
+          reference: insExpenseReference.trim() || undefined,
+          notes: `Ingreso inicial desde Tapicería de Asientos${
+            finalProveedor ? ` · Proveedor: ${finalProveedor}` : ''
+          }`,
+          treasuryAccountId: selectedAcc?.id,
+          deductFromTreasury: true,
+        });
+        expenseSummary = ` · Gasto ${newExpense.expenseNumber} (${formatUSD(
+          newExpense.amountUSD
+        )}) descontado de ${selectedAcc?.name || 'Tesorería'}`;
+      }
+
+      showToast(
+        `"${nombre}" agregado al catálogo${expenseSummary}${
+          supplierSavedNow ? ` · Proveedor "${finalProveedor}" guardado` : ''
+        }.`,
+        'success'
+      );
     }
 
     setIsInsumoModalOpen(false);
@@ -1045,9 +1277,19 @@ export const SeatCoverCostingPanel: React.FC = () => {
   };
 
   const openRestockModal = (ins: Insumo) => {
+    const initialUnits = ins.unidad === 'metro' ? '25' : ins.unidad === 'cono' ? '1' : '50';
     setRestockTarget(ins);
-    setRestockUnits(ins.unidad === 'metro' ? '25' : ins.unidad === 'cono' ? '1' : '50');
+    setRestockUnits(initialUnits);
     setRestockMode('compra');
+    setRestockProveedor(ins.proveedor || '');
+    setRestockSaveSupplier(true);
+    setRestockRecordExpense(true);
+    setRestockDate(getLocalTodayISO());
+    setRestockTreasuryAccountId(getDefaultTreasuryAccountId(treasuryAccounts));
+    setRestockTotalUSD(computeSuggestedRestockUSD(ins, initialUnits, 'compra'));
+    setRestockTotalManual(false);
+    setRestockUpdateUnitCost(false);
+    setRestockReference('');
   };
 
   const handleConfirmRestock = (e: React.FormEvent) => {
@@ -1058,15 +1300,96 @@ export const SeatCoverCostingPanel: React.FC = () => {
       showToast('Ingresa una cantidad mayor a 0.', 'error');
       return;
     }
+    const parsedTotalUSD = Math.round((parseFloat(restockTotalUSD) || 0) * 100) / 100;
+    if (restockRecordExpense && (!Number.isFinite(parsedTotalUSD) || parsedTotalUSD <= 0)) {
+      showToast(
+        'Ingresa el monto total de la compra en USD mayor a $0 para registrarlo en Gastos y Tesorería (o desmarca la casilla de gasto).',
+        'error'
+      );
+      return;
+    }
+
+    const rawProveedor = restockProveedor.trim().replace(/\s+/g, ' ');
+    let finalProveedor = rawProveedor;
+    let supplierSavedNow = false;
+    if (rawProveedor && restockSaveSupplier) {
+      const supRes = addMaterialSupplier(rawProveedor);
+      finalProveedor = supRes.supplier || rawProveedor;
+      supplierSavedNow = supRes.added;
+    }
+
     const deltaConsumo =
       restockMode === 'compra' ? rawQty * restockTarget.rendimientoPorUnidad : rawQty;
+    const purchaseUnits =
+      restockMode === 'compra'
+        ? rawQty
+        : rawQty / Math.max(0.0001, restockTarget.rendimientoPorUnidad || 1);
+    const impliedUnitCost =
+      purchaseUnits > 0 ? Math.round((parsedTotalUSD / purchaseUnits) * 10000) / 10000 : restockTarget.costoUnitarioUSD;
+
     const updated = adjustInsumoStock(restockTarget.id, deltaConsumo);
+    if (
+      updated &&
+      ((finalProveedor && finalProveedor !== (restockTarget.proveedor || '')) ||
+        (restockUpdateUnitCost && parsedTotalUSD > 0 && purchaseUnits > 0))
+    ) {
+      updateInsumo(restockTarget.id, {
+        ...(finalProveedor ? { proveedor: finalProveedor } : {}),
+        ...(restockUpdateUnitCost && parsedTotalUSD > 0 && purchaseUnits > 0
+          ? { costoUnitarioUSD: impliedUnitCost }
+          : {}),
+      });
+    }
+
+    let expenseSummary = '';
+    if (restockRecordExpense && parsedTotalUSD > 0) {
+      const availableAccounts =
+        treasuryAccounts.length > 0 ? treasuryAccounts : initializeDefaultTreasuryAccounts();
+      const selectedAcc =
+        availableAccounts.find((a) => a.id === restockTreasuryAccountId) ||
+        availableAccounts.find((a) => a.id === getDefaultTreasuryAccountId(availableAccounts)) ||
+        availableAccounts[0];
+      const { paymentCurrencyType, paymentMethod } =
+        mapTreasuryAccountToExpensePayment(selectedAcc);
+      const activeRate = bcvRate > 0 ? bcvRate : 1;
+      const unitLbl = getInsumoConsumoUnitLabel(restockTarget);
+      const buyLabel =
+        restockMode === 'compra'
+          ? `${formatQty(rawQty)} ${UNIDAD_LABELS[restockTarget.unidad].toLowerCase()}${
+              rawQty === 1 ? '' : 's'
+            }`
+          : `${formatQty(deltaConsumo)} ${unitLbl}`;
+
+      const newExpense = addExpense({
+        date: restockDate || getLocalTodayISO(),
+        category: 'Compra Materia Prima (Tapicería)',
+        description: `Compra materia prima: ${restockTarget.nombre} (${buyLabel})`,
+        beneficiary: finalProveedor || undefined,
+        amountUSD: parsedTotalUSD,
+        amountBs: Math.round(parsedTotalUSD * activeRate * 100) / 100,
+        bcvRate: activeRate,
+        paymentCurrencyType,
+        paymentMethod,
+        reference: restockReference.trim() || undefined,
+        notes: `Reposición de materia prima (+${formatQty(deltaConsumo)} ${unitLbl})${
+          finalProveedor ? ` · Proveedor: ${finalProveedor}` : ''
+        }`,
+        treasuryAccountId: selectedAcc?.id,
+        deductFromTreasury: true,
+      });
+      expenseSummary = ` · Gasto ${newExpense.expenseNumber} (${formatUSD(
+        newExpense.amountUSD
+      )}) descontado de ${selectedAcc?.name || 'Tesorería'}`;
+    }
+
     if (updated) {
       const unitLbl = getInsumoConsumoUnitLabel(restockTarget);
       showToast(
         `Stock de "${restockTarget.nombre}" repuesto (+${formatQty(
           deltaConsumo
-        )} ${unitLbl}) · Disponible: ${formatQty(updated.stockDisponible || 0)} ${unitLbl}.`,
+        )} ${unitLbl}) · Disponible: ${formatQty(updated.stockDisponible || 0)} ${unitLbl}${expenseSummary}${
+          supplierSavedNow ? ` · Proveedor "${finalProveedor}" guardado` : ''
+        }.`,
         'success'
       );
     }
@@ -3089,7 +3412,15 @@ export const SeatCoverCostingPanel: React.FC = () => {
                     min="0.01"
                     required
                     value={insRendimiento}
-                    onChange={(e) => setInsRendimiento(e.target.value)}
+                    onChange={(e) => {
+                      const nextRend = e.target.value;
+                      setInsRendimiento(nextRend);
+                      if (!editingInsumo && !insExpenseTotalManual) {
+                        setInsExpenseTotalUSD(
+                          computeSuggestedInsExpenseUSD(insStock, nextRend, insCosto)
+                        );
+                      }
+                    }}
                     placeholder={insUnidad === 'cono' ? '1500' : '1'}
                     className="w-full px-3 py-2 text-sm font-mono tabular-nums border border-slate-300 rounded-lg focus:outline-none focus:border-slate-500"
                   />
@@ -3108,14 +3439,22 @@ export const SeatCoverCostingPanel: React.FC = () => {
                     min="0"
                     required
                     value={insCosto}
-                    onChange={(e) => setInsCosto(e.target.value)}
+                    onChange={(e) => {
+                      const nextCosto = e.target.value;
+                      setInsCosto(nextCosto);
+                      if (!editingInsumo && !insExpenseTotalManual) {
+                        setInsExpenseTotalUSD(
+                          computeSuggestedInsExpenseUSD(insStock, insRendimiento, nextCosto)
+                        );
+                      }
+                    }}
                     placeholder="0.00"
                     className="w-full px-3 py-2 text-sm font-mono tabular-nums border border-slate-300 rounded-lg focus:outline-none focus:border-slate-500"
                   />
                 </div>
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <FieldLabelHelp
                     helpKey="ins_stock"
@@ -3131,7 +3470,15 @@ export const SeatCoverCostingPanel: React.FC = () => {
                     step="0.01"
                     min="0"
                     value={insStock}
-                    onChange={(e) => setInsStock(e.target.value)}
+                    onChange={(e) => {
+                      const nextStock = e.target.value;
+                      setInsStock(nextStock);
+                      if (!editingInsumo && !insExpenseTotalManual) {
+                        setInsExpenseTotalUSD(
+                          computeSuggestedInsExpenseUSD(nextStock, insRendimiento, insCosto)
+                        );
+                      }
+                    }}
                     placeholder="0"
                     className="w-full px-3 py-2 text-sm font-mono tabular-nums border border-slate-300 rounded-lg focus:outline-none focus:border-slate-500"
                   />
@@ -3153,22 +3500,262 @@ export const SeatCoverCostingPanel: React.FC = () => {
                     className="w-full px-3 py-2 text-sm font-mono tabular-nums border border-slate-300 rounded-lg focus:outline-none focus:border-slate-500"
                   />
                 </div>
-                <div>
-                  <FieldLabelHelp
-                    helpKey="ins_proveedor"
-                    label="Proveedor (opc.)"
-                    openMap={openHelpMap}
-                    onToggle={toggleHelpKey}
-                  />
+              </div>
+
+              {/* Proveedor con lista guardada y opción de guardar */}
+              <div className="bg-slate-50 border border-slate-200 rounded-xl p-3.5 space-y-2.5">
+                <FieldLabelHelp
+                  helpKey="ins_proveedor"
+                  label={
+                    <span className="inline-flex items-center gap-1.5">
+                      <Store className="w-3.5 h-3.5 text-slate-600" />
+                      <span>Proveedor a quien se compró (opcional)</span>
+                    </span>
+                  }
+                  openMap={openHelpMap}
+                  onToggle={toggleHelpKey}
+                />
+
+                {supplierChoices.length > 0 && (
+                  <select
+                    value={
+                      supplierChoices.find(
+                        (s) => s.toLowerCase() === insProveedor.trim().toLowerCase()
+                      ) || ''
+                    }
+                    onChange={(e) => setInsProveedor(e.target.value)}
+                    className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg bg-white text-slate-800 focus:outline-none focus:border-slate-500"
+                  >
+                    <option value="">-- Seleccionar proveedor guardado o escribir nuevo --</option>
+                    {supplierChoices.map((supName) => (
+                      <option key={supName} value={supName}>
+                        {supName}
+                      </option>
+                    ))}
+                  </select>
+                )}
+
+                <div className="flex items-center gap-2">
                   <input
                     type="text"
                     value={insProveedor}
                     onChange={(e) => setInsProveedor(e.target.value)}
-                    placeholder="Ej: Textil Centro"
-                    className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:border-slate-500"
+                    placeholder="Ej: Textil Centro, Distribuidora El Hilo..."
+                    className="flex-1 min-w-0 px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white focus:outline-none focus:border-slate-500"
                   />
+                  {insProveedor.trim() &&
+                    !savedMaterialSupplierSet.has(insProveedor.trim().toLowerCase()) && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const res = addMaterialSupplier(insProveedor);
+                          if (res.supplier) {
+                            setInsProveedor(res.supplier);
+                            showToast(
+                              `Proveedor "${res.supplier}" guardado para futuras compras.`,
+                              'success'
+                            );
+                          }
+                        }}
+                        className="px-2.5 py-2 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold whitespace-nowrap shrink-0"
+                      >
+                        Guardar ahora
+                      </button>
+                    )}
                 </div>
+
+                {insProveedor.trim() &&
+                  (savedMaterialSupplierSet.has(insProveedor.trim().toLowerCase()) ? (
+                    <div className="flex items-center justify-between gap-2 text-[11px] text-emerald-700">
+                      <span className="inline-flex items-center gap-1 font-medium">
+                        <BookmarkCheck className="w-3.5 h-3.5" />
+                        Proveedor guardado para futuras compras
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => deleteMaterialSupplier(insProveedor.trim())}
+                        className="text-slate-500 hover:text-red-600 underline"
+                      >
+                        Quitar de guardados
+                      </button>
+                    </div>
+                  ) : (
+                    <label className="flex items-center gap-2 text-xs text-slate-700 cursor-pointer select-none">
+                      <input
+                        type="checkbox"
+                        checked={insSaveSupplier}
+                        onChange={(e) => setInsSaveSupplier(e.target.checked)}
+                        className="rounded border-slate-300 text-slate-900 focus:ring-slate-500"
+                      />
+                      <span>Guardar este proveedor para futuras compras</span>
+                    </label>
+                  ))}
               </div>
+
+              {/* Registro de gasto y descuento en Tesorería al ingresar nueva materia prima */}
+              {!editingInsumo && (
+                <div className="bg-emerald-50/70 border border-emerald-200 rounded-xl p-3.5 space-y-3">
+                  <div className="flex items-start justify-between gap-2">
+                    <label className="flex items-start gap-2.5 cursor-pointer flex-1 min-w-0">
+                      <input
+                        type="checkbox"
+                        checked={insRecordExpense}
+                        onChange={(e) => {
+                          const checked = e.target.checked;
+                          setInsRecordExpense(checked);
+                          if (checked && !insTreasuryAccountId && treasuryAccounts.length > 0) {
+                            setInsTreasuryAccountId(getDefaultTreasuryAccountId(treasuryAccounts));
+                          }
+                        }}
+                        className="mt-0.5 rounded border-emerald-400 text-emerald-700 focus:ring-emerald-500"
+                      />
+                      <div className="min-w-0">
+                        <span className="text-xs font-bold text-slate-900 flex items-center gap-1.5">
+                          <Landmark className="w-3.5 h-3.5 text-emerald-700 shrink-0" />
+                          <span>Registrar en Gastos del Negocio y descontar de Tesorería</span>
+                        </span>
+                        <span className="text-[11px] text-slate-600 block mt-0.5">
+                          Selecciona de qué cuenta salió el dinero para descontar el saldo y anotar el gasto.
+                        </span>
+                      </div>
+                    </label>
+                    <FieldLabelHelp
+                      helpKey="ins_compra_tesoreria"
+                      label=""
+                      openMap={openHelpMap}
+                      onToggle={toggleHelpKey}
+                      compact
+                    />
+                  </div>
+
+                  {insRecordExpense && (
+                    <div className="space-y-2.5 pt-1 border-t border-emerald-200/80">
+                      {treasuryAccounts.length === 0 ? (
+                        <div className="flex flex-wrap items-center justify-between gap-2 bg-white border border-emerald-200 rounded-lg p-2.5 text-[11px] text-slate-700">
+                          <span>
+                            Al guardar se crearán tus cuentas base de Tesorería automáticamente.
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const created = initializeDefaultTreasuryAccounts();
+                              if (created.length > 0) {
+                                setInsTreasuryAccountId(getDefaultTreasuryAccountId(created));
+                              }
+                            }}
+                            className="px-2.5 py-1 rounded-lg bg-slate-900 text-white font-semibold shrink-0"
+                          >
+                            Inicializar cuentas
+                          </button>
+                        </div>
+                      ) : (
+                        <div>
+                          <label className="block text-[11px] font-bold text-slate-700 mb-1">
+                            ¿De qué cuenta se gastó? *
+                          </label>
+                          <select
+                            value={insTreasuryAccountId}
+                            onChange={(e) => setInsTreasuryAccountId(e.target.value)}
+                            className="w-full px-3 py-2 text-xs font-medium bg-white border border-emerald-300 rounded-lg text-slate-900 focus:outline-none focus:border-emerald-500"
+                          >
+                            {treasuryAccounts.map((acc) => (
+                              <option key={acc.id} value={acc.id}>
+                                {acc.name} — Disp.:{' '}
+                                {formatTreasuryAccountNative(acc, Number(acc.nativeBalance) || 0)}
+                                {acc.currency === 'BS' && bcvRate > 0
+                                  ? ` (${formatUSD((Number(acc.nativeBalance) || 0) / bcvRate)})`
+                                  : ''}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                      )}
+
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                        <div>
+                          <label className="block text-[11px] font-semibold text-slate-700 mb-1">
+                            Total pagado (USD) *
+                          </label>
+                          <input
+                            type="number"
+                            step="0.01"
+                            min="0"
+                            value={insExpenseTotalUSD}
+                            onChange={(e) => {
+                              setInsExpenseTotalUSD(e.target.value);
+                              setInsExpenseTotalManual(true);
+                            }}
+                            placeholder="0.00"
+                            className="w-full px-2.5 py-1.5 text-xs font-mono tabular-nums bg-white border border-emerald-300 rounded-lg focus:outline-none focus:border-emerald-500"
+                          />
+                          {bcvRate > 0 && (parseFloat(insExpenseTotalUSD) || 0) > 0 && (
+                            <p className="text-[10px] text-slate-500 font-mono tabular-nums mt-0.5">
+                              {formatBs(parseFloat(insExpenseTotalUSD) || 0, bcvRate)}
+                            </p>
+                          )}
+                        </div>
+                        <div>
+                          <label className="block text-[11px] font-semibold text-slate-700 mb-1">
+                            Fecha de compra
+                          </label>
+                          <input
+                            type="date"
+                            value={insExpenseDate}
+                            onChange={(e) => setInsExpenseDate(e.target.value)}
+                            className="w-full px-2.5 py-1.5 text-xs bg-white border border-emerald-300 rounded-lg focus:outline-none focus:border-emerald-500"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[11px] font-semibold text-slate-700 mb-1">
+                            Ref. / Factura (opc.)
+                          </label>
+                          <input
+                            type="text"
+                            value={insExpenseReference}
+                            onChange={(e) => setInsExpenseReference(e.target.value)}
+                            placeholder="Ej: 045812"
+                            className="w-full px-2.5 py-1.5 text-xs bg-white border border-emerald-300 rounded-lg focus:outline-none focus:border-emerald-500"
+                          />
+                        </div>
+                      </div>
+
+                      {(() => {
+                        const selectedAcc = treasuryAccounts.find(
+                          (a) => a.id === insTreasuryAccountId
+                        );
+                        const spendUSD = parseFloat(insExpenseTotalUSD) || 0;
+                        if (!selectedAcc || spendUSD <= 0) {
+                          return (
+                            <p className="text-[11px] text-slate-600 leading-snug">
+                              Ingresa la existencia comprada o el monto total pagado en USD. Si solo
+                              estás catalogando sin compra hoy, desmarca la casilla superior.
+                            </p>
+                          );
+                        }
+                        const deltaNative =
+                          selectedAcc.currency === 'BS'
+                            ? spendUSD * (bcvRate > 0 ? bcvRate : 1)
+                            : spendUSD;
+                        const projected = (Number(selectedAcc.nativeBalance) || 0) - deltaNative;
+                        return (
+                          <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] bg-white border border-emerald-200 rounded-lg px-2.5 py-1.5">
+                            <span className="text-slate-600">
+                              Saldo estimado en <strong>{selectedAcc.name}</strong>:
+                            </span>
+                            <span
+                              className={`font-mono font-bold tabular-nums ${
+                                projected < 0 ? 'text-rose-600' : 'text-emerald-700'
+                              }`}
+                            >
+                              {formatTreasuryAccountNative(selectedAcc, projected)}
+                            </span>
+                          </div>
+                        );
+                      })()}
+                    </div>
+                  )}
+                </div>
+              )}
 
               {/* Live Cost-per-Consumption Preview */}
               <div className="bg-slate-50 border border-slate-200 rounded-lg px-3.5 py-2.5 flex items-center justify-between text-xs">
@@ -3223,21 +3810,23 @@ export const SeatCoverCostingPanel: React.FC = () => {
       {/* ==================== MODAL: REPONER STOCK DE MATERIA PRIMA ==================== */}
       {restockTarget && (
         <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-[1px] flex items-center justify-center p-4">
-          <div className="bg-white border border-slate-200 rounded-2xl w-full max-w-sm shadow-xl overflow-hidden">
-            <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between">
+          <div className="bg-white border border-slate-200 rounded-2xl w-full max-w-lg max-h-[92vh] shadow-xl flex flex-col overflow-hidden">
+            <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between shrink-0">
               <div>
-                <h3 className="text-sm font-bold text-slate-900">Reponer Stock</h3>
+                <h3 className="text-sm font-bold text-slate-900">
+                  Ingresar Compra / Reponer Stock
+                </h3>
                 <p className="text-xs text-slate-500">{restockTarget.nombre}</p>
               </div>
               <button
                 type="button"
                 onClick={() => setRestockTarget(null)}
-                className="p-1 rounded-lg text-slate-400 hover:text-slate-700"
+                className="p-1 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100"
               >
                 <X className="w-4 h-4" />
               </button>
             </div>
-            <form onSubmit={handleConfirmRestock} className="p-5 space-y-4">
+            <form onSubmit={handleConfirmRestock} className="flex-1 overflow-y-auto p-5 space-y-4">
               {restockTarget.rendimientoPorUnidad > 1 && (
                 <div>
                   <FieldLabelHelp
@@ -3249,7 +3838,14 @@ export const SeatCoverCostingPanel: React.FC = () => {
                   <div className="inline-flex w-full bg-slate-100 p-1 rounded-lg text-xs">
                     <button
                       type="button"
-                      onClick={() => setRestockMode('compra')}
+                      onClick={() => {
+                        setRestockMode('compra');
+                        if (!restockTotalManual) {
+                          setRestockTotalUSD(
+                            computeSuggestedRestockUSD(restockTarget, restockUnits, 'compra')
+                          );
+                        }
+                      }}
                       className={`flex-1 py-1.5 rounded-md font-semibold ${
                         restockMode === 'compra'
                           ? 'bg-white text-slate-900 shadow-xs'
@@ -3262,7 +3858,14 @@ export const SeatCoverCostingPanel: React.FC = () => {
                     </button>
                     <button
                       type="button"
-                      onClick={() => setRestockMode('consumo')}
+                      onClick={() => {
+                        setRestockMode('consumo');
+                        if (!restockTotalManual) {
+                          setRestockTotalUSD(
+                            computeSuggestedRestockUSD(restockTarget, restockUnits, 'consumo')
+                          );
+                        }
+                      }}
                       className={`flex-1 py-1.5 rounded-md font-semibold ${
                         restockMode === 'consumo'
                           ? 'bg-white text-slate-900 shadow-xs'
@@ -3278,7 +3881,7 @@ export const SeatCoverCostingPanel: React.FC = () => {
               <div>
                 <FieldLabelHelp
                   helpKey="restock_cantidad"
-                  label={`Cantidad a sumar (${
+                  label={`Cantidad comprada / a sumar (${
                     restockMode === 'compra'
                       ? `${UNIDAD_LABELS[restockTarget.unidad]}s`
                       : getInsumoConsumoUnitLabel(restockTarget)
@@ -3293,7 +3896,15 @@ export const SeatCoverCostingPanel: React.FC = () => {
                   required
                   autoFocus
                   value={restockUnits}
-                  onChange={(e) => setRestockUnits(e.target.value)}
+                  onChange={(e) => {
+                    const nextUnits = e.target.value;
+                    setRestockUnits(nextUnits);
+                    if (!restockTotalManual) {
+                      setRestockTotalUSD(
+                        computeSuggestedRestockUSD(restockTarget, nextUnits, restockMode)
+                      );
+                    }
+                  }}
                   className="w-full px-3 py-2 text-sm font-mono tabular-nums border border-slate-300 rounded-lg focus:outline-none focus:border-slate-500"
                 />
               </div>
@@ -3320,7 +3931,290 @@ export const SeatCoverCostingPanel: React.FC = () => {
                 </div>
               </div>
 
-              <div className="flex items-center justify-end gap-2">
+              {/* Proveedor del material comprado + guardar para futuras compras */}
+              <div className="bg-slate-50 border border-slate-200 rounded-xl p-3.5 space-y-2.5">
+                <FieldLabelHelp
+                  helpKey="restock_proveedor"
+                  label={
+                    <span className="inline-flex items-center gap-1.5">
+                      <Store className="w-3.5 h-3.5 text-slate-600" />
+                      <span>Proveedor a quien se compró</span>
+                    </span>
+                  }
+                  openMap={openHelpMap}
+                  onToggle={toggleHelpKey}
+                />
+
+                {supplierChoices.length > 0 && (
+                  <select
+                    value={
+                      supplierChoices.find(
+                        (s) => s.toLowerCase() === restockProveedor.trim().toLowerCase()
+                      ) || ''
+                    }
+                    onChange={(e) => setRestockProveedor(e.target.value)}
+                    className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg bg-white text-slate-800 focus:outline-none focus:border-slate-500"
+                  >
+                    <option value="">-- Seleccionar proveedor guardado o escribir nuevo --</option>
+                    {supplierChoices.map((supName) => (
+                      <option key={supName} value={supName}>
+                        {supName}
+                      </option>
+                    ))}
+                  </select>
+                )}
+
+                <div className="flex items-center gap-2">
+                  <input
+                    type="text"
+                    value={restockProveedor}
+                    onChange={(e) => setRestockProveedor(e.target.value)}
+                    placeholder="Nombre del proveedor (ej: Textil Centro)"
+                    className="flex-1 min-w-0 px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white focus:outline-none focus:border-slate-500"
+                  />
+                  {restockProveedor.trim() &&
+                    !savedMaterialSupplierSet.has(restockProveedor.trim().toLowerCase()) && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const res = addMaterialSupplier(restockProveedor);
+                          if (res.supplier) {
+                            setRestockProveedor(res.supplier);
+                            showToast(
+                              `Proveedor "${res.supplier}" guardado para futuras compras.`,
+                              'success'
+                            );
+                          }
+                        }}
+                        className="px-2.5 py-2 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold whitespace-nowrap shrink-0"
+                      >
+                        Guardar ahora
+                      </button>
+                    )}
+                </div>
+
+                {restockProveedor.trim() &&
+                  (savedMaterialSupplierSet.has(restockProveedor.trim().toLowerCase()) ? (
+                    <div className="flex items-center justify-between gap-2 text-[11px] text-emerald-700">
+                      <span className="inline-flex items-center gap-1 font-medium">
+                        <BookmarkCheck className="w-3.5 h-3.5" />
+                        Proveedor guardado para futuras compras
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => deleteMaterialSupplier(restockProveedor.trim())}
+                        className="text-slate-500 hover:text-red-600 underline"
+                      >
+                        Quitar de guardados
+                      </button>
+                    </div>
+                  ) : (
+                    <label className="flex items-center gap-2 text-xs text-slate-700 cursor-pointer select-none">
+                      <input
+                        type="checkbox"
+                        checked={restockSaveSupplier}
+                        onChange={(e) => setRestockSaveSupplier(e.target.checked)}
+                        className="rounded border-slate-300 text-slate-900 focus:ring-slate-500"
+                      />
+                      <span>Guardar este proveedor para futuras compras</span>
+                    </label>
+                  ))}
+              </div>
+
+              {/* Registro en Gastos del Negocio y descuento de Tesorería */}
+              <div className="bg-emerald-50/70 border border-emerald-200 rounded-xl p-3.5 space-y-3">
+                <div className="flex items-start justify-between gap-2">
+                  <label className="flex items-start gap-2.5 cursor-pointer flex-1 min-w-0">
+                    <input
+                      type="checkbox"
+                      checked={restockRecordExpense}
+                      onChange={(e) => {
+                        const checked = e.target.checked;
+                        setRestockRecordExpense(checked);
+                        if (checked && !restockTreasuryAccountId && treasuryAccounts.length > 0) {
+                          setRestockTreasuryAccountId(
+                            getDefaultTreasuryAccountId(treasuryAccounts)
+                          );
+                        }
+                      }}
+                      className="mt-0.5 rounded border-emerald-400 text-emerald-700 focus:ring-emerald-500"
+                    />
+                    <div className="min-w-0">
+                      <span className="text-xs font-bold text-slate-900 flex items-center gap-1.5">
+                        <Landmark className="w-3.5 h-3.5 text-emerald-700 shrink-0" />
+                        <span>Registrar en Gastos del Negocio y descontar de Tesorería</span>
+                      </span>
+                      <span className="text-[11px] text-slate-600 block mt-0.5">
+                        Crea el gasto bajo "Compra Materia Prima (Tapicería)" y descuenta el monto
+                        de la cuenta seleccionada.
+                      </span>
+                    </div>
+                  </label>
+                  <FieldLabelHelp
+                    helpKey="restock_tesoreria"
+                    label=""
+                    openMap={openHelpMap}
+                    onToggle={toggleHelpKey}
+                    compact
+                  />
+                </div>
+
+                {restockRecordExpense && (
+                  <div className="space-y-2.5 pt-1 border-t border-emerald-200/80">
+                    {treasuryAccounts.length === 0 ? (
+                      <div className="flex flex-wrap items-center justify-between gap-2 bg-white border border-emerald-200 rounded-lg p-2.5 text-[11px] text-slate-700">
+                        <span>
+                          Al guardar se crearán tus cuentas base de Tesorería automáticamente.
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const created = initializeDefaultTreasuryAccounts();
+                            if (created.length > 0) {
+                              setRestockTreasuryAccountId(getDefaultTreasuryAccountId(created));
+                            }
+                          }}
+                          className="px-2.5 py-1 rounded-lg bg-slate-900 text-white font-semibold shrink-0"
+                        >
+                          Inicializar cuentas
+                        </button>
+                      </div>
+                    ) : (
+                      <div>
+                        <label className="block text-[11px] font-bold text-slate-700 mb-1">
+                          ¿De qué cuenta se gastó? *
+                        </label>
+                        <select
+                          value={restockTreasuryAccountId}
+                          onChange={(e) => setRestockTreasuryAccountId(e.target.value)}
+                          className="w-full px-3 py-2 text-xs font-medium bg-white border border-emerald-300 rounded-lg text-slate-900 focus:outline-none focus:border-emerald-500"
+                        >
+                          {treasuryAccounts.map((acc) => (
+                            <option key={acc.id} value={acc.id}>
+                              {acc.name} — Disp.:{' '}
+                              {formatTreasuryAccountNative(acc, Number(acc.nativeBalance) || 0)}
+                              {acc.currency === 'BS' && bcvRate > 0
+                                ? ` (${formatUSD((Number(acc.nativeBalance) || 0) / bcvRate)})`
+                                : ''}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    )}
+
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                      <div>
+                        <label className="block text-[11px] font-semibold text-slate-700 mb-1">
+                          Monto gastado (USD) *
+                        </label>
+                        <input
+                          type="number"
+                          step="0.01"
+                          min="0.01"
+                          required={restockRecordExpense}
+                          value={restockTotalUSD}
+                          onChange={(e) => {
+                            setRestockTotalUSD(e.target.value);
+                            setRestockTotalManual(true);
+                          }}
+                          placeholder="0.00"
+                          className="w-full px-2.5 py-1.5 text-xs font-mono tabular-nums bg-white border border-emerald-300 rounded-lg focus:outline-none focus:border-emerald-500"
+                        />
+                        {bcvRate > 0 && (parseFloat(restockTotalUSD) || 0) > 0 && (
+                          <p className="text-[10px] text-slate-500 font-mono tabular-nums mt-0.5">
+                            {formatBs(parseFloat(restockTotalUSD) || 0, bcvRate)}
+                          </p>
+                        )}
+                      </div>
+                      <div>
+                        <label className="block text-[11px] font-semibold text-slate-700 mb-1">
+                          Fecha de compra
+                        </label>
+                        <input
+                          type="date"
+                          value={restockDate}
+                          onChange={(e) => setRestockDate(e.target.value)}
+                          className="w-full px-2.5 py-1.5 text-xs bg-white border border-emerald-300 rounded-lg focus:outline-none focus:border-emerald-500"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[11px] font-semibold text-slate-700 mb-1">
+                          Ref. / Factura (opc.)
+                        </label>
+                        <input
+                          type="text"
+                          value={restockReference}
+                          onChange={(e) => setRestockReference(e.target.value)}
+                          placeholder="Ej: 045812"
+                          className="w-full px-2.5 py-1.5 text-xs bg-white border border-emerald-300 rounded-lg focus:outline-none focus:border-emerald-500"
+                        />
+                      </div>
+                    </div>
+
+                    {(() => {
+                      const rawQty = parseFloat(restockUnits) || 0;
+                      const pUnits =
+                        restockMode === 'compra'
+                          ? rawQty
+                          : rawQty / Math.max(0.0001, restockTarget.rendimientoPorUnidad || 1);
+                      const spendUSD = parseFloat(restockTotalUSD) || 0;
+                      const impliedUnit = pUnits > 0 ? spendUSD / pUnits : 0;
+                      const unitDiffers =
+                        pUnits > 0 &&
+                        spendUSD > 0 &&
+                        Math.abs(impliedUnit - (restockTarget.costoUnitarioUSD || 0)) >= 0.01;
+                      const selectedAcc = treasuryAccounts.find(
+                        (a) => a.id === restockTreasuryAccountId
+                      );
+                      const deltaNative =
+                        selectedAcc && selectedAcc.currency === 'BS'
+                          ? spendUSD * (bcvRate > 0 ? bcvRate : 1)
+                          : spendUSD;
+                      const projected = selectedAcc
+                        ? (Number(selectedAcc.nativeBalance) || 0) - deltaNative
+                        : 0;
+
+                      return (
+                        <div className="space-y-2">
+                          {unitDiffers && (
+                            <label className="flex items-center gap-2 text-[11px] text-amber-900 bg-amber-50 border border-amber-200 rounded-lg px-2.5 py-1.5 cursor-pointer">
+                              <input
+                                type="checkbox"
+                                checked={restockUpdateUnitCost}
+                                onChange={(e) => setRestockUpdateUnitCost(e.target.checked)}
+                                className="rounded border-amber-400 text-amber-700"
+                              />
+                              <span>
+                                Actualizar costo en catálogo de{' '}
+                                <strong>{formatUSD(restockTarget.costoUnitarioUSD)}</strong> a{' '}
+                                <strong>{formatUSD(impliedUnit)}</strong> /{' '}
+                                {UNIDAD_LABELS[restockTarget.unidad].toLowerCase()} (recalcula
+                                fichas)
+                              </span>
+                            </label>
+                          )}
+                          {selectedAcc && spendUSD > 0 && (
+                            <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] bg-white border border-emerald-200 rounded-lg px-2.5 py-1.5">
+                              <span className="text-slate-600">
+                                Saldo estimado en <strong>{selectedAcc.name}</strong>:
+                              </span>
+                              <span
+                                className={`font-mono font-bold tabular-nums ${
+                                  projected < 0 ? 'text-rose-600' : 'text-emerald-700'
+                                }`}
+                              >
+                                {formatTreasuryAccountNative(selectedAcc, projected)}
+                              </span>
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })()}
+                  </div>
+                )}
+              </div>
+
+              <div className="flex items-center justify-end gap-2 pt-1">
                 <button
                   type="button"
                   onClick={() => setRestockTarget(null)}

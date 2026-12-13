@@ -10,6 +10,7 @@ import {
   DEFAULT_PRODUCTION_TIME_NOTE,
   getProductUnitInfo,
   formatProductWeight,
+  formatPublicStockValue,
 } from '../../types';
 import { VENEZUELA_LOCATIONS } from '../../data/venezuela';
 import {
@@ -344,7 +345,7 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({ isOpen, onClose, initial
                             <span className="text-[10px] text-slate-500 font-mono">
                               {item.product.sku} · {formatUSD(line.effectiveUnitPriceUSD)} {unitInfo.priceSuffix} ·{' '}
                               {productTracksInventory(item.product)
-                                ? `Stock: ${item.product.stock} ${unitInfo.pluralShort}`
+                                ? `Stock: ${formatPublicStockValue(item.product.stock)} ${unitInfo.pluralShort}`
                                 : `Bajo pedido (${item.product.productionTimeLabel || DEFAULT_PRODUCTION_TIME_LABEL})`}
                               {formatProductWeight(item.product) &&
                                 ` · Peso: ${formatProductWeight(item.product)}`}

@@ -67,7 +67,8 @@
         "customExpenseCategories": { "type": "array", "description": "Categorías personalizadas de gastos del negocio" },
         "customIncomeCategories": { "type": "array", "description": "Categorías personalizadas de ingresos y registros de tesorería" },
         "customCommitmentCategories": { "type": "array", "description": "Categorías personalizadas de compromisos y gastos planificados" },
-        "customWorkshopServicePresets": { "type": "array", "description": "Servicios preguardados personalizados de taller y asientos de motos" }
+        "customWorkshopServicePresets": { "type": "array", "description": "Servicios preguardados personalizados de taller y asientos de motos" },
+        "savedMaterialSuppliers": { "type": "array", "description": "Proveedores guardados para compras de materia prima de tapicería" }
       },
       "required": ["commercialName", "rif", "phone", "bcvRate"]
     },

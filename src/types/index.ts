@@ -269,6 +269,12 @@ export function formatProductWeight(
   return `${rounded.toLocaleString('es-VE', { maximumFractionDigits: unit === 'g' ? 1 : 3 })} ${unit}`;
 }
 
+export function formatPublicStockValue(stock: number): string {
+  const num = Number(stock) || 0;
+  if (num > 5) return 'Más de 5';
+  return String(Math.max(0, num));
+}
+
 export interface Product {
   id: string;
   sku: string;
@@ -1239,6 +1245,7 @@ export interface BusinessSettings {
   cloudinaryUploadPreset?: string;
   customExpensePosBanks?: string[];
   customWorkshopServicePresets?: WorkshopServicePreset[];
+  savedMaterialSuppliers?: string[];
   mercadoLibreReputation?: MercadoLibreReputationConfig;
   shippingAgencyLinks?: ShippingAgencyLinkPreset[];
 }
@@ -1410,6 +1417,7 @@ export interface PurchaseOrder {
 export const DEFAULT_EXPENSE_CATEGORIES: string[] = [
   'Sueldos y Nómina',
   'Vales / Adelantos de Sueldo',
+  'Compra Materia Prima (Tapicería)',
   'Papelería y Oficina',
   'Limpieza y Aseo',
   'Servicios Públicos (Luz, Agua, Internet)',

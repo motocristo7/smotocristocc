@@ -1232,6 +1232,9 @@ interface AppContextType {
   insumosForros: Insumo[];
   fichasForros: FichaForro[];
   ordenesFabricacionForros: OrdenFabricacion[];
+  materialSuppliers: string[];
+  addMaterialSupplier: (supplierName: string) => { added: boolean; supplier: string };
+  deleteMaterialSupplier: (supplierName: string) => void;
   addInsumo: (data: Omit<Insumo, 'id' | 'createdAt' | 'updatedAt'>) => Insumo;
   updateInsumo: (
     id: string,
@@ -3214,6 +3217,12 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
                   ...(Array.isArray(prev.customExpensePosBanks) ? prev.customExpensePosBanks : []),
                 ])
               );
+              const mergedSavedMaterialSuppliers = Array.from(
+                new Set([
+                  ...(Array.isArray(serverDb.settings.savedMaterialSuppliers) ? serverDb.settings.savedMaterialSuppliers : []),
+                  ...(Array.isArray(prev.savedMaterialSuppliers) ? prev.savedMaterialSuppliers : []),
+                ])
+              );
               const baseNextSettings: BusinessSettings = {
                 ...serverDb.settings,
                 ...(mergedCustom.length > 0 ? { customCategories: mergedCustom } : {}),
@@ -3223,6 +3232,7 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
                 ...(mergedCustomIncomes.length > 0 ? { customIncomeCategories: mergedCustomIncomes } : {}),
                 ...(mergedCustomCommitments.length > 0 ? { customCommitmentCategories: mergedCustomCommitments } : {}),
                 ...(mergedCustomPosBanks.length > 0 ? { customExpensePosBanks: mergedCustomPosBanks } : {}),
+                ...(mergedSavedMaterialSuppliers.length > 0 ? { savedMaterialSuppliers: mergedSavedMaterialSuppliers } : {}),
               };
               const { merged: nextSettings } = applyFreshBcvIfNewer(baseNextSettings, prev);
               settingsRef.current = nextSettings;
@@ -4031,6 +4041,17 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
               const mergedCustomPosBanks = Array.from(
                 new Set([...remoteCustomPosBanks, ...localCustomPosBanks])
               );
+              const remoteSavedMaterialSuppliers = Array.isArray(
+                firestoreSettings.savedMaterialSuppliers
+              )
+                ? firestoreSettings.savedMaterialSuppliers
+                : [];
+              const localSavedMaterialSuppliers = Array.isArray(prev.savedMaterialSuppliers)
+                ? prev.savedMaterialSuppliers
+                : [];
+              const mergedSavedMaterialSuppliers = Array.from(
+                new Set([...remoteSavedMaterialSuppliers, ...localSavedMaterialSuppliers])
+              );
               const baseNextSettings: BusinessSettings = {
                 ...firestoreSettings,
                 ...(mergedCustom.length > 0 ? { customCategories: mergedCustom } : {}),
@@ -4051,6 +4072,9 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
                   : {}),
                 ...(mergedCustomPosBanks.length > 0
                   ? { customExpensePosBanks: mergedCustomPosBanks }
+                  : {}),
+                ...(mergedSavedMaterialSuppliers.length > 0
+                  ? { savedMaterialSuppliers: mergedSavedMaterialSuppliers }
                   : {}),
               };
               const { merged: nextSettings, shouldPushLiveToCloud } = applyFreshBcvIfNewer(
@@ -18497,6 +18521,86 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
   const cartItemCount = cart.reduce((sum, item) => sum + item.quantity, 0);
 
   // ==================== COSTEO / ESCANDALLO DE FORROS DE ASIENTO ====================
+  const materialSuppliers = useMemo<string[]>(() => {
+    const result: string[] = [];
+    const seenLower = new Set<string>();
+    const registerSupplier = (name?: string) => {
+      const cleaned = (name || '').trim().replace(/\s+/g, ' ');
+      if (!cleaned) return;
+      const key = cleaned.toLowerCase();
+      if (seenLower.has(key)) return;
+      seenLower.add(key);
+      result.push(cleaned);
+    };
+    if (Array.isArray(settings.savedMaterialSuppliers)) {
+      settings.savedMaterialSuppliers.forEach(registerSupplier);
+    }
+    return result.sort((a, b) => a.localeCompare(b, 'es', { sensitivity: 'base' }));
+  }, [settings.savedMaterialSuppliers]);
+
+  const addMaterialSupplier = (
+    supplierName: string
+  ): { added: boolean; supplier: string } => {
+    const cleaned = supplierName.trim().replace(/\s+/g, ' ');
+    if (!cleaned) {
+      return { added: false, supplier: '' };
+    }
+    const existing = materialSuppliers.find(
+      (s) => s.trim().toLowerCase() === cleaned.toLowerCase()
+    );
+    if (existing) {
+      return { added: false, supplier: existing };
+    }
+    const formatted =
+      cleaned === cleaned.toLowerCase()
+        ? cleaned.charAt(0).toUpperCase() + cleaned.slice(1)
+        : cleaned;
+
+    setSettings((prev) => {
+      const prevSaved = Array.isArray(prev.savedMaterialSuppliers)
+        ? prev.savedMaterialSuppliers
+        : [];
+      if (prevSaved.some((s) => s.trim().toLowerCase() === formatted.toLowerCase())) {
+        return prev;
+      }
+      const updated: BusinessSettings = {
+        ...prev,
+        savedMaterialSuppliers: [...prevSaved, formatted],
+      };
+      settingsRef.current = updated;
+      try {
+        safeSetStorageItem(STORAGE_KEYS.SETTINGS, JSON.stringify(updated));
+      } catch {}
+      syncSettingsToFirestore(updated).catch((err) =>
+        console.warn('Firestore saved material supplier sync error:', err)
+      );
+      return updated;
+    });
+
+    return { added: true, supplier: formatted };
+  };
+
+  const deleteMaterialSupplier = (supplierName: string) => {
+    const targetLower = supplierName.trim().toLowerCase();
+    if (!targetLower) return;
+    setSettings((prev) => {
+      const prevSaved = Array.isArray(prev.savedMaterialSuppliers)
+        ? prev.savedMaterialSuppliers
+        : [];
+      const nextSaved = prevSaved.filter((s) => s.trim().toLowerCase() !== targetLower);
+      const updated: BusinessSettings = {
+        ...prev,
+        savedMaterialSuppliers: nextSaved,
+      };
+      settingsRef.current = updated;
+      try {
+        safeSetStorageItem(STORAGE_KEYS.SETTINGS, JSON.stringify(updated));
+      } catch {}
+      syncSettingsToFirestore(updated).catch(() => {});
+      return updated;
+    });
+  };
+
   const addInsumo = (data: Omit<Insumo, 'id' | 'createdAt' | 'updatedAt'>): Insumo => {
     const now = new Date().toISOString();
     const cleanStock =
@@ -19423,6 +19527,9 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
         insumosForros,
         fichasForros,
         ordenesFabricacionForros,
+        materialSuppliers,
+        addMaterialSupplier,
+        deleteMaterialSupplier,
         addInsumo,
         updateInsumo,
         adjustInsumoStock,

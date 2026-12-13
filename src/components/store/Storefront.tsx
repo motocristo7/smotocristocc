@@ -9,6 +9,7 @@ import {
   DEFAULT_PRODUCTION_TIME_NOTE,
   getProductUnitInfo,
   formatProductWeight,
+  formatPublicStockValue,
 } from '../../types';
 import { formatUSD, formatBs, sanitizePhone } from '../../utils/whatsapp';
 import {
@@ -1103,7 +1104,7 @@ export const Storefront: React.FC<StorefrontProps> = ({ onOpenCart }) => {
                     )}
                     <span className="absolute top-2 right-2 bg-slate-950/80 backdrop-blur-xs text-white text-[10px] font-semibold px-1.5 py-0.5 rounded tabular-nums">
                       {productTracksInventory(product)
-                        ? `${product.stock} ${unitInfo.isDefaultUnit ? '' : `${unitInfo.pluralShort} `}disp.`
+                        ? `${formatPublicStockValue(product.stock)} ${unitInfo.isDefaultUnit ? '' : `${unitInfo.pluralShort} `}disp.`
                         : 'Bajo pedido'}
                     </span>
                     <span className="absolute bottom-2 right-2 bg-slate-950/75 backdrop-blur-xs text-white text-[10px] font-semibold px-1.5 py-0.5 rounded inline-flex items-center gap-1 opacity-0 group-hover:opacity-100 transition-opacity pointer-events-none">
@@ -1266,7 +1267,7 @@ export const Storefront: React.FC<StorefrontProps> = ({ onOpenCart }) => {
                                     isWholesaleMode
                                       ? hasStockForTier
                                         ? `Agregar ${tier.minQty} ${unitInfo.pluralShort} al carrito a ${formatUSD(tier.unitPriceUSD)} ${unitInfo.priceSuffix} (-${tier.discountPct}%)`
-                                        : `Stock actual (${product.stock}) menor a ${tier.minQty} ${unitInfo.pluralShort}`
+                                        : `Stock actual (${product.stock > 5 ? 'más de 5' : product.stock}) menor a ${tier.minQty} ${unitInfo.pluralShort}`
                                       : `Ver ${tier.minQty}+ ${unitInfo.pluralShort} a ${formatUSD(tier.unitPriceUSD)} ${unitInfo.priceSuffix} (-${tier.discountPct}%)`
                                   }
                                 >
@@ -1843,9 +1844,11 @@ export const Storefront: React.FC<StorefrontProps> = ({ onOpenCart }) => {
                               <div className="flex items-center gap-1.5 text-emerald-600 font-semibold text-xs mt-0.5">
                                 <CheckCircle2 className="w-4 h-4" />
                                 <span>
-                                  {selectedProduct.stock}{' '}
+                                  {formatPublicStockValue(selectedProduct.stock)}{' '}
                                   {selectedUnitInfo.isDefaultUnit
-                                    ? 'unidades'
+                                    ? selectedProduct.stock === 1
+                                      ? 'unidad'
+                                      : 'unidades'
                                     : selectedUnitInfo.pluralShort}{' '}
                                   en stock
                                 </span>

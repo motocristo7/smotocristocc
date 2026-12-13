@@ -13330,6 +13330,17 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
       .then(() => pendingSyncTreasuryCommitmentIdsRef.current.delete(updatedCommitment.id))
       .catch(() => {});
 
+    if (
+      nextIsPaid &&
+      !existing.isPaid &&
+      getEffectiveRecurrenceFrequency(updatedCommitment) !== 'UNICO' &&
+      updatedCommitment.recurrenceActive !== false
+    ) {
+      syncRecurringCommitments({
+        targetGroupId: updatedCommitment.recurrenceGroupId || updatedCommitment.id,
+      });
+    }
+
     return { commitment: updatedCommitment, appliedUSD };
   };
 

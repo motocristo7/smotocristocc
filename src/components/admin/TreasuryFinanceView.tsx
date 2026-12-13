@@ -21,6 +21,10 @@ import {
   formatScheduledSettlementVenezuela,
   isPendingTreasurySettlement,
 } from '../../utils/treasurySettlement';
+import {
+  selectActiveRecurringPayrollIds,
+  shouldIncludeCommitmentInPayrollList,
+} from '../../utils/payrollCommitments';
 import { TreasuryDebtsSection } from './TreasuryDebtsSection';
 import {
   Landmark,
@@ -742,6 +746,11 @@ export const TreasuryFinanceView: React.FC = () => {
     ).length;
   }, [purchaseOrders, treasuryCommitments]);
 
+  const activePayrollCommitmentIds = useMemo(
+    () => selectActiveRecurringPayrollIds(treasuryCommitments, todayStr),
+    [treasuryCommitments, todayStr]
+  );
+
   // Filtered commitments table
   const filteredCommitments = useMemo(() => {
     return treasuryCommitments.filter((cm) => {
@@ -753,15 +762,29 @@ export const TreasuryFinanceView: React.FC = () => {
       }
       if (commitmentStatusFilter === 'PENDING' && cm.isPaid) return false;
       if (commitmentStatusFilter === 'PAID' && !cm.isPaid) return false;
+      if (
+        commitmentStatusFilter !== 'PAID' &&
+        !shouldIncludeCommitmentInPayrollList(cm, activePayrollCommitmentIds)
+      ) {
+        return false;
+      }
       return true;
     });
-  }, [treasuryCommitments, commitmentCategoryFilter, commitmentStatusFilter]);
+  }, [
+    treasuryCommitments,
+    commitmentCategoryFilter,
+    commitmentStatusFilter,
+    activePayrollCommitmentIds,
+  ]);
 
   const urgentCommitmentsCount = useMemo(() => {
     return treasuryCommitments.filter(
-      (cm) => !cm.isPaid && getDaysUntilDue(cm.dueDate) <= 5
+      (cm) =>
+        !cm.isPaid &&
+        shouldIncludeCommitmentInPayrollList(cm, activePayrollCommitmentIds) &&
+        getDaysUntilDue(cm.dueDate) <= 5
     ).length;
-  }, [treasuryCommitments]);
+  }, [treasuryCommitments, activePayrollCommitmentIds]);
 
   const activeRecurringSeriesCount = useMemo(() => {
     const groups = new Set<string>();
@@ -1103,13 +1126,18 @@ export const TreasuryFinanceView: React.FC = () => {
 
   const pendingWorkerCommitments = useMemo(() => {
     return treasuryCommitments
-      .filter((cm) => !cm.isPaid && cm.category !== 'PROVEEDORES')
+      .filter(
+        (cm) =>
+          !cm.isPaid &&
+          cm.category !== 'PROVEEDORES' &&
+          shouldIncludeCommitmentInPayrollList(cm, activePayrollCommitmentIds)
+      )
       .sort((a, b) => {
         if (a.category === 'NOMINA_SUELDOS' && b.category !== 'NOMINA_SUELDOS') return -1;
         if (b.category === 'NOMINA_SUELDOS' && a.category !== 'NOMINA_SUELDOS') return 1;
         return (a.dueDate || '').localeCompare(b.dueDate || '');
       });
-  }, [treasuryCommitments]);
+  }, [treasuryCommitments, activePayrollCommitmentIds]);
 
   const openNewCommitmentModal = () => {
     setEditingCommitment(null);

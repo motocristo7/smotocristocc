@@ -9,6 +9,10 @@ import {
 } from '../../types';
 import { formatUSD, formatBs } from '../../utils/whatsapp';
 import {
+  selectActiveRecurringPayrollIds,
+  shouldIncludeCommitmentInPayrollList,
+} from '../../utils/payrollCommitments';
+import {
   Receipt,
   Plus,
   Search,
@@ -305,11 +309,20 @@ export const ExpensesView: React.FC = () => {
     );
   };
 
+  const activePayrollCommitmentIds = useMemo(
+    () => selectActiveRecurringPayrollIds(treasuryCommitments, todayStr),
+    [treasuryCommitments, todayStr]
+  );
+
   const eligibleSalaryCommitments = useMemo(() => {
     return treasuryCommitments
       .filter(
         (cm) =>
-          (!cm.isPaid && cm.category !== 'PROVEEDORES') ||
+          (!cm.isPaid &&
+            cm.category !== 'PROVEEDORES' &&
+            shouldIncludeCommitmentInPayrollList(cm, activePayrollCommitmentIds, {
+              allowId: editingExpense?.linkedCommitmentId,
+            })) ||
           (editingExpense && cm.id === editingExpense.linkedCommitmentId)
       )
       .sort((a, b) => {
@@ -317,7 +330,7 @@ export const ExpensesView: React.FC = () => {
         if (b.category === 'NOMINA_SUELDOS' && a.category !== 'NOMINA_SUELDOS') return 1;
         return (a.dueDate || '').localeCompare(b.dueDate || '');
       });
-  }, [treasuryCommitments, editingExpense]);
+  }, [treasuryCommitments, editingExpense, activePayrollCommitmentIds]);
 
   const isValeCategoryName = (cat: string) => {
     const low = (cat || '').toLowerCase();

@@ -263,6 +263,16 @@ Ingresa directamente desde tu teléfono aquí:
               Precios al Mayor ({products.filter((p) => productHasWholesaleTiers(p)).length})
             </span>
           </button>
+          {isAdmin && (
+            <button
+              onClick={() => setCurrentView('admin_rentabilidad')}
+              className="px-4 py-2.5 bg-slate-100 hover:bg-slate-200 text-slate-900 border border-slate-300 font-bold text-xs rounded-xl shadow-xs transition-colors flex items-center gap-1.5 cursor-pointer"
+              title="Ver reporte integral de rentabilidad, flujo de caja y simulador de mejora"
+            >
+              <TrendingUp className="w-4 h-4 text-emerald-700" />
+              <span>Rentabilidad</span>
+            </button>
+          )}
           <button
             onClick={() => setCurrentView('admin_tareas')}
             className={`px-4 py-2.5 font-bold text-xs rounded-xl shadow-xs transition-colors flex items-center gap-1.5 cursor-pointer border ${

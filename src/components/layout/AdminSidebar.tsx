@@ -28,6 +28,7 @@ import {
   LogIn,
   LogOut,
   Scissors,
+  BarChart3,
 } from 'lucide-react';
 
 import { isSeatUpholsteryOrder } from '../../types';
@@ -160,6 +161,12 @@ export const AdminSidebar: React.FC = () => {
       shortLabel: 'Tesorería',
       icon: Landmark,
       badge: pendingTreasuryCount > 0 ? pendingTreasuryCount : undefined,
+    },
+    {
+      view: 'admin_rentabilidad',
+      label: 'Rentabilidad y Mejora',
+      shortLabel: 'Rentabilidad',
+      icon: BarChart3,
     },
     {
       view: 'admin_inventario',

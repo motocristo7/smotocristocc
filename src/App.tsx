@@ -44,6 +44,9 @@ const ExpensesView = lazy(() =>
 const TreasuryFinanceView = lazy(() =>
   import('./components/admin/TreasuryFinanceView').then((m) => ({ default: m.TreasuryFinanceView }))
 );
+const ProfitabilityView = lazy(() =>
+  import('./components/admin/ProfitabilityView').then((m) => ({ default: m.ProfitabilityView }))
+);
 const InventoryView = lazy(() =>
   import('./components/admin/InventoryView').then((m) => ({ default: m.InventoryView }))
 );
@@ -198,6 +201,7 @@ const AppContent: React.FC = () => {
                     {currentView === 'admin_compras' && <PurchaseOrdersView />}
                     {currentView === 'admin_gastos' && <ExpensesView />}
                     {currentView === 'admin_tesoreria' && <TreasuryFinanceView />}
+                    {currentView === 'admin_rentabilidad' && isAdmin && <ProfitabilityView />}
                     {currentView === 'admin_inventario' && <InventoryView />}
                     {currentView === 'admin_mayorista' && <WholesalePricingView />}
                     {currentView === 'admin_taller' && <ServiceOrdersView key="mecanica" mode="MOTOCICLETA" />}

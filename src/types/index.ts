@@ -9,6 +9,7 @@ export type AdminModuleId =
   | 'admin_compras'
   | 'admin_gastos'
   | 'admin_tesoreria'
+  | 'admin_rentabilidad'
   | 'admin_inventario'
   | 'admin_mayorista'
   | 'admin_taller'
@@ -42,6 +43,7 @@ export const ADMIN_MODULES_CATALOG: AdminModuleCatalogItem[] = [
   { id: 'admin_compras', label: 'Compras y Proveedores', description: 'Registrar compras de mercancía y proveedores' },
   { id: 'admin_gastos', label: 'Gastos Operativos', description: 'Registrar egresos y gastos diarios' },
   { id: 'admin_tesoreria', label: 'Tesorería y Cuentas', description: 'Saldos bancarios, movimientos y deudas' },
+  { id: 'admin_rentabilidad', label: 'Rentabilidad y Mejora', description: 'Reporte integral de utilidades, flujo de dinero y optimizador (Solo Administrador)', adminOnly: true },
   { id: 'admin_ajustes', label: 'Configuración', description: 'Datos fiscales, tasa BCV y respaldo' },
   { id: 'admin_usuarios', label: 'Equipo y Reportes', description: 'Crear usuarios, asistencia y evaluación (Solo Administrador)', adminOnly: true },
 ];

@@ -325,6 +325,7 @@ export type AppView =
   | 'admin_compras'
   | 'admin_gastos'
   | 'admin_tesoreria'
+  | 'admin_rentabilidad'
   | 'admin_inventario'
   | 'admin_mayorista'
   | 'admin_taller'
@@ -1410,7 +1411,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     if (!view.startsWith('admin_')) return true;
     if (isAdmin) return true;
     if (isEmployee) {
-      if (view === 'admin_usuarios') return false;
+      if (view === 'admin_usuarios' || view === 'admin_rentabilidad') return false;
       const mods = currentUser?.allowedModules || [];
       return mods.includes(view as AdminModuleId);
     }

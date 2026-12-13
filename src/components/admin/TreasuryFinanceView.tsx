@@ -26,6 +26,7 @@ import {
   shouldIncludeCommitmentInPayrollList,
 } from '../../utils/payrollCommitments';
 import { TreasuryDebtsSection } from './TreasuryDebtsSection';
+import { PersonalTreasurySection } from './PersonalTreasurySection';
 import {
   Landmark,
   Wallet,
@@ -395,8 +396,10 @@ export const TreasuryFinanceView: React.FC = () => {
     addCommitmentCategory,
     deleteCommitmentCategory,
     treasuryAccounts,
+    personalAccounts,
     treasuryCommitments,
     treasuryMovements,
+    treasuryDebts,
     initializeDefaultTreasuryAccounts,
     addTreasuryAccount,
     updateTreasuryAccount,
@@ -417,6 +420,7 @@ export const TreasuryFinanceView: React.FC = () => {
     importUnpaidPurchaseOrdersToCommitments,
     totalLiquidityUSD,
     totalLiquidityBs,
+    personalAccountsTotalUSD,
     pendingCommitmentsUSD,
     pendingCommitmentsBs,
     projectedFreeBalanceUSD,
@@ -425,6 +429,20 @@ export const TreasuryFinanceView: React.FC = () => {
 
   const bcvRate = settings.bcvRate || 1;
   const todayStr = getLocalTodayYMD();
+  const [activeTreasurySection, setActiveTreasurySection] = useState<'BUSINESS' | 'PERSONAL'>(
+    'BUSINESS'
+  );
+  const activeOwnerDebtsSummary = useMemo(() => {
+    const active = treasuryDebts.filter(
+      (d) =>
+        (Boolean(d.isPersonalOwnerLoan) || Boolean(d.linkedPersonalAccountId)) &&
+        d.status !== 'PAGADA' &&
+        d.remainingAmountUSD > 0.009
+    );
+    const total =
+      Math.round(active.reduce((s, d) => s + (Number(d.remainingAmountUSD) || 0), 0) * 100) / 100;
+    return { count: active.length, total };
+  }, [treasuryDebts]);
 
   // Notifications / inline feedback
   const [feedbackBanner, setFeedbackBanner] = useState<{
@@ -2500,6 +2518,75 @@ export const TreasuryFinanceView: React.FC = () => {
         </div>
       )}
 
+      {/* Segmented Section Switcher: Tesorería del Negocio vs Cuenta Personal */}
+      <div className="flex flex-wrap items-center justify-between gap-3 bg-white rounded-2xl border border-slate-200 p-2">
+        <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-xl w-full sm:w-auto">
+          <button
+            type="button"
+            onClick={() => setActiveTreasurySection('BUSINESS')}
+            className={`flex-1 sm:flex-initial inline-flex items-center justify-center gap-2 px-4 py-2 rounded-lg text-xs font-bold transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+              activeTreasurySection === 'BUSINESS'
+                ? 'bg-white text-slate-900 shadow-xs'
+                : 'text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            <Landmark className="w-3.5 h-3.5 text-slate-700" />
+            <span>Tesorería del Negocio</span>
+            <span className="font-mono text-[11px] text-emerald-700 tabular-nums">
+              {formatUSD(totalLiquidityUSD)}
+            </span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setActiveTreasurySection('PERSONAL')}
+            className={`flex-1 sm:flex-initial inline-flex items-center justify-center gap-2 px-4 py-2 rounded-lg text-xs font-bold transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+              activeTreasurySection === 'PERSONAL'
+                ? 'bg-slate-900 text-white shadow-xs'
+                : 'text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            <UserCheck
+              className={`w-3.5 h-3.5 ${
+                activeTreasurySection === 'PERSONAL' ? 'text-amber-400' : 'text-slate-500'
+              }`}
+            />
+            <span>Cuenta Personal (Dueño)</span>
+            <span
+              className={`font-mono text-[11px] tabular-nums ${
+                activeTreasurySection === 'PERSONAL' ? 'text-amber-300' : 'text-slate-500'
+              }`}
+            >
+              {formatUSD(personalAccountsTotalUSD)}
+            </span>
+          </button>
+        </div>
+
+        <div className="px-2 text-[11px] text-slate-500 flex flex-wrap items-center gap-x-2 gap-y-1">
+          <span>
+            {personalAccounts.length === 0
+              ? 'Cuenta personal aislada (no suma en Tesorería)'
+              : `${personalAccounts.length} ${personalAccounts.length === 1 ? 'cuenta personal' : 'cuentas personales'} fuera de Tesorería`}
+          </span>
+          {activeOwnerDebtsSummary.count > 0 && (
+            <>
+              <span aria-hidden="true">·</span>
+              <button
+                type="button"
+                onClick={() => setActiveTreasurySection('PERSONAL')}
+                className="font-semibold text-amber-700 hover:text-amber-800 cursor-pointer whitespace-nowrap"
+              >
+                Deuda a tu favor: {formatUSD(activeOwnerDebtsSummary.total)} ({activeOwnerDebtsSummary.count})
+              </button>
+            </>
+          )}
+        </div>
+      </div>
+
+      {activeTreasurySection === 'PERSONAL' ? (
+        <PersonalTreasurySection showBanner={showBanner} />
+      ) : (
+        <>
       {/* 1. Top 4 KPI Cards */}
       <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
         {/* KPI 1: Liquidez Disponible */}
@@ -3834,6 +3921,8 @@ export const TreasuryFinanceView: React.FC = () => {
           </div>
         )}
       </section>
+        </>
+      )}
 
       {/* Modal: Create / Edit Treasury Account */}
       {isAccountModalOpen && (

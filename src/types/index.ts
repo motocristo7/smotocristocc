@@ -1497,6 +1497,8 @@ export interface TreasuryAccount {
   nativeBalance: number; // Saldo en moneda nativa de la cuenta (Bs o USD/USDT)
   institution?: string; // Ej: Banesco, Mercantil, Binance, Caja Mostrador
   accountNumber?: string; // Últimos dígitos o identificador opcional
+  isPersonalAccount?: boolean; // Si es true, NO suma en Tesorería del negocio (Cuenta Personal del dueño)
+  ownerName?: string; // Nombre del dueño / titular de la cuenta personal
   notes?: string;
   createdAt: string;
   updatedAt?: string;
@@ -1589,6 +1591,11 @@ export interface TreasuryMovement {
   settlementStatus?: TreasurySettlementStatus; // 'PENDIENTE' para ventas por Punto de Venta SMCC Banesco que acreditan al día siguiente 7:00 AM VET
   scheduledSettlementAt?: string; // Fecha/hora ISO programada de acreditación (día siguiente 7:00 AM VET)
   settledAt?: string; // Fecha/hora ISO en la que se acreditó definitivamente en Tesorería
+  isPersonalMovement?: boolean; // True si pertenece a la Cuenta Personal del dueño (no al flujo de caja del negocio)
+  personalMovementKind?: 'NOMINA_RECIBIDA' | 'PRESTAMO_A_NEGOCIO' | 'COBRO_DEUDA_NEGOCIO' | 'INGRESO_PERSONAL' | 'RETIRO_PERSONAL';
+  linkedDebtId?: string; // ID de la deuda del negocio generada o saldada por este movimiento personal
+  counterpartyAccountId?: string; // ID de la cuenta de contrapartida (ej. cuenta del negocio desde/hacia donde vino o fue el dinero)
+  counterpartyAccountName?: string; // Nombre descriptivo de la cuenta de contrapartida
   notes?: string;
   createdAt: string;
   updatedAt?: string;
@@ -1676,6 +1683,9 @@ export interface TreasuryDebt {
   dueDate?: string; // Fecha límite objetivo YYYY-MM-DD
   paymentPlan?: DebtPaymentPlan;
   payments: DebtPaymentRecord[];
+  isPersonalOwnerLoan?: boolean; // True si la deuda nació de un pago del negocio cubierto con Cuenta Personal del dueño
+  linkedPersonalAccountId?: string; // Cuenta personal que cubrió el gasto y recibirá el abono cuando se salde
+  linkedPersonalAccountName?: string; // Nombre de la cuenta personal acreedora
   notes?: string;
   createdAt: string;
   updatedAt?: string;

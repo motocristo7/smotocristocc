@@ -1610,6 +1610,14 @@ export const TreasuryDebtsSection: React.FC<TreasuryDebtsSectionProps> = ({ show
                             </span>
                           </>
                         )}
+                        {(debt.isPersonalOwnerLoan || debt.linkedPersonalAccountId) && (
+                          <>
+                            <span className="text-slate-300">·</span>
+                            <span className="text-[11px] font-semibold text-amber-700">
+                              Cuenta Personal: {debt.linkedPersonalAccountName || debt.creditor}
+                            </span>
+                          </>
+                        )}
                       </div>
 
                       {/* Progress Bar */}
@@ -3168,6 +3176,16 @@ export const TreasuryDebtsSection: React.FC<TreasuryDebtsSectionProps> = ({ show
                       {payPreview.afterDebtUSD <= 0.009 ? ' (Liquidada)' : ''}
                     </span>
                   </div>
+                  {payModalDebt.linkedPersonalAccountId && (
+                    <div className="flex items-center justify-between pt-1 border-t border-slate-200">
+                      <span className="text-emerald-700 font-semibold">
+                        Reembolso automático a {payModalDebt.linkedPersonalAccountName || 'Cuenta Personal'}:
+                      </span>
+                      <span className="font-mono font-bold text-emerald-700 tabular-nums">
+                        +{formatUSD(payPreview.usd)}
+                      </span>
+                    </div>
+                  )}
                 </div>
               )}
 

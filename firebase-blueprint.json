@@ -382,6 +382,8 @@
         "currency": { "type": "string", "description": "USD, BS o USDT" },
         "balanceUSD": { "type": "number", "description": "Saldo equivalente en USD" },
         "nativeBalance": { "type": "number", "description": "Saldo en moneda nativa" },
+        "isPersonalAccount": { "type": "boolean", "description": "Indica si es una cuenta personal del dueño excluida de la tesorería del negocio" },
+        "ownerName": { "type": "string", "description": "Titular de la cuenta personal" },
         "createdAt": { "type": "string", "description": "Fecha de creación ISO" }
       },
       "required": ["id", "name", "group", "currency", "balanceUSD", "nativeBalance", "createdAt"]
@@ -447,6 +449,11 @@
         "settlementStatus": { "type": "string", "description": "Estado de acreditación en Tesorería: ACREDITADO o PENDIENTE (Punto de Venta SMCC Banesco programado para el día siguiente 7:00 AM)" },
         "scheduledSettlementAt": { "type": "string", "description": "Fecha y hora ISO programada para acreditación automática en Tesorería (día siguiente 7:00 AM VET)" },
         "settledAt": { "type": "string", "description": "Fecha y hora ISO en la que se acreditó definitivamente el movimiento en Tesorería" },
+        "isPersonalMovement": { "type": "boolean", "description": "Indica si el movimiento pertenece a una cuenta personal fuera de la tesorería del negocio" },
+        "personalMovementKind": { "type": "string", "description": "Clasificación del movimiento personal (NOMINA_RECIBIDA, PRESTAMO_A_NEGOCIO, COBRO_DEUDA_NEGOCIO, INGRESO_PERSONAL, RETIRO_PERSONAL)" },
+        "linkedDebtId": { "type": "string", "description": "ID de la deuda del negocio asociada al movimiento personal" },
+        "counterpartyAccountId": { "type": "string", "description": "Cuenta de contrapartida en el negocio o personal" },
+        "counterpartyAccountName": { "type": "string", "description": "Nombre de la cuenta de contrapartida" },
         "createdAt": { "type": "string", "description": "Fecha de creación ISO" }
       },
       "required": ["id", "movementNumber", "date", "type", "accountId", "description", "amountUSD", "createdAt"]
@@ -468,6 +475,9 @@
         "status": { "type": "string", "description": "ACTIVA, EN_PLAN o PAGADA" },
         "startDate": { "type": "string", "description": "Fecha de registro YYYY-MM-DD" },
         "dueDate": { "type": "string", "description": "Fecha límite objetivo / fin estimado del plan YYYY-MM-DD" },
+        "isPersonalOwnerLoan": { "type": "boolean", "description": "True si la deuda corresponde a pagos del negocio realizados con la cuenta personal del dueño" },
+        "linkedPersonalAccountId": { "type": "string", "description": "ID de la cuenta personal acreedora a la que se acredita al saldar la deuda" },
+        "linkedPersonalAccountName": { "type": "string", "description": "Nombre de la cuenta personal acreedora" },
         "paymentPlan": { "type": "object", "description": "Plan de pago con frecuencia (semanal/quincenal/mensual), monto por cuota, días seleccionados, cuotas y fecha estimada de finalización" },
         "createdAt": { "type": "string", "description": "Fecha de creación ISO" }
       },

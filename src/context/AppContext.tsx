@@ -752,6 +752,7 @@ interface AppContextType {
     linkedCommitmentTitle?: string;
     salaryAdvanceAppliedUSD?: number;
     skipCommitmentDeduction?: boolean;
+    creditPersonalAccountId?: string;
   }) => BusinessExpense;
   updateExpense: (id: string, updates: Partial<BusinessExpense>) => BusinessExpense | null;
   deleteExpense: (id: string) => void;
@@ -837,6 +838,7 @@ interface AppContextType {
     beneficiary?: string;
     isSalaryAdvance?: boolean;
     linkedCommitmentId?: string;
+    creditPersonalAccountId?: string;
   }) => {
     movement: TreasuryMovement;
     account: TreasuryAccount;
@@ -934,6 +936,8 @@ interface AppContextType {
       bcvRate?: number;
       reference?: string;
       notes?: string;
+      incomeSource?: string;
+      counterpartyAccountName?: string;
     }
   ) => {
     movement: TreasuryMovement;
@@ -1064,11 +1068,51 @@ interface AppContextType {
     amountInput: number;
     inputCurrency?: 'USD' | 'BS' | 'USDT';
     bcvRate?: number;
+    incomeSource?: string;
+    counterpartyName?: string;
     reference?: string;
     notes?: string;
   }) => {
     movement: TreasuryMovement;
     account: TreasuryAccount;
+  } | null;
+  syncBusinessValeToPersonalAccount: (data: {
+    personalAccountId: string;
+    valeExpenseId?: string;
+    valeMovementId?: string;
+    date: string;
+    amountUSD: number;
+    amountBs?: number;
+    bcvRate?: number;
+    description: string;
+    sourceAccountId?: string;
+    sourceAccountName?: string;
+    reference?: string;
+    notes?: string;
+  }) => {
+    movement: TreasuryMovement;
+    account: TreasuryAccount;
+    alreadySynced: boolean;
+  } | null;
+  recordValeFromBusinessToPersonalAccount: (data: {
+    date: string;
+    sourceAccountId: string;
+    targetPersonalAccountId: string;
+    commitmentId?: string;
+    amountInput: number;
+    inputCurrency?: 'USD' | 'BS' | 'USDT';
+    bcvRate?: number;
+    beneficiary: string;
+    description: string;
+    reference?: string;
+    notes?: string;
+  }) => {
+    businessMovement: TreasuryMovement;
+    personalMovement: TreasuryMovement;
+    sourceAccount: TreasuryAccount;
+    personalAccount: TreasuryAccount;
+    expense?: BusinessExpense;
+    updatedCommitment?: TreasuryCommitment;
   } | null;
 
   // POS Daily Open Accounts ("Abrir Cuenta" para talleres vecinos)
@@ -13605,6 +13649,23 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
       .then(() => pendingSyncExpenseIdsRef.current.delete(newExpense.id))
       .catch(() => {});
 
+    if (expenseData.creditPersonalAccountId && amountUSD > 0) {
+      syncBusinessValeToPersonalAccount({
+        personalAccountId: expenseData.creditPersonalAccountId,
+        valeExpenseId: newExpense.id,
+        valeMovementId: linkedMovementId,
+        date: expenseDate,
+        amountUSD,
+        amountBs,
+        bcvRate: activeRate,
+        description: newExpense.description,
+        sourceAccountId: linkedAccountId,
+        sourceAccountName: linkedAccountName,
+        reference: newExpense.reference,
+        notes: newExpense.notes,
+      });
+    }
+
     return newExpense;
   };
 
@@ -15309,6 +15370,23 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
       .then(() => pendingSyncTreasuryMovementIdsRef.current.delete(newMovement.id))
       .catch(() => {});
 
+    if (data.type === 'GASTO' && data.creditPersonalAccountId && amountUSD > 0) {
+      syncBusinessValeToPersonalAccount({
+        personalAccountId: data.creditPersonalAccountId,
+        valeExpenseId: createdExpense?.id,
+        valeMovementId: newMovement.id,
+        date: movDate,
+        amountUSD,
+        amountBs,
+        bcvRate: rate,
+        description: newMovement.description,
+        sourceAccountId: account.id,
+        sourceAccountName: account.name,
+        reference: newMovement.reference,
+        notes: newMovement.notes,
+      });
+    }
+
     return {
       movement: newMovement,
       account: updatedAccount,
@@ -16137,6 +16215,14 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
       amountBs: newAmountBs,
       reference: data.reference?.trim() || undefined,
       notes: data.notes?.trim() || undefined,
+      incomeSource:
+        data.incomeSource !== undefined
+          ? data.incomeSource.trim() || undefined
+          : existing.incomeSource,
+      counterpartyAccountName:
+        data.counterpartyAccountName !== undefined
+          ? data.counterpartyAccountName.trim() || undefined
+          : existing.counterpartyAccountName,
       salaryAdvanceAppliedUSD:
         existing.salaryAdvanceCommitmentId && !existing.expenseId
           ? newAmountUSD
@@ -17680,6 +17766,8 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
       amountUSD,
       bcvRate: rate,
       amountBs,
+      incomeSource: data.incomeSource?.trim() || undefined,
+      counterpartyAccountName: data.counterpartyName?.trim() || undefined,
       reference: data.reference?.trim() || undefined,
       isPersonalMovement: true,
       personalMovementKind: data.type === 'INGRESO' ? 'INGRESO_PERSONAL' : 'RETIRO_PERSONAL',
@@ -17705,6 +17793,128 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
 
     return { movement: newMovement, account: updatedAccount };
   };
+
+  const syncBusinessValeToPersonalAccount: AppContextType['syncBusinessValeToPersonalAccount'] = (
+    data
+  ) => {
+    const personalAccount = treasuryAccountsRef.current.find(
+      (a) => a.id === data.personalAccountId && a.isPersonalAccount
+    );
+    if (!personalAccount) return null;
+
+    const cleanUSD = Math.round(Math.max(0, Number(data.amountUSD) || 0) * 100) / 100;
+    if (cleanUSD <= 0) return null;
+
+    // Idempotency guard: prevent double-accrediting the same vale
+    const existingSync = treasuryMovementsRef.current.find(
+      (mv) =>
+        mv.isPersonalMovement &&
+        ((data.valeExpenseId && mv.linkedValeExpenseId === data.valeExpenseId) ||
+          (data.valeMovementId && mv.linkedValeMovementId === data.valeMovementId))
+    );
+    if (existingSync) {
+      return { movement: existingSync, account: personalAccount, alreadySynced: true };
+    }
+
+    const rate =
+      Number(data.bcvRate) > 0 ? Number(data.bcvRate) : settingsRef.current.bcvRate || 1;
+    const cleanBs =
+      Number(data.amountBs) > 0
+        ? Math.round(Number(data.amountBs) * 100) / 100
+        : Math.round(cleanUSD * rate * 100) / 100;
+
+    const nativeDelta = personalAccount.currency === 'BS' ? cleanBs : cleanUSD;
+    const updatedAccount = applyAccountDelta(personalAccount, cleanUSD, rate, nativeDelta);
+
+    const now = new Date().toISOString();
+    const movDate = data.date || now.split('T')[0];
+
+    const newMovement: TreasuryMovement = {
+      id: `pmov-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      movementNumber: nextMovementNumber(),
+      date: movDate,
+      type: 'INGRESO',
+      accountId: personalAccount.id,
+      accountName: personalAccount.name,
+      accountGroup: personalAccount.group,
+      category: 'Vale / Adelanto del Negocio',
+      description: data.description.trim() || 'Vale de Tesorería',
+      amountUSD: cleanUSD,
+      bcvRate: rate,
+      amountBs: cleanBs,
+      incomeSource: 'Negocio · Vale de Tesorería',
+      linkedValeExpenseId: data.valeExpenseId || undefined,
+      linkedValeMovementId: data.valeMovementId || undefined,
+      linkedMovementId: data.valeMovementId || undefined,
+      counterpartyAccountId: data.sourceAccountId || undefined,
+      counterpartyAccountName: data.sourceAccountName || 'Tesorería del Negocio',
+      reference: data.reference?.trim() || undefined,
+      isPersonalMovement: true,
+      personalMovementKind: 'VALE_RECIBIDO',
+      notes: data.notes?.trim() || undefined,
+      createdAt: now,
+      updatedAt: now,
+    };
+
+    pendingSyncTreasuryMovementIdsRef.current.add(newMovement.id);
+    const nextMovements = [newMovement, ...treasuryMovementsRef.current].sort(
+      (a, b) =>
+        (b.date || b.createdAt || '').localeCompare(a.date || a.createdAt || '') ||
+        (b.createdAt || '').localeCompare(a.createdAt || '')
+    );
+    treasuryMovementsRef.current = nextMovements;
+    setTreasuryMovements(nextMovements);
+    try {
+      safeSetStorageItem(STORAGE_KEYS.TREASURY_MOVEMENTS, JSON.stringify(nextMovements));
+    } catch {}
+    syncTreasuryMovementToFirestore(newMovement)
+      .then(() => pendingSyncTreasuryMovementIdsRef.current.delete(newMovement.id))
+      .catch(() => {});
+
+    return { movement: newMovement, account: updatedAccount, alreadySynced: false };
+  };
+
+  const recordValeFromBusinessToPersonalAccount: AppContextType['recordValeFromBusinessToPersonalAccount'] =
+    (data) => {
+      const bizRes = recordTreasuryMovement({
+        date: data.date,
+        type: 'GASTO',
+        accountId: data.sourceAccountId,
+        category: 'Vales / Adelantos de Sueldo',
+        description: data.description.trim() || `Vale / adelanto - ${data.beneficiary}`,
+        amountInput: data.amountInput,
+        inputCurrency: data.inputCurrency,
+        bcvRate: data.bcvRate,
+        reference: data.reference,
+        notes: data.notes,
+        syncToExpense: true,
+        beneficiary: data.beneficiary,
+        isSalaryAdvance: Boolean(data.commitmentId),
+        linkedCommitmentId: data.commitmentId || undefined,
+        creditPersonalAccountId: data.targetPersonalAccountId,
+      });
+      if (!bizRes) return null;
+
+      const syncedPersonalMov = treasuryMovementsRef.current.find(
+        (m) =>
+          m.isPersonalMovement &&
+          (m.linkedValeMovementId === bizRes.movement.id ||
+            (bizRes.expense?.id && m.linkedValeExpenseId === bizRes.expense.id))
+      );
+      const updatedPersonalAcc = treasuryAccountsRef.current.find(
+        (a) => a.id === data.targetPersonalAccountId
+      );
+      if (!syncedPersonalMov || !updatedPersonalAcc) return null;
+
+      return {
+        businessMovement: bizRes.movement,
+        personalMovement: syncedPersonalMov,
+        sourceAccount: bizRes.account,
+        personalAccount: updatedPersonalAcc,
+        expense: bizRes.expense,
+        updatedCommitment: bizRes.updatedCommitment,
+      };
+    };
 
   const scheduleDebtInstallmentToCommitments: AppContextType['scheduleDebtInstallmentToCommitments'] = (
     debtId,
@@ -20077,6 +20287,8 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
         recordPersonalPayrollPayment,
         recordBusinessPaymentFromPersonalAccount,
         recordPersonalDirectMovement,
+        syncBusinessValeToPersonalAccount,
+        recordValeFromBusinessToPersonalAccount,
         openAccounts,
         openCustomerAccount,
         addItemsToOpenAccount,

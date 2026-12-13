@@ -1248,6 +1248,10 @@ export interface BusinessSettings {
   customExpensePosBanks?: string[];
   customWorkshopServicePresets?: WorkshopServicePreset[];
   savedMaterialSuppliers?: string[];
+  personalOwnerAliases?: string[];
+  personalIncomeCategories?: string[];
+  personalExpenseCategories?: string[];
+  dismissedPersonalValeKeys?: string[];
   mercadoLibreReputation?: MercadoLibreReputationConfig;
   shippingAgencyLinks?: ShippingAgencyLinkPreset[];
 }
@@ -1592,7 +1596,16 @@ export interface TreasuryMovement {
   scheduledSettlementAt?: string; // Fecha/hora ISO programada de acreditación (día siguiente 7:00 AM VET)
   settledAt?: string; // Fecha/hora ISO en la que se acreditó definitivamente en Tesorería
   isPersonalMovement?: boolean; // True si pertenece a la Cuenta Personal del dueño (no al flujo de caja del negocio)
-  personalMovementKind?: 'NOMINA_RECIBIDA' | 'PRESTAMO_A_NEGOCIO' | 'COBRO_DEUDA_NEGOCIO' | 'INGRESO_PERSONAL' | 'RETIRO_PERSONAL';
+  personalMovementKind?:
+    | 'NOMINA_RECIBIDA'
+    | 'VALE_RECIBIDO'
+    | 'PRESTAMO_A_NEGOCIO'
+    | 'COBRO_DEUDA_NEGOCIO'
+    | 'INGRESO_PERSONAL'
+    | 'RETIRO_PERSONAL';
+  incomeSource?: string; // Origen especificado para ingresos personales (ej. Otro negocio, Freelance, Alquiler)
+  linkedValeExpenseId?: string; // ID del gasto (vale) en BusinessExpense vinculado a este ingreso personal
+  linkedValeMovementId?: string; // ID del movimiento de vale en Tesorería del negocio vinculado
   linkedDebtId?: string; // ID de la deuda del negocio generada o saldada por este movimiento personal
   counterpartyAccountId?: string; // ID de la cuenta de contrapartida (ej. cuenta del negocio desde/hacia donde vino o fue el dinero)
   counterpartyAccountName?: string; // Nombre descriptivo de la cuenta de contrapartida

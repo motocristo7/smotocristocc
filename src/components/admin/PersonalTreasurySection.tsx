@@ -5,6 +5,7 @@ import {
   TreasuryAccount,
   TreasuryAccountGroup,
   TreasuryDebt,
+  TreasuryMovement,
 } from '../../types';
 import { formatBs, formatUSD } from '../../utils/whatsapp';
 import {
@@ -15,12 +16,19 @@ import {
   Check,
   CheckCircle2,
   Coins,
+  EyeOff,
   HandCoins,
+  Link2,
   Pencil,
+  PieChart,
   Plus,
+  RotateCcw,
   Search,
   ShieldCheck,
+  Tag,
   Trash2,
+  TrendingDown,
+  TrendingUp,
   UserCheck,
   Wallet,
   X,
@@ -30,6 +38,32 @@ interface PersonalTreasurySectionProps {
   showBanner: (type: 'success' | 'error' | 'info', message: string) => void;
 }
 
+type FinancePeriodFilter = 'THIS_MONTH' | 'PREV_MONTH' | 'LAST_30_DAYS' | 'ALL';
+
+const DEFAULT_PERSONAL_INCOME_CATEGORIES = [
+  'Sueldo / Negocio',
+  'Otros Negocios',
+  'Trabajo Independiente',
+  'Ventas Personales',
+  'Alquiler / Rentas',
+  'Inversiones / Intereses',
+  'Préstamo Recibido',
+  'Otros Ingresos',
+];
+
+const DEFAULT_PERSONAL_EXPENSE_CATEGORIES = [
+  'Alimentación / Mercado',
+  'Transporte / Gasolina',
+  'Salud / Farmacia',
+  'Vivienda / Hogar',
+  'Servicios / Teléfono / Internet',
+  'Familia / Hijos',
+  'Entretenimiento / Salidas',
+  'Ropa / Compras Personales',
+  'Ahorro / Inversión',
+  'Otros Gastos Personales',
+];
+
 const getLocalTodayYMD = (): string => {
   const now = new Date();
   return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(
@@ -37,11 +71,35 @@ const getLocalTodayYMD = (): string => {
   ).padStart(2, '0')}`;
 };
 
+const getLocalMonthYM = (offsetMonths = 0): string => {
+  const d = new Date();
+  d.setMonth(d.getMonth() + offsetMonths);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+};
+
+const getDaysAgoYMD = (days: number): string => {
+  const d = new Date();
+  d.setDate(d.getDate() - days);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(
+    d.getDate()
+  ).padStart(2, '0')}`;
+};
+
+const normalizeMatchText = (value: string): string =>
+  (value || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .trim();
+
 const formatNativeBalance = (acc: TreasuryAccount): string => {
   const val = Number(acc.nativeBalance) || 0;
   if (acc.currency === 'BS') return formatBs(val);
   if (acc.currency === 'USDT') {
-    return `${val.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} USDT`;
+    return `${val.toLocaleString('en-US', {
+      minimumFractionDigits: 2,
+      maximumFractionDigits: 2,
+    })} USDT`;
   }
   return formatUSD(val);
 };
@@ -54,20 +112,46 @@ const GROUP_LABELS: Record<TreasuryAccountGroup, string> = {
 
 const PERSONAL_KIND_LABEL: Record<string, string> = {
   NOMINA_RECIBIDA: 'Sueldo / Nómina cobrada',
+  VALE_RECIBIDO: 'Vale recibido del negocio',
   PRESTAMO_A_NEGOCIO: 'Pago al negocio (Deuda)',
   COBRO_DEUDA_NEGOCIO: 'Reembolso de deuda',
   INGRESO_PERSONAL: 'Ingreso personal',
-  RETIRO_PERSONAL: 'Retiro / Gasto personal',
+  RETIRO_PERSONAL: 'Gasto / Retiro personal',
 };
+
+interface DerivedBusinessVale {
+  valeKey: string;
+  expenseId?: string;
+  movementId?: string;
+  date: string;
+  amountUSD: number;
+  amountBs: number;
+  bcvRate: number;
+  beneficiary: string;
+  description: string;
+  category: string;
+  sourceAccountId?: string;
+  sourceAccountName?: string;
+  reference?: string;
+  notes?: string;
+  commitmentTitle?: string;
+  matchesOwner: boolean;
+  syncedPersonalMovement?: TreasuryMovement;
+  isDismissed: boolean;
+}
 
 export const PersonalTreasurySection: React.FC<PersonalTreasurySectionProps> = ({
   showBanner,
 }) => {
   const {
+    currentUser,
     settings,
+    updateSettings,
     treasuryAccounts,
     personalAccounts,
+    treasuryMovements,
     personalMovements,
+    expenses,
     treasuryCommitments,
     treasuryDebts,
     expenseCategories,
@@ -76,15 +160,431 @@ export const PersonalTreasurySection: React.FC<PersonalTreasurySectionProps> = (
     addTreasuryAccount,
     updateTreasuryAccount,
     deleteTreasuryAccount,
+    updateTreasuryMovement,
     deleteTreasuryMovement,
     recordPersonalPayrollPayment,
     recordBusinessPaymentFromPersonalAccount,
     recordPersonalDirectMovement,
+    syncBusinessValeToPersonalAccount,
+    recordValeFromBusinessToPersonalAccount,
     recordDebtPayment,
   } = useApp();
 
   const bcvRate = settings.bcvRate || 1;
   const todayStr = getLocalTodayYMD();
+
+  // --- Merged Personal Categories ---
+  const personalIncomeCategories = useMemo(() => {
+    const seen = new Set<string>();
+    const list: string[] = [];
+    [...DEFAULT_PERSONAL_INCOME_CATEGORIES, ...(settings.personalIncomeCategories || [])].forEach(
+      (cat) => {
+        const clean = (cat || '').trim();
+        if (!clean) return;
+        const low = clean.toLowerCase();
+        if (!seen.has(low)) {
+          seen.add(low);
+          list.push(clean);
+        }
+      }
+    );
+    return list;
+  }, [settings.personalIncomeCategories]);
+
+  const personalExpenseCategories = useMemo(() => {
+    const seen = new Set<string>();
+    const list: string[] = [];
+    [...DEFAULT_PERSONAL_EXPENSE_CATEGORIES, ...(settings.personalExpenseCategories || [])].forEach(
+      (cat) => {
+        const clean = (cat || '').trim();
+        if (!clean) return;
+        const low = clean.toLowerCase();
+        if (!seen.has(low)) {
+          seen.add(low);
+          list.push(clean);
+        }
+      }
+    );
+    return list;
+  }, [settings.personalExpenseCategories]);
+
+  // --- Owner Name Aliases for Matching Business Vales ---
+  const effectiveOwnerAliases = useMemo(() => {
+    const configured = (settings.personalOwnerAliases || [])
+      .map((s) => s.trim())
+      .filter(Boolean);
+    if (configured.length > 0) return configured;
+
+    const derived: string[] = [];
+    const seen = new Set<string>();
+    const pushUnique = (val?: string) => {
+      const clean = (val || '').trim();
+      if (!clean) return;
+      const norm = normalizeMatchText(clean);
+      if (!norm || seen.has(norm)) return;
+      seen.add(norm);
+      derived.push(clean);
+    };
+
+    personalAccounts.forEach((acc) => pushUnique(acc.ownerName));
+    if (
+      currentUser?.name &&
+      !['administrador', 'admin'].includes(normalizeMatchText(currentUser.name))
+    ) {
+      pushUnique(currentUser.name);
+    }
+    if (derived.length === 0) {
+      pushUnique('Dueño');
+    }
+    return derived;
+  }, [settings.personalOwnerAliases, personalAccounts, currentUser]);
+
+  // --- Personal Finance Control Analytics ---
+  const [financePeriod, setFinancePeriod] = useState<FinancePeriodFilter>('THIS_MONTH');
+  const [showBreakdown, setShowBreakdown] = useState(true);
+
+  const personalFinanceStats = useMemo(() => {
+    const thisMonthYM = getLocalMonthYM(0);
+    const prevMonthYM = getLocalMonthYM(-1);
+    const thirtyDaysAgo = getDaysAgoYMD(30);
+
+    const inPeriod = (dateStr: string) => {
+      const d = (dateStr || '').slice(0, 10);
+      if (financePeriod === 'ALL') return true;
+      if (financePeriod === 'THIS_MONTH') return d.slice(0, 7) === thisMonthYM;
+      if (financePeriod === 'PREV_MONTH') return d.slice(0, 7) === prevMonthYM;
+      return d >= thirtyDaysAgo;
+    };
+
+    let payrollUSD = 0;
+    let payrollCount = 0;
+    let valesUSD = 0;
+    let valesCount = 0;
+    let externalIncomeUSD = 0;
+    let externalIncomeCount = 0;
+    let personalExpenseUSD = 0;
+    let personalExpenseCount = 0;
+    let bizLoanUSD = 0;
+    let bizReimbursementUSD = 0;
+
+    const incomeBuckets = new Map<string, { label: string; usd: number; count: number }>();
+    const expenseBuckets = new Map<string, { label: string; usd: number; count: number }>();
+
+    personalMovements.forEach((mv) => {
+      if (!inPeriod(mv.date || mv.createdAt)) return;
+      const amt = Number(mv.amountUSD) || 0;
+      if (amt <= 0) return;
+
+      const kind = mv.personalMovementKind;
+
+      if (mv.type === 'INGRESO') {
+        if (kind === 'COBRO_DEUDA_NEGOCIO') {
+          bizReimbursementUSD += amt;
+          return;
+        }
+        if (kind === 'NOMINA_RECIBIDA') {
+          payrollUSD += amt;
+          payrollCount += 1;
+          const key = 'Sueldo / Nómina del Negocio';
+          const cur = incomeBuckets.get(key) || { label: key, usd: 0, count: 0 };
+          cur.usd += amt;
+          cur.count += 1;
+          incomeBuckets.set(key, cur);
+          return;
+        }
+        if (kind === 'VALE_RECIBIDO') {
+          valesUSD += amt;
+          valesCount += 1;
+          const key = 'Vales recibidos del Negocio';
+          const cur = incomeBuckets.get(key) || { label: key, usd: 0, count: 0 };
+          cur.usd += amt;
+          cur.count += 1;
+          incomeBuckets.set(key, cur);
+          return;
+        }
+
+        externalIncomeUSD += amt;
+        externalIncomeCount += 1;
+        const label =
+          (mv.incomeSource || '').trim() || (mv.category || '').trim() || 'Otros Ingresos';
+        const cur = incomeBuckets.get(label) || { label, usd: 0, count: 0 };
+        cur.usd += amt;
+        cur.count += 1;
+        incomeBuckets.set(label, cur);
+      } else {
+        if (kind === 'PRESTAMO_A_NEGOCIO') {
+          bizLoanUSD += amt;
+          return;
+        }
+        personalExpenseUSD += amt;
+        personalExpenseCount += 1;
+        const label = (mv.category || '').trim() || 'Otros Gastos Personales';
+        const cur = expenseBuckets.get(label) || { label, usd: 0, count: 0 };
+        cur.usd += amt;
+        cur.count += 1;
+        expenseBuckets.set(label, cur);
+      }
+    });
+
+    const businessIncomeUSD = Math.round((payrollUSD + valesUSD) * 100) / 100;
+    const totalPersonalIncomeUSD = Math.round((businessIncomeUSD + externalIncomeUSD) * 100) / 100;
+    const roundedExpensesUSD = Math.round(personalExpenseUSD * 100) / 100;
+    const netFlowUSD = Math.round((totalPersonalIncomeUSD - roundedExpensesUSD) * 100) / 100;
+
+    return {
+      payrollUSD: Math.round(payrollUSD * 100) / 100,
+      payrollCount,
+      valesUSD: Math.round(valesUSD * 100) / 100,
+      valesCount,
+      businessIncomeUSD,
+      externalIncomeUSD: Math.round(externalIncomeUSD * 100) / 100,
+      externalIncomeCount,
+      totalPersonalIncomeUSD,
+      personalExpenseUSD: roundedExpensesUSD,
+      personalExpenseCount,
+      netFlowUSD,
+      bizLoanUSD: Math.round(bizLoanUSD * 100) / 100,
+      bizReimbursementUSD: Math.round(bizReimbursementUSD * 100) / 100,
+      incomeBreakdown: Array.from(incomeBuckets.values()).sort((a, b) => b.usd - a.usd),
+      expenseBreakdown: Array.from(expenseBuckets.values()).sort((a, b) => b.usd - a.usd),
+    };
+  }, [personalMovements, financePeriod]);
+
+  // --- Connected Business Vales Extraction & Deduplication ---
+  const [newAliasInput, setNewAliasInput] = useState('');
+  const [valesViewScope, setValesViewScope] = useState<'MINE' | 'ALL'>('MINE');
+  const [showDismissedVales, setShowDismissedVales] = useState(false);
+  const [valeTargetAccountId, setValeTargetAccountId] = useState('');
+
+  const businessVales = useMemo<DerivedBusinessVale[]>(() => {
+    const dismissedSet = new Set(settings.dismissedPersonalValeKeys || []);
+    const normAliases = effectiveOwnerAliases.map(normalizeMatchText).filter(Boolean);
+
+    const list: DerivedBusinessVale[] = [];
+    const seenMovIds = new Set<string>();
+    const seenExpIds = new Set<string>();
+
+    const checkMatchesOwner = (haystackParts: (string | undefined)[]) => {
+      if (normAliases.length === 0) return false;
+      const haystack = normalizeMatchText(haystackParts.filter(Boolean).join(' '));
+      return normAliases.some((alias) => haystack.includes(alias));
+    };
+
+    const findSyncedPersonalMovement = (expId?: string, movId?: string) => {
+      return personalMovements.find(
+        (pm) =>
+          (expId && pm.linkedValeExpenseId === expId) ||
+          (movId && pm.linkedValeMovementId === movId)
+      );
+    };
+
+    // 1. Scan business expenses flagged as vale / adelanto
+    expenses.forEach((ex) => {
+      const isVale =
+        Boolean(ex.isSalaryAdvance) ||
+        /vale|adelanto/i.test(ex.category || '') ||
+        /vale\s*\/\s*adelanto/i.test(ex.description || '');
+      if (!isVale) return;
+
+      seenExpIds.add(ex.id);
+      if (ex.treasuryMovementId) seenMovIds.add(ex.treasuryMovementId);
+
+      const cmt = ex.linkedCommitmentId
+        ? treasuryCommitments.find((c) => c.id === ex.linkedCommitmentId)
+        : undefined;
+      const srcAcc = ex.treasuryAccountId
+        ? treasuryAccounts.find((a) => a.id === ex.treasuryAccountId)
+        : undefined;
+      const beneficiary = (ex.beneficiary || cmt?.workerName || '').trim();
+      const valeKey = `exp:${ex.id}`;
+
+      list.push({
+        valeKey,
+        expenseId: ex.id,
+        movementId: ex.treasuryMovementId || undefined,
+        date: ex.date || ex.createdAt?.slice(0, 10) || todayStr,
+        amountUSD: Number(ex.amountUSD) || 0,
+        amountBs: Number(ex.amountBs) || (Number(ex.amountUSD) || 0) * (ex.bcvRate || bcvRate),
+        bcvRate: ex.bcvRate || bcvRate,
+        beneficiary,
+        description: ex.description || 'Vale / Adelanto',
+        category: ex.category || 'Vales / Adelantos de Sueldo',
+        sourceAccountId: ex.treasuryAccountId,
+        sourceAccountName: srcAcc?.name || ex.paymentMethod,
+        reference: ex.reference,
+        notes: ex.notes,
+        commitmentTitle: ex.linkedCommitmentTitle || cmt?.title,
+        matchesOwner: checkMatchesOwner([
+          beneficiary,
+          ex.description,
+          ex.linkedCommitmentTitle,
+          cmt?.workerName,
+          cmt?.title,
+        ]),
+        syncedPersonalMovement: findSyncedPersonalMovement(ex.id, ex.treasuryMovementId),
+        isDismissed: dismissedSet.has(valeKey),
+      });
+    });
+
+    // 2. Scan standalone business treasury movements not linked to an already-included expense
+    treasuryMovements.forEach((mv) => {
+      if (mv.isPersonalMovement || mv.type !== 'GASTO') return;
+      if (seenMovIds.has(mv.id)) return;
+      if (mv.expenseId && seenExpIds.has(mv.expenseId)) return;
+
+      const isVale =
+        Boolean(mv.salaryAdvanceCommitmentId) ||
+        /vale|adelanto/i.test(mv.category || '') ||
+        /vale\s*\/\s*adelanto/i.test(mv.description || '');
+      if (!isVale) return;
+
+      const cmt = mv.salaryAdvanceCommitmentId
+        ? treasuryCommitments.find((c) => c.id === mv.salaryAdvanceCommitmentId)
+        : undefined;
+      const valeKey = `mov:${mv.id}`;
+      const beneficiary = (cmt?.workerName || '').trim();
+
+      list.push({
+        valeKey,
+        expenseId: mv.expenseId || undefined,
+        movementId: mv.id,
+        date: mv.date || mv.createdAt?.slice(0, 10) || todayStr,
+        amountUSD: Number(mv.amountUSD) || 0,
+        amountBs: Number(mv.amountBs) || (Number(mv.amountUSD) || 0) * (mv.bcvRate || bcvRate),
+        bcvRate: mv.bcvRate || bcvRate,
+        beneficiary,
+        description: mv.description || 'Vale de Tesorería',
+        category: mv.category || 'Vales / Adelantos de Sueldo',
+        sourceAccountId: mv.accountId,
+        sourceAccountName: mv.accountName,
+        reference: mv.reference,
+        notes: mv.notes,
+        commitmentTitle: cmt?.title,
+        matchesOwner: checkMatchesOwner([
+          beneficiary,
+          mv.description,
+          mv.notes,
+          cmt?.workerName,
+          cmt?.title,
+        ]),
+        syncedPersonalMovement: findSyncedPersonalMovement(mv.expenseId, mv.id),
+        isDismissed: dismissedSet.has(valeKey),
+      });
+    });
+
+    return list.sort((a, b) => (b.date || '').localeCompare(a.date || ''));
+  }, [
+    expenses,
+    treasuryMovements,
+    treasuryCommitments,
+    treasuryAccounts,
+    personalMovements,
+    effectiveOwnerAliases,
+    settings.dismissedPersonalValeKeys,
+    bcvRate,
+    todayStr,
+  ]);
+
+  const ownerValesCount = useMemo(
+    () => businessVales.filter((v) => v.matchesOwner && !v.isDismissed).length,
+    [businessVales]
+  );
+
+  const pendingOwnerValesCount = useMemo(
+    () =>
+      businessVales.filter(
+        (v) => v.matchesOwner && !v.syncedPersonalMovement && !v.isDismissed
+      ).length,
+    [businessVales]
+  );
+
+  const dismissedValesCount = useMemo(
+    () => businessVales.filter((v) => v.isDismissed).length,
+    [businessVales]
+  );
+
+  const visibleBusinessVales = useMemo(() => {
+    return businessVales.filter((v) => {
+      if (valesViewScope === 'MINE' && !v.matchesOwner) return false;
+      if (!showDismissedVales && v.isDismissed) return false;
+      return true;
+    });
+  }, [businessVales, valesViewScope, showDismissedVales]);
+
+  const handleAddOwnerAlias = (e: React.FormEvent) => {
+    e.preventDefault();
+    const clean = newAliasInput.trim();
+    if (!clean) return;
+    const norm = normalizeMatchText(clean);
+    if (effectiveOwnerAliases.some((a) => normalizeMatchText(a) === norm)) {
+      setNewAliasInput('');
+      return;
+    }
+    const nextAliases = [...effectiveOwnerAliases, clean];
+    updateSettings({ personalOwnerAliases: nextAliases });
+    setNewAliasInput('');
+    showBanner('success', `Nombre "${clean}" agregado para detectar tus vales.`);
+  };
+
+  const handleRemoveOwnerAlias = (aliasToRemove: string) => {
+    const nextAliases = effectiveOwnerAliases.filter((a) => a !== aliasToRemove);
+    updateSettings({ personalOwnerAliases: nextAliases });
+  };
+
+  const handleDismissVale = (valeKey: string) => {
+    const existing = settings.dismissedPersonalValeKeys || [];
+    if (existing.includes(valeKey)) return;
+    updateSettings({ dismissedPersonalValeKeys: [...existing, valeKey] });
+    showBanner('info', 'Vale marcado como ya conciliado / omitido.');
+  };
+
+  const handleRestoreVale = (valeKey: string) => {
+    const existing = settings.dismissedPersonalValeKeys || [];
+    updateSettings({
+      dismissedPersonalValeKeys: existing.filter((k) => k !== valeKey),
+    });
+    showBanner('info', 'Vale restaurado a la lista activa.');
+  };
+
+  const handleCreditValeToPersonal = (vale: DerivedBusinessVale) => {
+    if (personalAccounts.length === 0) {
+      showBanner('info', 'Crea primero una Cuenta Personal para acreditar este vale.');
+      openNewPersonalAccountModal();
+      return;
+    }
+    const chosenAccId =
+      valeTargetAccountId && personalAccounts.some((a) => a.id === valeTargetAccountId)
+        ? valeTargetAccountId
+        : personalAccounts[0].id;
+
+    const res = syncBusinessValeToPersonalAccount({
+      personalAccountId: chosenAccId,
+      valeExpenseId: vale.expenseId,
+      valeMovementId: vale.movementId,
+      date: vale.date,
+      amountUSD: vale.amountUSD,
+      amountBs: vale.amountBs,
+      bcvRate: vale.bcvRate,
+      description: vale.description,
+      sourceAccountId: vale.sourceAccountId,
+      sourceAccountName: vale.sourceAccountName,
+      reference: vale.reference,
+      notes: vale.notes,
+    });
+
+    if (!res) {
+      showBanner('error', 'No se pudo acreditar el vale en tu cuenta personal.');
+      return;
+    }
+    if (res.alreadySynced) {
+      showBanner('info', 'Este vale ya estaba acreditado en tu cuenta personal.');
+      return;
+    }
+    showBanner(
+      'success',
+      `Vale de ${formatUSD(res.movement.amountUSD)} acreditado en ${res.account.name}.`
+    );
+  };
 
   // --- Derived Owner Debts ---
   const ownerDebts = useMemo(() => {
@@ -122,6 +622,14 @@ export const PersonalTreasurySection: React.FC<PersonalTreasurySectionProps> = (
     () =>
       treasuryCommitments.filter(
         (c) => !c.isPaid && c.category === 'NOMINA_SUELDOS'
+      ),
+    [treasuryCommitments]
+  );
+
+  const eligibleValeCommitments = useMemo(
+    () =>
+      treasuryCommitments.filter(
+        (c) => !c.isPaid && c.category !== 'PROVEEDORES'
       ),
     [treasuryCommitments]
   );
@@ -200,25 +708,45 @@ export const PersonalTreasurySection: React.FC<PersonalTreasurySectionProps> = (
   const [settleSyncExpense, setSettleSyncExpense] = useState(false);
   const [settleError, setSettleError] = useState('');
 
-  // --- Modal 5: Direct Personal Movement (unrelated to business) ---
+  // --- Modal 5: Direct Personal Finance Movement (Income with Source / Personal Expense) ---
   const [isDirectModalOpen, setIsDirectModalOpen] = useState(false);
+  const [editingDirectMovement, setEditingDirectMovement] = useState<TreasuryMovement | null>(null);
   const [directType, setDirectType] = useState<'INGRESO' | 'GASTO'>('GASTO');
   const [directAccId, setDirectAccId] = useState('');
   const [directCurrency, setDirectCurrency] = useState<'USD' | 'BS' | 'USDT'>('USD');
   const [directAmount, setDirectAmount] = useState('');
   const [directRate, setDirectRate] = useState(String(bcvRate));
   const [directDate, setDirectDate] = useState(todayStr);
-  const [directCategory, setDirectCategory] = useState('Gasto Personal');
+  const [directCategory, setDirectCategory] = useState(DEFAULT_PERSONAL_EXPENSE_CATEGORIES[0]);
+  const [directIncomeSource, setDirectIncomeSource] = useState('');
+  const [directCounterpartyName, setDirectCounterpartyName] = useState('');
   const [directDescription, setDirectDescription] = useState('');
   const [directReference, setDirectReference] = useState('');
   const [directNotes, setDirectNotes] = useState('');
   const [directError, setDirectError] = useState('');
+  const [showInlineDirectCat, setShowInlineDirectCat] = useState(false);
+  const [inlineDirectCatInput, setInlineDirectCatInput] = useState('');
+
+  // --- Modal 6: Record Business Vale directly into Personal Account ---
+  const [isValeModalOpen, setIsValeModalOpen] = useState(false);
+  const [valeSourceAccId, setValeSourceAccId] = useState('');
+  const [valeTargetPersonalAccId, setValeTargetPersonalAccId] = useState('');
+  const [valeCommitmentId, setValeCommitmentId] = useState('');
+  const [valeCurrency, setValeCurrency] = useState<'USD' | 'BS' | 'USDT'>('USD');
+  const [valeAmount, setValeAmount] = useState('');
+  const [valeRate, setValeRate] = useState(String(bcvRate));
+  const [valeDate, setValeDate] = useState(todayStr);
+  const [valeBeneficiary, setValeBeneficiary] = useState('');
+  const [valeDescription, setValeDescription] = useState('');
+  const [valeReference, setValeReference] = useState('');
+  const [valeNotes, setValeNotes] = useState('');
+  const [valeError, setValeError] = useState('');
 
   // --- Open Modal Helpers ---
   const openNewPersonalAccountModal = () => {
     setEditingAccount(null);
     setAccName('');
-    setAccOwnerName('Dueño');
+    setAccOwnerName(effectiveOwnerAliases[0] || 'Dueño');
     setAccGroup('EFECTIVO');
     setAccCurrency('USD');
     setAccNativeBalance('0');
@@ -330,25 +858,129 @@ export const PersonalTreasurySection: React.FC<PersonalTreasurySectionProps> = (
     }
     const acc =
       personalAccounts.find((a) => a.id === presetAccId) || personalAccounts[0];
+    setEditingDirectMovement(null);
     setDirectType(type);
     setDirectAccId(acc.id);
     setDirectCurrency(acc.currency);
     setDirectAmount('');
     setDirectRate(String(bcvRate));
     setDirectDate(todayStr);
-    setDirectCategory(type === 'INGRESO' ? 'Ingreso Personal' : 'Gasto Personal');
+    setDirectCategory(
+      type === 'INGRESO'
+        ? personalIncomeCategories[1] || personalIncomeCategories[0] || 'Otros Ingresos'
+        : personalExpenseCategories[0] || 'Alimentación / Mercado'
+    );
+    setDirectIncomeSource('');
+    setDirectCounterpartyName('');
     setDirectDescription('');
     setDirectReference('');
     setDirectNotes('');
     setDirectError('');
+    setShowInlineDirectCat(false);
+    setInlineDirectCatInput('');
     setIsDirectModalOpen(true);
+  };
+
+  const openEditDirectMovementModal = (mv: TreasuryMovement) => {
+    const acc = personalAccounts.find((a) => a.id === mv.accountId);
+    const rate = mv.bcvRate || bcvRate || 1;
+    const movCurrency = acc?.currency || 'USD';
+    const amountInCurrency =
+      movCurrency === 'BS'
+        ? Number(mv.amountBs) || Math.round((Number(mv.amountUSD) || 0) * rate * 100) / 100
+        : Number(mv.amountUSD) || 0;
+
+    setEditingDirectMovement(mv);
+    setDirectType(mv.type === 'INGRESO' ? 'INGRESO' : 'GASTO');
+    setDirectAccId(mv.accountId);
+    setDirectCurrency(movCurrency);
+    setDirectAmount(String(amountInCurrency));
+    setDirectRate(String(rate));
+    setDirectDate(mv.date || todayStr);
+    setDirectCategory(
+      mv.category ||
+        (mv.type === 'INGRESO'
+          ? personalIncomeCategories[0]
+          : personalExpenseCategories[0])
+    );
+    setDirectIncomeSource(mv.incomeSource || '');
+    setDirectCounterpartyName(mv.counterpartyAccountName || '');
+    setDirectDescription(mv.description || '');
+    setDirectReference(mv.reference || '');
+    setDirectNotes(mv.notes || '');
+    setDirectError('');
+    setShowInlineDirectCat(false);
+    setInlineDirectCatInput('');
+    setIsDirectModalOpen(true);
+  };
+
+  const openNewValeModal = () => {
+    if (personalAccounts.length === 0) {
+      showBanner('info', 'Crea primero una Cuenta Personal para recibir el vale.');
+      openNewPersonalAccountModal();
+      return;
+    }
+    if (treasuryAccounts.length === 0) {
+      showBanner('error', 'No hay cuentas en Tesorería del negocio para descontar el vale.');
+      return;
+    }
+    const defaultSrc = treasuryAccounts[0];
+    const defaultDst =
+      (valeTargetAccountId && personalAccounts.find((a) => a.id === valeTargetAccountId)) ||
+      personalAccounts[0];
+    const defaultBeneficiary = effectiveOwnerAliases[0] || defaultDst.ownerName || 'Dueño';
+
+    setValeSourceAccId(defaultSrc.id);
+    setValeTargetPersonalAccId(defaultDst.id);
+    setValeCommitmentId('');
+    setValeCurrency(defaultSrc.currency);
+    setValeAmount('');
+    setValeRate(String(bcvRate));
+    setValeDate(todayStr);
+    setValeBeneficiary(defaultBeneficiary);
+    setValeDescription(`Vale / Adelanto - ${defaultBeneficiary}`);
+    setValeReference('');
+    setValeNotes('');
+    setValeError('');
+    setIsValeModalOpen(true);
+  };
+
+  // --- Inline Custom Category Handler ---
+  const handleAddInlineDirectCategory = () => {
+    const clean = inlineDirectCatInput.trim();
+    if (!clean) return;
+    if (directType === 'INGRESO') {
+      const exists = personalIncomeCategories.some(
+        (c) => c.toLowerCase() === clean.toLowerCase()
+      );
+      if (!exists) {
+        updateSettings({
+          personalIncomeCategories: [...(settings.personalIncomeCategories || []), clean],
+        });
+      }
+      setDirectCategory(clean);
+    } else {
+      const exists = personalExpenseCategories.some(
+        (c) => c.toLowerCase() === clean.toLowerCase()
+      );
+      if (!exists) {
+        updateSettings({
+          personalExpenseCategories: [...(settings.personalExpenseCategories || []), clean],
+        });
+      }
+      setDirectCategory(clean);
+    }
+    setInlineDirectCatInput('');
+    setShowInlineDirectCat(false);
   };
 
   // --- Submit Handlers ---
   const handleSavePersonalAccount = (e: React.FormEvent) => {
     e.preventDefault();
     if (!accName.trim()) {
-      setAccError('Escribe un nombre para tu cuenta personal (Ej: Caja Personal $, Banesco Personal).');
+      setAccError(
+        'Escribe un nombre para tu cuenta personal (Ej: Caja Personal $, Banesco Personal).'
+      );
       return;
     }
     const parsedBal = parseFloat(accNativeBalance);
@@ -523,19 +1155,66 @@ export const PersonalTreasurySection: React.FC<PersonalTreasurySectionProps> = (
       setDirectError('Escribe una descripción para el movimiento.');
       return;
     }
+    if (directType === 'INGRESO' && !directIncomeSource.trim() && !directCategory.trim()) {
+      setDirectError('Especifica de dónde proviene este ingreso personal.');
+      return;
+    }
     if (Number.isNaN(amt) || amt <= 0) {
       setDirectError('Ingresa un monto válido mayor a 0.');
       return;
     }
+
+    const cleanCategory =
+      directCategory.trim() ||
+      (directType === 'INGRESO' ? 'Otros Ingresos' : 'Otros Gastos Personales');
+
+    if (editingDirectMovement) {
+      const res = updateTreasuryMovement(editingDirectMovement.id, {
+        date: directDate || todayStr,
+        type: directType,
+        accountId: directAccId,
+        category: cleanCategory,
+        description: directDescription.trim(),
+        amountInput: amt,
+        inputCurrency: directCurrency,
+        bcvRate: rate,
+        reference: directReference.trim() || undefined,
+        notes: directNotes.trim() || undefined,
+        incomeSource:
+          directType === 'INGRESO'
+            ? directIncomeSource.trim() || cleanCategory
+            : undefined,
+        counterpartyAccountName:
+          directType === 'GASTO' ? directCounterpartyName.trim() || undefined : undefined,
+      });
+      if (!res) {
+        setDirectError('No se pudo actualizar el movimiento.');
+        return;
+      }
+      setIsDirectModalOpen(false);
+      setEditingDirectMovement(null);
+      showBanner(
+        'success',
+        `Movimiento actualizado en ${res.account.name} (${formatUSD(res.movement.amountUSD)}).`
+      );
+      return;
+    }
+
     const res = recordPersonalDirectMovement({
       date: directDate || todayStr,
       accountId: directAccId,
       type: directType,
-      category: directCategory.trim() || (directType === 'INGRESO' ? 'Ingreso Personal' : 'Gasto Personal'),
+      category: cleanCategory,
       description: directDescription.trim(),
       amountInput: amt,
       inputCurrency: directCurrency,
       bcvRate: rate,
+      incomeSource:
+        directType === 'INGRESO'
+          ? directIncomeSource.trim() || cleanCategory
+          : undefined,
+      counterpartyName:
+        directType === 'GASTO' ? directCounterpartyName.trim() || undefined : undefined,
       reference: directReference.trim() || undefined,
       notes: directNotes.trim() || undefined,
     });
@@ -546,7 +1225,54 @@ export const PersonalTreasurySection: React.FC<PersonalTreasurySectionProps> = (
     setIsDirectModalOpen(false);
     showBanner(
       'success',
-      `${directType === 'INGRESO' ? 'Ingreso' : 'Retiro'} personal de ${formatUSD(res.movement.amountUSD)} registrado en ${res.account.name}.`
+      `${directType === 'INGRESO' ? 'Ingreso' : 'Gasto'} personal de ${formatUSD(
+        res.movement.amountUSD
+      )} registrado en ${res.account.name}.`
+    );
+  };
+
+  const handleConfirmNewVale = (e: React.FormEvent) => {
+    e.preventDefault();
+    const amt = parseFloat(valeAmount);
+    const rate = parseFloat(valeRate) || bcvRate;
+    if (!valeSourceAccId || !valeTargetPersonalAccId) {
+      setValeError('Selecciona la cuenta del negocio de donde sale y tu cuenta personal destino.');
+      return;
+    }
+    if (!valeBeneficiary.trim()) {
+      setValeError('Indica a nombre de quién se registra el vale.');
+      return;
+    }
+    if (!valeDescription.trim()) {
+      setValeError('Escribe un concepto para el vale.');
+      return;
+    }
+    if (Number.isNaN(amt) || amt <= 0) {
+      setValeError('Ingresa un monto válido mayor a 0.');
+      return;
+    }
+
+    const res = recordValeFromBusinessToPersonalAccount({
+      date: valeDate || todayStr,
+      sourceAccountId: valeSourceAccId,
+      targetPersonalAccountId: valeTargetPersonalAccId,
+      commitmentId: valeCommitmentId || undefined,
+      amountInput: amt,
+      inputCurrency: valeCurrency,
+      bcvRate: rate,
+      beneficiary: valeBeneficiary.trim(),
+      description: valeDescription.trim(),
+      reference: valeReference.trim() || undefined,
+      notes: valeNotes.trim() || undefined,
+    });
+    if (!res) {
+      setValeError('No se pudo registrar el vale. Verifica las cuentas y el monto.');
+      return;
+    }
+    setIsValeModalOpen(false);
+    showBanner(
+      'success',
+      `Vale de ${formatUSD(res.personalMovement.amountUSD)} descontado de ${res.sourceAccount.name} y acreditado en ${res.personalAccount.name}.`
     );
   };
 
@@ -567,6 +1293,7 @@ export const PersonalTreasurySection: React.FC<PersonalTreasurySectionProps> = (
         (mv.description || '').toLowerCase().includes(q) ||
         (mv.accountName || '').toLowerCase().includes(q) ||
         (mv.category || '').toLowerCase().includes(q) ||
+        (mv.incomeSource || '').toLowerCase().includes(q) ||
         (mv.movementNumber || '').toLowerCase().includes(q) ||
         (mv.counterpartyAccountName || '').toLowerCase().includes(q)
       );
@@ -588,7 +1315,16 @@ export const PersonalTreasurySection: React.FC<PersonalTreasurySectionProps> = (
     const src = treasuryAccounts.find((a) => a.id === payrollSourceId);
     const dst = personalAccounts.find((a) => a.id === payrollTargetId);
     return { usd, bs, src, dst };
-  }, [payrollAmount, payrollRate, payrollCurrency, bcvRate, treasuryAccounts, personalAccounts, payrollSourceId, payrollTargetId]);
+  }, [
+    payrollAmount,
+    payrollRate,
+    payrollCurrency,
+    bcvRate,
+    treasuryAccounts,
+    personalAccounts,
+    payrollSourceId,
+    payrollTargetId,
+  ]);
 
   const bizPayPreview = useMemo(() => {
     const raw = parseFloat(bizPayAmount) || 0;
@@ -628,12 +1364,63 @@ export const PersonalTreasurySection: React.FC<PersonalTreasurySectionProps> = (
       : undefined;
     const afterDebt = Math.round(Math.max(0, settleDebt.remainingAmountUSD - usd) * 100) / 100;
     return { usd, bs, srcAcc, dstPersonal, afterDebt };
-  }, [settleDebt, settleAmount, settleRate, settleCurrency, bcvRate, treasuryAccounts, personalAccounts, settleSourceAccId]);
+  }, [
+    settleDebt,
+    settleAmount,
+    settleRate,
+    settleCurrency,
+    bcvRate,
+    treasuryAccounts,
+    personalAccounts,
+    settleSourceAccId,
+  ]);
+
+  const directPreview = useMemo(() => {
+    const raw = parseFloat(directAmount) || 0;
+    const rate = parseFloat(directRate) || bcvRate;
+    const usd =
+      directCurrency === 'BS'
+        ? Math.round((raw / rate) * 100) / 100
+        : Math.round(raw * 100) / 100;
+    const bs =
+      directCurrency === 'BS'
+        ? Math.round(raw * 100) / 100
+        : Math.round(usd * rate * 100) / 100;
+    return { usd, bs };
+  }, [directAmount, directRate, directCurrency, bcvRate]);
+
+  const valePreview = useMemo(() => {
+    const raw = parseFloat(valeAmount) || 0;
+    const rate = parseFloat(valeRate) || bcvRate;
+    const usd =
+      valeCurrency === 'BS'
+        ? Math.round((raw / rate) * 100) / 100
+        : Math.round(raw * 100) / 100;
+    const bs =
+      valeCurrency === 'BS'
+        ? Math.round(raw * 100) / 100
+        : Math.round(usd * rate * 100) / 100;
+    const src = treasuryAccounts.find((a) => a.id === valeSourceAccId);
+    const dst = personalAccounts.find((a) => a.id === valeTargetPersonalAccId);
+    return { usd, bs, src, dst };
+  }, [
+    valeAmount,
+    valeRate,
+    valeCurrency,
+    bcvRate,
+    treasuryAccounts,
+    personalAccounts,
+    valeSourceAccId,
+    valeTargetPersonalAccId,
+  ]);
+
+  const activeCategoriesForDirect =
+    directType === 'INGRESO' ? personalIncomeCategories : personalExpenseCategories;
 
   return (
     <div className="space-y-6">
       {/* Header + Action Toolbar */}
-      <div className="bg-white rounded-2xl border border-slate-200 p-5 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
+      <div className="bg-white rounded-2xl border border-slate-200 p-5 flex flex-col xl:flex-row xl:items-center xl:justify-between gap-4">
         <div className="space-y-1">
           <div className="flex items-center gap-2.5">
             <div className="w-9 h-9 rounded-xl bg-slate-900 text-amber-400 flex items-center justify-center shrink-0">
@@ -641,10 +1428,10 @@ export const PersonalTreasurySection: React.FC<PersonalTreasurySectionProps> = (
             </div>
             <div>
               <h2 className="text-base font-bold text-slate-900">
-                Cuenta Personal del Dueño
+                Cuenta y Finanzas Personales del Dueño
               </h2>
               <p className="text-xs text-slate-500">
-                Excluida de la Tesorería y reportes del negocio · Recibe tus sueldos, cubre pagos del negocio generando deuda a tu favor y sáldala cuando recuperes caja
+                Excluida de la Tesorería y reportes del negocio · Controla tus ingresos (sueldo, vales y externos), gastos personales y deudas del negocio hacia ti
               </p>
             </div>
           </div>
@@ -654,15 +1441,31 @@ export const PersonalTreasurySection: React.FC<PersonalTreasurySectionProps> = (
           <button
             type="button"
             onClick={openNewPersonalAccountModal}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700 transition-colors cursor-pointer whitespace-nowrap shrink-0"
           >
             <Plus className="w-3.5 h-3.5 text-slate-500" />
-            Nueva Cuenta Personal
+            Nueva Cuenta
+          </button>
+          <button
+            type="button"
+            onClick={() => openDirectModal('INGRESO')}
+            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-emerald-200 bg-emerald-50 hover:bg-emerald-100 text-xs font-bold text-emerald-900 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+          >
+            <TrendingUp className="w-3.5 h-3.5 text-emerald-600" />
+            + Ingreso Personal
+          </button>
+          <button
+            type="button"
+            onClick={() => openDirectModal('GASTO')}
+            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-rose-200 bg-rose-50 hover:bg-rose-100 text-xs font-bold text-rose-900 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+          >
+            <TrendingDown className="w-3.5 h-3.5 text-rose-600" />
+            - Gasto Personal
           </button>
           <button
             type="button"
             onClick={() => openPayrollModal()}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-emerald-200 bg-emerald-50 hover:bg-emerald-100 text-xs font-bold text-emerald-900 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-bold text-slate-800 transition-colors cursor-pointer whitespace-nowrap shrink-0"
           >
             <ArrowDownLeft className="w-3.5 h-3.5 text-emerald-600" />
             Cobrar Mi Sueldo
@@ -670,23 +1473,15 @@ export const PersonalTreasurySection: React.FC<PersonalTreasurySectionProps> = (
           <button
             type="button"
             onClick={() => openBizPayModal()}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold transition-colors cursor-pointer whitespace-nowrap shrink-0"
+            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold transition-colors cursor-pointer whitespace-nowrap shrink-0"
           >
             <HandCoins className="w-3.5 h-3.5 text-amber-400" />
             Pagar Cuenta del Negocio
           </button>
-          <button
-            type="button"
-            onClick={() => openDirectModal('GASTO')}
-            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700 transition-colors cursor-pointer whitespace-nowrap shrink-0"
-          >
-            <ArrowUpRight className="w-3.5 h-3.5 text-slate-500" />
-            Movimiento Personal
-          </button>
         </div>
       </div>
 
-      {/* 3-Column Summary KPIs */}
+      {/* 3-Column Account & Debt KPIs */}
       <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
         <div className="bg-white rounded-2xl border border-slate-200 p-5 flex flex-col justify-between gap-2.5">
           <div className="flex items-center justify-between">
@@ -704,7 +1499,10 @@ export const PersonalTreasurySection: React.FC<PersonalTreasurySectionProps> = (
             </p>
           </div>
           <div className="pt-2 border-t border-slate-100 flex items-center justify-between text-[11px] text-slate-500">
-            <span>{personalAccounts.length} {personalAccounts.length === 1 ? 'cuenta personal' : 'cuentas personales'}</span>
+            <span>
+              {personalAccounts.length}{' '}
+              {personalAccounts.length === 1 ? 'cuenta personal' : 'cuentas personales'}
+            </span>
             <span className="font-semibold text-slate-700">Fuera de Tesorería</span>
           </div>
         </div>
@@ -731,7 +1529,8 @@ export const PersonalTreasurySection: React.FC<PersonalTreasurySectionProps> = (
           <div className="pt-2 border-t border-slate-100 flex items-center justify-between text-[11px] text-slate-500">
             <span>Por cobrar al negocio</span>
             <span className="font-semibold text-slate-700 font-mono tabular-nums">
-              {activeOwnerDebts.length} {activeOwnerDebts.length === 1 ? 'deuda activa' : 'deudas activas'}
+              {activeOwnerDebts.length}{' '}
+              {activeOwnerDebts.length === 1 ? 'deuda activa' : 'deudas activas'}
             </span>
           </div>
         </div>
@@ -760,13 +1559,481 @@ export const PersonalTreasurySection: React.FC<PersonalTreasurySectionProps> = (
         </div>
       </div>
 
+      {/* Control de Finanzas Personales (Ingresos del Negocio + Otros Ingresos vs Gastos Personales) */}
+      <section className="bg-white rounded-2xl border border-slate-200 p-5 space-y-4">
+        <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3">
+          <div className="flex items-start gap-2.5">
+            <div className="w-8 h-8 rounded-lg bg-slate-100 text-slate-700 flex items-center justify-center shrink-0">
+              <PieChart className="w-4 h-4" />
+            </div>
+            <div>
+              <h3 className="text-sm font-bold text-slate-900">
+                Control de Finanzas Personales
+              </h3>
+              <p className="text-xs text-slate-500">
+                Balance de tus ingresos del negocio (sueldo y vales), ingresos externos y gastos personales reales (excluye préstamos al negocio)
+              </p>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-1.5">
+            {(
+              [
+                { id: 'THIS_MONTH', label: 'Este Mes' },
+                { id: 'PREV_MONTH', label: 'Mes Anterior' },
+                { id: 'LAST_30_DAYS', label: 'Últimos 30 días' },
+                { id: 'ALL', label: 'Todo' },
+              ] as { id: FinancePeriodFilter; label: string }[]
+            ).map((opt) => (
+              <button
+                key={opt.id}
+                type="button"
+                onClick={() => setFinancePeriod(opt.id)}
+                className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
+                  financePeriod === opt.id
+                    ? 'bg-slate-900 text-white'
+                    : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                }`}
+              >
+                {opt.label}
+              </button>
+            ))}
+            <button
+              type="button"
+              onClick={() => setShowBreakdown((prev) => !prev)}
+              className="px-2.5 py-1.5 rounded-lg border border-slate-200 text-xs font-semibold text-slate-600 hover:bg-slate-50 cursor-pointer"
+            >
+              {showBreakdown ? 'Ocultar desglose' : 'Ver desglose'}
+            </button>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3.5">
+          <div className="rounded-xl border border-slate-200 bg-slate-50/50 p-4 space-y-1">
+            <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-500">
+              Ingresos del Negocio
+            </span>
+            <p className="text-xl font-bold text-slate-900 font-mono tabular-nums">
+              {formatUSD(personalFinanceStats.businessIncomeUSD)}
+            </p>
+            <p className="text-[11px] text-slate-500 font-mono tabular-nums">
+              Sueldos: {formatUSD(personalFinanceStats.payrollUSD)} ({personalFinanceStats.payrollCount}) · Vales:{' '}
+              {formatUSD(personalFinanceStats.valesUSD)} ({personalFinanceStats.valesCount})
+            </p>
+          </div>
+
+          <div className="rounded-xl border border-emerald-200/80 bg-emerald-50/40 p-4 space-y-1">
+            <span className="text-[11px] font-semibold uppercase tracking-wider text-emerald-800">
+              Otros Ingresos (Externos)
+            </span>
+            <p className="text-xl font-bold text-emerald-700 font-mono tabular-nums">
+              +{formatUSD(personalFinanceStats.externalIncomeUSD)}
+            </p>
+            <p className="text-[11px] text-emerald-700/80">
+              {personalFinanceStats.externalIncomeCount}{' '}
+              {personalFinanceStats.externalIncomeCount === 1 ? 'ingreso especificado' : 'ingresos especificados'}
+            </p>
+          </div>
+
+          <div className="rounded-xl border border-rose-200/80 bg-rose-50/40 p-4 space-y-1">
+            <span className="text-[11px] font-semibold uppercase tracking-wider text-rose-800">
+              Gastos Personales
+            </span>
+            <p className="text-xl font-bold text-rose-700 font-mono tabular-nums">
+              -{formatUSD(personalFinanceStats.personalExpenseUSD)}
+            </p>
+            <p className="text-[11px] text-rose-700/80">
+              {personalFinanceStats.personalExpenseCount}{' '}
+              {personalFinanceStats.personalExpenseCount === 1 ? 'gasto registrado' : 'gastos registrados'}
+            </p>
+          </div>
+
+          <div className="rounded-xl border border-slate-200 bg-white p-4 space-y-1">
+            <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-500">
+              Flujo Neto Personal
+            </span>
+            <p
+              className={`text-xl font-bold font-mono tabular-nums ${
+                personalFinanceStats.netFlowUSD >= 0 ? 'text-emerald-700' : 'text-rose-700'
+              }`}
+            >
+              {personalFinanceStats.netFlowUSD >= 0 ? '+' : ''}
+              {formatUSD(personalFinanceStats.netFlowUSD)}
+            </p>
+            <p className="text-[11px] text-slate-500 font-mono tabular-nums">
+              Total ingresos: {formatUSD(personalFinanceStats.totalPersonalIncomeUSD)}
+            </p>
+          </div>
+        </div>
+
+        {(personalFinanceStats.bizLoanUSD > 0 || personalFinanceStats.bizReimbursementUSD > 0) && (
+          <div className="px-3.5 py-2.5 rounded-xl bg-amber-50/60 border border-amber-200/80 flex flex-wrap items-center justify-between gap-2 text-xs text-amber-900">
+            <span>
+              <strong>Movimientos de capital con el negocio (fuera de tus gastos personales):</strong>
+            </span>
+            <span className="font-mono tabular-nums">
+              Cubierto al negocio: <strong>{formatUSD(personalFinanceStats.bizLoanUSD)}</strong> · Reembolsado:{' '}
+              <strong>{formatUSD(personalFinanceStats.bizReimbursementUSD)}</strong>
+            </span>
+          </div>
+        )}
+
+        {showBreakdown &&
+          (personalFinanceStats.incomeBreakdown.length > 0 ||
+            personalFinanceStats.expenseBreakdown.length > 0) && (
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 pt-1">
+              <div className="rounded-xl border border-slate-200 p-4 space-y-2.5">
+                <div className="flex items-center justify-between">
+                  <h4 className="text-xs font-bold uppercase tracking-wider text-slate-600">
+                    Ingresos por Origen / Categoría
+                  </h4>
+                  <span className="text-xs font-mono font-bold text-emerald-700 tabular-nums">
+                    {formatUSD(personalFinanceStats.totalPersonalIncomeUSD)}
+                  </span>
+                </div>
+                {personalFinanceStats.incomeBreakdown.length === 0 ? (
+                  <p className="text-xs text-slate-400 py-2">Sin ingresos en este período.</p>
+                ) : (
+                  <div className="space-y-2">
+                    {personalFinanceStats.incomeBreakdown.map((item) => {
+                      const pct =
+                        personalFinanceStats.totalPersonalIncomeUSD > 0
+                          ? Math.min(
+                              100,
+                              Math.round(
+                                (item.usd / personalFinanceStats.totalPersonalIncomeUSD) * 100
+                              )
+                            )
+                          : 0;
+                      return (
+                        <div key={item.label} className="space-y-1">
+                          <div className="flex items-center justify-between text-xs">
+                            <span className="font-medium text-slate-800 truncate pr-2">
+                              {item.label}{' '}
+                              <span className="text-[10px] text-slate-400">({item.count})</span>
+                            </span>
+                            <span className="font-mono font-semibold text-slate-900 tabular-nums shrink-0">
+                              {formatUSD(item.usd)}{' '}
+                              <span className="text-[10px] text-slate-400">({pct}%)</span>
+                            </span>
+                          </div>
+                          <div className="h-1.5 rounded-full bg-slate-100 overflow-hidden">
+                            <div
+                              style={{ width: `${pct}%` }}
+                              className="h-full rounded-full bg-emerald-600"
+                            />
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+
+              <div className="rounded-xl border border-slate-200 p-4 space-y-2.5">
+                <div className="flex items-center justify-between">
+                  <h4 className="text-xs font-bold uppercase tracking-wider text-slate-600">
+                    Gastos Personales por Categoría
+                  </h4>
+                  <span className="text-xs font-mono font-bold text-rose-700 tabular-nums">
+                    {formatUSD(personalFinanceStats.personalExpenseUSD)}
+                  </span>
+                </div>
+                {personalFinanceStats.expenseBreakdown.length === 0 ? (
+                  <p className="text-xs text-slate-400 py-2">
+                    Sin gastos personales en este período.
+                  </p>
+                ) : (
+                  <div className="space-y-2">
+                    {personalFinanceStats.expenseBreakdown.map((item) => {
+                      const pct =
+                        personalFinanceStats.personalExpenseUSD > 0
+                          ? Math.min(
+                              100,
+                              Math.round((item.usd / personalFinanceStats.personalExpenseUSD) * 100)
+                            )
+                          : 0;
+                      return (
+                        <div key={item.label} className="space-y-1">
+                          <div className="flex items-center justify-between text-xs">
+                            <span className="font-medium text-slate-800 truncate pr-2">
+                              {item.label}{' '}
+                              <span className="text-[10px] text-slate-400">({item.count})</span>
+                            </span>
+                            <span className="font-mono font-semibold text-slate-900 tabular-nums shrink-0">
+                              {formatUSD(item.usd)}{' '}
+                              <span className="text-[10px] text-slate-400">({pct}%)</span>
+                            </span>
+                          </div>
+                          <div className="h-1.5 rounded-full bg-slate-100 overflow-hidden">
+                            <div
+                              style={{ width: `${pct}%` }}
+                              className="h-full rounded-full bg-rose-600"
+                            />
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
+      </section>
+
+      {/* Section: Connected Business Vales ("Vales de Tesorería a Mi Nombre") */}
+      <section className="bg-white rounded-2xl border border-slate-200 overflow-hidden">
+        <div className="p-5 border-b border-slate-200 space-y-3">
+          <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3">
+            <div className="flex items-start gap-2.5">
+              <div className="w-8 h-8 rounded-lg bg-amber-50 border border-amber-200 text-amber-700 flex items-center justify-center shrink-0">
+                <Link2 className="w-4 h-4" />
+              </div>
+              <div>
+                <h3 className="text-sm font-bold text-slate-900">
+                  Vales de Tesorería a Mi Nombre ({pendingOwnerValesCount} pendientes por acreditar)
+                </h3>
+                <p className="text-xs text-slate-500">
+                  Detecta automáticamente los vales y adelantos registrados en Tesorería o Gastos del negocio a tu nombre para acreditarlos en tu cuenta personal
+                </p>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="inline-flex rounded-lg bg-slate-100 p-0.5">
+                <button
+                  type="button"
+                  onClick={() => setValesViewScope('MINE')}
+                  className={`px-2.5 py-1 rounded-md text-xs font-semibold cursor-pointer transition-colors ${
+                    valesViewScope === 'MINE'
+                      ? 'bg-white text-slate-900 shadow-xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  A mi nombre ({ownerValesCount})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setValesViewScope('ALL')}
+                  className={`px-2.5 py-1 rounded-md text-xs font-semibold cursor-pointer transition-colors ${
+                    valesViewScope === 'ALL'
+                      ? 'bg-white text-slate-900 shadow-xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  Todos los vales ({businessVales.filter((v) => !v.isDismissed).length})
+                </button>
+              </div>
+
+              {dismissedValesCount > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setShowDismissedVales((prev) => !prev)}
+                  className="px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-600 cursor-pointer"
+                >
+                  {showDismissedVales
+                    ? 'Ocultar conciliados'
+                    : `Conciliados (${dismissedValesCount})`}
+                </button>
+              )}
+
+              <button
+                type="button"
+                onClick={openNewValeModal}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold cursor-pointer whitespace-nowrap"
+              >
+                <Plus className="w-3.5 h-3.5 text-amber-400" />
+                Nuevo Vale desde Tesorería
+              </button>
+            </div>
+          </div>
+
+          {/* Owner Aliases & Default Target Personal Account Bar */}
+          <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3 pt-2 border-t border-slate-100">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="text-[11px] font-semibold text-slate-500 mr-1">
+                Nombres / Alias para detectar tus vales:
+              </span>
+              {effectiveOwnerAliases.map((alias) => (
+                <span
+                  key={alias}
+                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-slate-100 border border-slate-200 text-[11px] font-semibold text-slate-800"
+                >
+                  {alias}
+                  {effectiveOwnerAliases.length > 1 && (
+                    <button
+                      type="button"
+                      onClick={() => handleRemoveOwnerAlias(alias)}
+                      className="text-slate-400 hover:text-rose-600 cursor-pointer"
+                      title={`Quitar alias "${alias}"`}
+                    >
+                      <X className="w-3 h-3" />
+                    </button>
+                  )}
+                </span>
+              ))}
+              <form onSubmit={handleAddOwnerAlias} className="inline-flex items-center gap-1">
+                <input
+                  type="text"
+                  value={newAliasInput}
+                  onChange={(e) => setNewAliasInput(e.target.value)}
+                  placeholder="Agregar tu nombre/alias..."
+                  className="px-2 py-1 rounded-lg border border-slate-200 text-[11px] w-40"
+                />
+                <button
+                  type="submit"
+                  className="px-2 py-1 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-[11px] font-semibold text-slate-700 cursor-pointer"
+                >
+                  + Añadir
+                </button>
+              </form>
+            </div>
+
+            {personalAccounts.length > 1 && (
+              <div className="flex items-center gap-2 shrink-0">
+                <span className="text-[11px] font-semibold text-slate-500">
+                  Acreditar en:
+                </span>
+                <select
+                  value={valeTargetAccountId || personalAccounts[0]?.id || ''}
+                  onChange={(e) => setValeTargetAccountId(e.target.value)}
+                  className="px-2.5 py-1 rounded-lg border border-slate-200 text-xs bg-white"
+                >
+                  {personalAccounts.map((acc) => (
+                    <option key={acc.id} value={acc.id}>
+                      {acc.name} ({acc.currency})
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
+          </div>
+        </div>
+
+        {visibleBusinessVales.length === 0 ? (
+          <div className="p-8 text-center text-xs text-slate-500 space-y-1">
+            <p>
+              {valesViewScope === 'MINE'
+                ? 'No hay vales del negocio registrados con tus nombres/alias configurados.'
+                : 'No hay vales ni adelantos de sueldo registrados en el negocio.'}
+            </p>
+            {valesViewScope === 'MINE' && businessVales.length > 0 && (
+              <p className="text-[11px] text-slate-400">
+                Si un vale tiene otro nombre o descripción, agrega ese nombre arriba o cambia a &quot;Todos los vales&quot;.
+              </p>
+            )}
+          </div>
+        ) : (
+          <div className="divide-y divide-slate-100">
+            {visibleBusinessVales.map((vale) => {
+              const synced = vale.syncedPersonalMovement;
+              return (
+                <div
+                  key={vale.valeKey}
+                  className="p-4 sm:px-5 flex flex-col lg:flex-row lg:items-center justify-between gap-3 hover:bg-slate-50/70 transition-colors"
+                >
+                  <div className="min-w-0 flex-1 space-y-1">
+                    <div className="flex flex-wrap items-center gap-2 text-xs">
+                      <span className="font-mono text-slate-500">{vale.date}</span>
+                      <span className="text-slate-300">·</span>
+                      <span className="font-bold text-slate-900">{vale.description}</span>
+                      {vale.beneficiary && (
+                        <>
+                          <span className="text-slate-300">·</span>
+                          <span className="font-semibold text-slate-700">
+                            Para: {vale.beneficiary}
+                          </span>
+                        </>
+                      )}
+                      <span className="text-slate-300">·</span>
+                      {synced ? (
+                        <span className="font-semibold text-emerald-700">
+                          Acreditado en {synced.accountName}
+                        </span>
+                      ) : vale.isDismissed ? (
+                        <span className="font-semibold text-slate-500">Ya conciliado</span>
+                      ) : (
+                        <span className="font-semibold text-amber-700">
+                          Pendiente por acreditar
+                        </span>
+                      )}
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-slate-500">
+                      {vale.sourceAccountName && (
+                        <span>
+                          Salió de: <strong className="text-slate-700">{vale.sourceAccountName}</strong>
+                        </span>
+                      )}
+                      {vale.commitmentTitle && (
+                        <span>
+                          · Descontado de: <strong className="text-slate-700">{vale.commitmentTitle}</strong>
+                        </span>
+                      )}
+                      {vale.reference && <span>· Ref: {vale.reference}</span>}
+                    </div>
+                  </div>
+
+                  <div className="flex items-center justify-between lg:justify-end gap-3 shrink-0">
+                    <div className="text-left lg:text-right">
+                      <p className="text-sm font-bold text-slate-900 font-mono tabular-nums">
+                        {formatUSD(vale.amountUSD)}
+                      </p>
+                      <p className="text-[11px] text-slate-500 font-mono tabular-nums">
+                        {formatBs(vale.amountBs)}
+                      </p>
+                    </div>
+
+                    {synced ? (
+                      <span className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-emerald-50 border border-emerald-200 text-[11px] font-bold text-emerald-800">
+                        <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
+                        Sincronizado
+                      </span>
+                    ) : vale.isDismissed ? (
+                      <button
+                        type="button"
+                        onClick={() => handleRestoreVale(vale.valeKey)}
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-[11px] font-semibold text-slate-700 cursor-pointer"
+                      >
+                        <RotateCcw className="w-3 h-3" />
+                        Restaurar
+                      </button>
+                    ) : (
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => handleCreditValeToPersonal(vale)}
+                          className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold cursor-pointer whitespace-nowrap"
+                        >
+                          <ArrowDownLeft className="w-3.5 h-3.5" />
+                          Acreditar en Mi Cuenta
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleDismissVale(vale.valeKey)}
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-[11px] font-semibold text-slate-600 cursor-pointer whitespace-nowrap"
+                          title="Marcar como ya recibido o no aplica a mi cuenta"
+                        >
+                          <EyeOff className="w-3 h-3" />
+                          Ignorar
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </section>
+
       {/* Section 1: Personal Accounts List */}
       <section className="bg-white rounded-2xl border border-slate-200 p-5 space-y-4">
         <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
           <div>
             <h3 className="text-sm font-bold text-slate-900">Tus Cuentas Personales</h3>
             <p className="text-xs text-slate-500">
-              Cuentas separadas para recibir tu nómina y manejar tus fondos sin alterar el saldo operativo de la tienda
+              Cuentas separadas para recibir tu nómina, vales, otros ingresos y controlar tus gastos sin alterar el saldo operativo de la tienda
             </p>
           </div>
         </div>
@@ -777,7 +2044,7 @@ export const PersonalTreasurySection: React.FC<PersonalTreasurySectionProps> = (
               Aún no has creado ninguna cuenta personal
             </p>
             <p className="text-xs text-slate-500 max-w-md mx-auto">
-              Crea tu cuenta personal (en Dólares, Bolívares o USDT) para recibir pagos de tu sueldo y cubrir cuentas del negocio dejando registro automático de la deuda a tu favor.
+              Crea tu cuenta personal (en Dólares, Bolívares o USDT) para recibir pagos de tu sueldo, acreditar vales, registrar ingresos externos y cubrir cuentas del negocio dejando deuda a tu favor.
             </p>
             <button
               type="button"
@@ -873,18 +2140,32 @@ export const PersonalTreasurySection: React.FC<PersonalTreasurySectionProps> = (
                     )}
                   </div>
 
-                  <div className="flex flex-wrap items-center gap-1.5 pt-2 border-t border-slate-200/80">
+                  <div className="grid grid-cols-2 gap-1.5 pt-2 border-t border-slate-200/80">
+                    <button
+                      type="button"
+                      onClick={() => openDirectModal('INGRESO', acc.id)}
+                      className="px-2 py-1.5 rounded-lg bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 text-[11px] font-bold text-emerald-900 cursor-pointer whitespace-nowrap"
+                    >
+                      + Ingreso
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => openDirectModal('GASTO', acc.id)}
+                      className="px-2 py-1.5 rounded-lg bg-rose-50 hover:bg-rose-100 border border-rose-200 text-[11px] font-bold text-rose-900 cursor-pointer whitespace-nowrap"
+                    >
+                      - Gasto
+                    </button>
                     <button
                       type="button"
                       onClick={() => openPayrollModal(acc.id)}
-                      className="flex-1 px-2.5 py-1.5 rounded-lg bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 text-[11px] font-bold text-emerald-900 cursor-pointer whitespace-nowrap"
+                      className="px-2 py-1.5 rounded-lg bg-white hover:bg-slate-50 border border-slate-200 text-[11px] font-semibold text-slate-700 cursor-pointer whitespace-nowrap"
                     >
-                      + Cobrar Sueldo
+                      Cobrar Sueldo
                     </button>
                     <button
                       type="button"
                       onClick={() => openBizPayModal(acc.id)}
-                      className="flex-1 px-2.5 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-[11px] font-bold text-white cursor-pointer whitespace-nowrap"
+                      className="px-2 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-[11px] font-bold text-white cursor-pointer whitespace-nowrap"
                     >
                       Pagar Negocio
                     </button>
@@ -1054,7 +2335,7 @@ export const PersonalTreasurySection: React.FC<PersonalTreasurySectionProps> = (
                 Movimientos de Cuenta Personal ({filteredMovements.length})
               </h3>
               <p className="text-xs text-slate-500">
-                Historial privado de sueldos recibidos, pagos cubiertos al negocio, reembolsos y movimientos personales
+                Historial privado de sueldos recibidos, vales acreditados, ingresos externos, gastos personales, pagos al negocio y reembolsos
               </p>
             </div>
           </div>
@@ -1066,7 +2347,7 @@ export const PersonalTreasurySection: React.FC<PersonalTreasurySectionProps> = (
                 type="text"
                 value={movSearch}
                 onChange={(e) => setMovSearch(e.target.value)}
-                placeholder="Buscar descripción, cuenta..."
+                placeholder="Buscar descripción, origen, categoría..."
                 className="w-full pl-8 pr-3 py-2 rounded-xl border border-slate-200 text-xs"
               />
             </div>
@@ -1089,10 +2370,11 @@ export const PersonalTreasurySection: React.FC<PersonalTreasurySectionProps> = (
             >
               <option value="ALL">Todos los tipos de movimiento</option>
               <option value="NOMINA_RECIBIDA">Sueldo / Nómina cobrada</option>
+              <option value="VALE_RECIBIDO">Vales recibidos del negocio</option>
+              <option value="INGRESO_PERSONAL">Otros ingresos personales</option>
+              <option value="RETIRO_PERSONAL">Gastos / Retiros personales</option>
               <option value="PRESTAMO_A_NEGOCIO">Pago al negocio (Generó deuda)</option>
               <option value="COBRO_DEUDA_NEGOCIO">Reembolso de deuda cobrado</option>
-              <option value="INGRESO_PERSONAL">Ingresos personales</option>
-              <option value="RETIRO_PERSONAL">Retiros / Gastos personales</option>
             </select>
           </div>
         </div>
@@ -1117,6 +2399,9 @@ export const PersonalTreasurySection: React.FC<PersonalTreasurySectionProps> = (
               <tbody className="divide-y divide-slate-100 text-xs">
                 {filteredMovements.map((mv) => {
                   const isIncome = mv.type === 'INGRESO';
+                  const canEditDirect =
+                    mv.personalMovementKind === 'INGRESO_PERSONAL' ||
+                    mv.personalMovementKind === 'RETIRO_PERSONAL';
                   return (
                     <tr key={mv.id} className="hover:bg-slate-50/70">
                       <td className="py-3 px-4 font-mono text-slate-600 whitespace-nowrap">
@@ -1125,9 +2410,14 @@ export const PersonalTreasurySection: React.FC<PersonalTreasurySectionProps> = (
                       </td>
                       <td className="py-3 px-4">
                         <div className="font-semibold text-slate-900">{mv.accountName}</div>
+                        {mv.incomeSource && (
+                          <div className="text-[11px] text-emerald-700 font-medium">
+                            Origen: {mv.incomeSource}
+                          </div>
+                        )}
                         {mv.counterpartyAccountName && (
                           <div className="text-[11px] text-slate-500">
-                            {isIncome ? 'Desde: ' : 'Hacia: '}
+                            {isIncome ? 'Desde: ' : mv.personalMovementKind === 'RETIRO_PERSONAL' ? 'Comercio: ' : 'Hacia: '}
                             {mv.counterpartyAccountName}
                           </div>
                         )}
@@ -1135,9 +2425,15 @@ export const PersonalTreasurySection: React.FC<PersonalTreasurySectionProps> = (
                       <td className="py-3 px-4">
                         <div className="font-semibold text-slate-900">{mv.description}</div>
                         <div className="text-[11px] text-slate-500">
-                          {mv.personalMovementKind
-                            ? PERSONAL_KIND_LABEL[mv.personalMovementKind] || mv.category
-                            : mv.category}
+                          {mv.category ||
+                            (mv.personalMovementKind
+                              ? PERSONAL_KIND_LABEL[mv.personalMovementKind]
+                              : '')}
+                          {mv.personalMovementKind &&
+                          mv.category &&
+                          mv.category !== PERSONAL_KIND_LABEL[mv.personalMovementKind]
+                            ? ` · ${PERSONAL_KIND_LABEL[mv.personalMovementKind]}`
+                            : ''}
                           {mv.reference ? ` · Ref: ${mv.reference}` : ''}
                         </div>
                       </td>
@@ -1153,43 +2449,55 @@ export const PersonalTreasurySection: React.FC<PersonalTreasurySectionProps> = (
                         {formatBs(mv.amountBs)}
                       </td>
                       <td className="py-3 px-4 text-right whitespace-nowrap">
-                        {confirmDeleteMovId === mv.id ? (
-                          <div className="inline-flex items-center gap-1 bg-rose-50 border border-rose-200 rounded-lg px-2 py-1">
-                            <span className="text-[10px] font-semibold text-rose-700">
-                              ¿Revertir?
-                            </span>
+                        <div className="inline-flex items-center gap-1">
+                          {canEditDirect && (
                             <button
                               type="button"
-                              onClick={() => {
-                                deleteTreasuryMovement(mv.id, true);
-                                setConfirmDeleteMovId(null);
-                                showBanner(
-                                  'info',
-                                  'Movimiento personal eliminado y saldo ajustado.'
-                                );
-                              }}
-                              className="px-1.5 py-0.5 rounded bg-rose-600 text-white text-[10px] font-bold cursor-pointer"
+                              onClick={() => openEditDirectMovementModal(mv)}
+                              className="p-1.5 rounded-lg text-slate-400 hover:text-slate-900 hover:bg-slate-100 cursor-pointer"
+                              title="Editar movimiento personal"
                             >
-                              Sí
+                              <Pencil className="w-3.5 h-3.5" />
                             </button>
+                          )}
+                          {confirmDeleteMovId === mv.id ? (
+                            <div className="inline-flex items-center gap-1 bg-rose-50 border border-rose-200 rounded-lg px-2 py-1">
+                              <span className="text-[10px] font-semibold text-rose-700">
+                                ¿Revertir?
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  deleteTreasuryMovement(mv.id, true);
+                                  setConfirmDeleteMovId(null);
+                                  showBanner(
+                                    'info',
+                                    'Movimiento personal eliminado y saldo ajustado.'
+                                  );
+                                }}
+                                className="px-1.5 py-0.5 rounded bg-rose-600 text-white text-[10px] font-bold cursor-pointer"
+                              >
+                                Sí
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setConfirmDeleteMovId(null)}
+                                className="px-1.5 py-0.5 rounded bg-white border border-slate-200 text-slate-600 text-[10px] cursor-pointer"
+                              >
+                                No
+                              </button>
+                            </div>
+                          ) : (
                             <button
                               type="button"
-                              onClick={() => setConfirmDeleteMovId(null)}
-                              className="px-1.5 py-0.5 rounded bg-white border border-slate-200 text-slate-600 text-[10px] cursor-pointer"
+                              onClick={() => setConfirmDeleteMovId(mv.id)}
+                              className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 cursor-pointer"
+                              title="Eliminar movimiento y revertir saldo personal"
                             >
-                              No
+                              <Trash2 className="w-3.5 h-3.5" />
                             </button>
-                          </div>
-                        ) : (
-                          <button
-                            type="button"
-                            onClick={() => setConfirmDeleteMovId(mv.id)}
-                            className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 cursor-pointer"
-                            title="Eliminar movimiento y revertir saldo personal"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
-                        )}
+                          )}
+                        </div>
                       </td>
                     </tr>
                   );
@@ -1833,7 +3141,8 @@ export const PersonalTreasurySection: React.FC<PersonalTreasurySectionProps> = (
                     <option value="">Crear una nueva deuda individual a mi favor</option>
                     {activeOwnerDebts.map((d) => (
                       <option key={d.id} value={d.id}>
-                        Sumar a deuda existente: {d.debtNumber} · {d.title} ({formatUSD(d.remainingAmountUSD)})
+                        Sumar a deuda existente: {d.debtNumber} · {d.title} (
+                        {formatUSD(d.remainingAmountUSD)})
                       </option>
                     ))}
                   </select>
@@ -1910,7 +3219,9 @@ export const PersonalTreasurySection: React.FC<PersonalTreasurySectionProps> = (
               {bizPayPreview.usd > 0 && bizPayPreview.acc && (
                 <div className="p-3 rounded-xl bg-amber-50/70 border border-amber-200 text-xs space-y-1">
                   <div className="flex items-center justify-between">
-                    <span className="text-slate-600">Se descuenta de {bizPayPreview.acc.name}:</span>
+                    <span className="text-slate-600">
+                      Se descuenta de {bizPayPreview.acc.name}:
+                    </span>
                     <span className="font-mono font-bold text-rose-700 tabular-nums">
                       -{formatUSD(bizPayPreview.usd)} ({formatBs(bizPayPreview.bs)})
                     </span>
@@ -2170,21 +3481,30 @@ export const PersonalTreasurySection: React.FC<PersonalTreasurySectionProps> = (
       )}
 
       {/* =================================================================== */}
-      {/* MODAL 5: MOVIMIENTO PERSONAL DIRECTO                                */}
+      {/* MODAL 5: INGRESO PERSONAL (ESPECIFICADO) O GASTO PERSONAL           */}
       {/* =================================================================== */}
       {isDirectModalOpen && (
         <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="bg-white rounded-2xl border border-slate-200 shadow-2xl w-full max-w-md max-h-[90vh] overflow-y-auto">
+          <div className="bg-white rounded-2xl border border-slate-200 shadow-2xl w-full max-w-lg max-h-[92vh] overflow-y-auto">
             <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between">
               <div>
-                <h3 className="text-base font-bold text-slate-900">Movimiento Personal</h3>
+                <h3 className="text-base font-bold text-slate-900">
+                  {editingDirectMovement
+                    ? 'Editar Movimiento Personal'
+                    : directType === 'INGRESO'
+                      ? 'Registrar Ingreso Personal'
+                      : 'Registrar Gasto Personal'}
+                </h3>
                 <p className="text-xs text-slate-500">
-                  Depósito o retiro personal (no genera deuda ni afecta al negocio)
+                  Control personal independiente (no afecta la Tesorería ni las métricas del negocio)
                 </p>
               </div>
               <button
                 type="button"
-                onClick={() => setIsDirectModalOpen(false)}
+                onClick={() => {
+                  setIsDirectModalOpen(false);
+                  setEditingDirectMovement(null);
+                }}
                 className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 cursor-pointer"
               >
                 <X className="w-4 h-4" />
@@ -2202,22 +3522,14 @@ export const PersonalTreasurySection: React.FC<PersonalTreasurySectionProps> = (
                 <button
                   type="button"
                   onClick={() => {
-                    setDirectType('GASTO');
-                    setDirectCategory('Gasto Personal');
-                  }}
-                  className={`py-2 rounded-lg text-xs font-bold cursor-pointer transition-colors ${
-                    directType === 'GASTO'
-                      ? 'bg-white text-rose-700 shadow-xs'
-                      : 'text-slate-600 hover:text-slate-900'
-                  }`}
-                >
-                  Retiro / Gasto Personal
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
                     setDirectType('INGRESO');
-                    setDirectCategory('Ingreso Personal');
+                    if (!personalIncomeCategories.includes(directCategory)) {
+                      setDirectCategory(
+                        personalIncomeCategories[1] ||
+                          personalIncomeCategories[0] ||
+                          'Otros Ingresos'
+                      );
+                    }
                   }}
                   className={`py-2 rounded-lg text-xs font-bold cursor-pointer transition-colors ${
                     directType === 'INGRESO'
@@ -2225,7 +3537,25 @@ export const PersonalTreasurySection: React.FC<PersonalTreasurySectionProps> = (
                       : 'text-slate-600 hover:text-slate-900'
                   }`}
                 >
-                  Ingreso Personal
+                  + Ingreso Personal
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setDirectType('GASTO');
+                    if (!personalExpenseCategories.includes(directCategory)) {
+                      setDirectCategory(
+                        personalExpenseCategories[0] || 'Alimentación / Mercado'
+                      );
+                    }
+                  }}
+                  className={`py-2 rounded-lg text-xs font-bold cursor-pointer transition-colors ${
+                    directType === 'GASTO'
+                      ? 'bg-white text-rose-700 shadow-xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  - Gasto Personal
                 </button>
               </div>
 
@@ -2252,6 +3582,85 @@ export const PersonalTreasurySection: React.FC<PersonalTreasurySectionProps> = (
                 </select>
               </div>
 
+              {/* Categoría + Inline Creation */}
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between">
+                  <label className="text-xs font-semibold text-slate-700 flex items-center gap-1">
+                    <Tag className="w-3.5 h-3.5 text-slate-400" />
+                    Categoría *
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() => setShowInlineDirectCat((prev) => !prev)}
+                    className="text-[11px] font-semibold text-slate-600 hover:text-slate-900 cursor-pointer"
+                  >
+                    {showInlineDirectCat ? 'Cerrar' : '+ Nueva categoría'}
+                  </button>
+                </div>
+
+                {showInlineDirectCat && (
+                  <div className="flex items-center gap-1.5 p-2 rounded-xl bg-slate-50 border border-slate-200">
+                    <input
+                      type="text"
+                      value={inlineDirectCatInput}
+                      onChange={(e) => setInlineDirectCatInput(e.target.value)}
+                      placeholder="Nombre de la nueva categoría..."
+                      className="flex-1 px-2.5 py-1.5 rounded-lg border border-slate-200 text-xs bg-white"
+                    />
+                    <button
+                      type="button"
+                      onClick={handleAddInlineDirectCategory}
+                      className="px-3 py-1.5 rounded-lg bg-slate-900 text-white text-xs font-bold cursor-pointer"
+                    >
+                      Agregar
+                    </button>
+                  </div>
+                )}
+
+                <select
+                  value={directCategory}
+                  onChange={(e) => setDirectCategory(e.target.value)}
+                  className="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs bg-white"
+                >
+                  {activeCategoriesForDirect.map((cat) => (
+                    <option key={cat} value={cat}>
+                      {cat}
+                    </option>
+                  ))}
+                  {!activeCategoriesForDirect.includes(directCategory) && directCategory && (
+                    <option value={directCategory}>{directCategory}</option>
+                  )}
+                </select>
+              </div>
+
+              {directType === 'INGRESO' ? (
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    Origen / Especificación del Ingreso *
+                  </label>
+                  <input
+                    type="text"
+                    value={directIncomeSource}
+                    onChange={(e) => setDirectIncomeSource(e.target.value)}
+                    placeholder="Ej: Alquiler apartamento, Trabajo independiente, Venta personal, Otro negocio..."
+                    className="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs"
+                  />
+                </div>
+              ) : (
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    Comercio / A quién se pagó (opcional)
+                  </label>
+                  <input
+                    type="text"
+                    value={directCounterpartyName}
+                    onChange={(e) => setDirectCounterpartyName(e.target.value)}
+                    placeholder="Ej: Supermercado, Farmatodo, Estación de servicio..."
+                    className="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs"
+                  />
+                </div>
+              )}
+
               <div className="grid grid-cols-3 gap-3">
                 <div>
                   <label className="block text-xs font-semibold text-slate-700 mb-1">
@@ -2271,7 +3680,7 @@ export const PersonalTreasurySection: React.FC<PersonalTreasurySectionProps> = (
                 </div>
                 <div>
                   <label className="block text-xs font-semibold text-slate-700 mb-1">
-                    Monto *
+                    Monto ({directCurrency}) *
                   </label>
                   <input
                     type="number"
@@ -2299,16 +3708,29 @@ export const PersonalTreasurySection: React.FC<PersonalTreasurySectionProps> = (
                 </div>
               </div>
 
+              {directPreview.usd > 0 && (
+                <div className="px-3 py-2 rounded-xl bg-slate-50 border border-slate-200 flex items-center justify-between text-xs">
+                  <span className="text-slate-600">Equivalente calculado:</span>
+                  <span className="font-mono font-bold text-slate-900 tabular-nums">
+                    {formatUSD(directPreview.usd)} · {formatBs(directPreview.bs)}
+                  </span>
+                </div>
+              )}
+
               <div>
                 <label className="block text-xs font-semibold text-slate-700 mb-1">
-                  Descripción *
+                  Descripción / Detalle *
                 </label>
                 <input
                   type="text"
                   required
                   value={directDescription}
                   onChange={(e) => setDirectDescription(e.target.value)}
-                  placeholder="Ej: Compra familiar, Depósito propio..."
+                  placeholder={
+                    directType === 'INGRESO'
+                      ? 'Ej: Cobro de alquiler mes actual, Comisión por servicio...'
+                      : 'Ej: Compra semanal de mercado, Consulta médica...'
+                  }
                   className="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs"
                 />
               </div>
@@ -2338,10 +3760,287 @@ export const PersonalTreasurySection: React.FC<PersonalTreasurySectionProps> = (
                 </div>
               </div>
 
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  Notas adicionales (opcional)
+                </label>
+                <input
+                  type="text"
+                  value={directNotes}
+                  onChange={(e) => setDirectNotes(e.target.value)}
+                  placeholder="Observación personal..."
+                  className="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs"
+                />
+              </div>
+
               <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-100">
                 <button
                   type="button"
-                  onClick={() => setIsDirectModalOpen(false)}
+                  onClick={() => {
+                    setIsDirectModalOpen(false);
+                    setEditingDirectMovement(null);
+                  }}
+                  className="px-4 py-2 rounded-xl border border-slate-200 text-xs font-semibold text-slate-600 hover:bg-slate-50 cursor-pointer"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="submit"
+                  className={`inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-white text-xs font-bold cursor-pointer ${
+                    directType === 'INGRESO'
+                      ? 'bg-emerald-600 hover:bg-emerald-700'
+                      : 'bg-slate-900 hover:bg-slate-800'
+                  }`}
+                >
+                  <Check className="w-3.5 h-3.5" />
+                  {editingDirectMovement
+                    ? 'Guardar Cambios'
+                    : directType === 'INGRESO'
+                      ? 'Registrar Ingreso'
+                      : 'Registrar Gasto'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* =================================================================== */}
+      {/* MODAL 6: NUEVO VALE DESDE TESORERÍA DEL NEGOCIO A CUENTA PERSONAL    */}
+      {/* =================================================================== */}
+      {isValeModalOpen && (
+        <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl border border-slate-200 shadow-2xl w-full max-w-lg max-h-[92vh] overflow-y-auto">
+            <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between">
+              <div>
+                <h3 className="text-base font-bold text-slate-900">
+                  Nuevo Vale desde Tesorería a Tu Cuenta Personal
+                </h3>
+                <p className="text-xs text-slate-500">
+                  Registra el vale en Tesorería y Gastos del negocio, descuenta tu sueldo si aplica y acredítalo en tu cuenta personal
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setIsValeModalOpen(false)}
+                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <form onSubmit={handleConfirmNewVale} className="p-5 space-y-3.5">
+              {valeError && (
+                <div className="p-2.5 rounded-xl bg-rose-50 border border-rose-200 text-xs font-semibold text-rose-700">
+                  {valeError}
+                </div>
+              )}
+
+              {eligibleValeCommitments.length > 0 && (
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    Descontar de Sueldo / Compromiso en Nómina (opcional)
+                  </label>
+                  <select
+                    value={valeCommitmentId}
+                    onChange={(e) => {
+                      const cmId = e.target.value;
+                      setValeCommitmentId(cmId);
+                      const cm = eligibleValeCommitments.find((c) => c.id === cmId);
+                      if (cm) {
+                        const label = cm.workerName?.trim() || cm.title;
+                        setValeBeneficiary(label);
+                        setValeDescription(`Vale / adelanto - ${label}`);
+                      }
+                    }}
+                    className="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs bg-white"
+                  >
+                    <option value="">Vale directo sin descontar de compromiso previo</option>
+                    {eligibleValeCommitments.map((cm) => (
+                      <option key={cm.id} value={cm.id}>
+                        {cm.workerName ? `${cm.workerName} · ` : ''}
+                        {cm.title} · Pendiente: {formatUSD(cm.amountUSD)}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    Sale de Tesorería del Negocio *
+                  </label>
+                  <select
+                    required
+                    value={valeSourceAccId}
+                    onChange={(e) => {
+                      const id = e.target.value;
+                      setValeSourceAccId(id);
+                      const acc = treasuryAccounts.find((a) => a.id === id);
+                      if (acc) setValeCurrency(acc.currency);
+                    }}
+                    className="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs bg-white"
+                  >
+                    {treasuryAccounts.map((acc) => (
+                      <option key={acc.id} value={acc.id}>
+                        {acc.name} · {formatNativeBalance(acc)}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    Entra a Tu Cuenta Personal *
+                  </label>
+                  <select
+                    required
+                    value={valeTargetPersonalAccId}
+                    onChange={(e) => setValeTargetPersonalAccId(e.target.value)}
+                    className="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs bg-white"
+                  >
+                    {personalAccounts.map((acc) => (
+                      <option key={acc.id} value={acc.id}>
+                        {acc.name} · {formatNativeBalance(acc)}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-3 gap-3">
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    Moneda
+                  </label>
+                  <select
+                    value={valeCurrency}
+                    onChange={(e) =>
+                      setValeCurrency(e.target.value as 'USD' | 'BS' | 'USDT')
+                    }
+                    className="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs bg-white"
+                  >
+                    <option value="USD">USD ($)</option>
+                    <option value="BS">Bolívares (Bs)</option>
+                    <option value="USDT">USDT</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    Monto ({valeCurrency}) *
+                  </label>
+                  <input
+                    type="number"
+                    step="any"
+                    min="0.01"
+                    required
+                    value={valeAmount}
+                    onChange={(e) => setValeAmount(e.target.value)}
+                    placeholder="0.00"
+                    className="w-full px-3 py-2 rounded-xl border border-slate-200 text-sm font-mono tabular-nums"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    Tasa Bs/USD
+                  </label>
+                  <input
+                    type="number"
+                    step="any"
+                    min="0.01"
+                    value={valeRate}
+                    onChange={(e) => setValeRate(e.target.value)}
+                    className="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs font-mono"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    A nombre de *
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={valeBeneficiary}
+                    onChange={(e) => setValeBeneficiary(e.target.value)}
+                    className="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    Fecha
+                  </label>
+                  <input
+                    type="date"
+                    value={valeDate}
+                    onChange={(e) => setValeDate(e.target.value)}
+                    className="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs font-mono"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  Descripción / Concepto *
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={valeDescription}
+                  onChange={(e) => setValeDescription(e.target.value)}
+                  className="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs"
+                />
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    Referencia (opc.)
+                  </label>
+                  <input
+                    type="text"
+                    value={valeReference}
+                    onChange={(e) => setValeReference(e.target.value)}
+                    className="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs font-mono"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    Notas (opc.)
+                  </label>
+                  <input
+                    type="text"
+                    value={valeNotes}
+                    onChange={(e) => setValeNotes(e.target.value)}
+                    className="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs"
+                  />
+                </div>
+              </div>
+
+              {valePreview.usd > 0 && valePreview.src && valePreview.dst && (
+                <div className="p-3 rounded-xl bg-amber-50/70 border border-amber-200 text-xs space-y-1">
+                  <div className="flex items-center justify-between">
+                    <span className="text-slate-600">Sale de {valePreview.src.name} (Negocio):</span>
+                    <span className="font-mono font-bold text-rose-700 tabular-nums">
+                      -{formatUSD(valePreview.usd)} ({formatBs(valePreview.bs)})
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between">
+                    <span className="text-slate-600">Entra a {valePreview.dst.name} (Personal):</span>
+                    <span className="font-mono font-bold text-emerald-700 tabular-nums">
+                      +{formatUSD(valePreview.usd)}
+                    </span>
+                  </div>
+                </div>
+              )}
+
+              <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-100">
+                <button
+                  type="button"
+                  onClick={() => setIsValeModalOpen(false)}
                   className="px-4 py-2 rounded-xl border border-slate-200 text-xs font-semibold text-slate-600 hover:bg-slate-50 cursor-pointer"
                 >
                   Cancelar
@@ -2351,7 +4050,7 @@ export const PersonalTreasurySection: React.FC<PersonalTreasurySectionProps> = (
                   className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold cursor-pointer"
                 >
                   <Check className="w-3.5 h-3.5 text-amber-400" />
-                  Guardar Movimiento
+                  Registrar y Acreditar Vale
                 </button>
               </div>
             </form>

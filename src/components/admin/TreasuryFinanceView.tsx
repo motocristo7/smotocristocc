@@ -535,6 +535,7 @@ export const TreasuryFinanceView: React.FC = () => {
   const [movSyncExpense, setMovSyncExpense] = useState(true);
   const [movIsSalaryAdvance, setMovIsSalaryAdvance] = useState(false);
   const [movLinkedCommitmentId, setMovLinkedCommitmentId] = useState('');
+  const [movCreditPersonalAccountId, setMovCreditPersonalAccountId] = useState('');
   const [movError, setMovError] = useState('');
   const [showInlineNewMovCat, setShowInlineNewMovCat] = useState(false);
   const [inlineNewMovCatName, setInlineNewMovCatName] = useState('');
@@ -1686,6 +1687,7 @@ export const TreasuryFinanceView: React.FC = () => {
     setMovSyncExpense(defaultType === 'GASTO');
     setMovIsSalaryAdvance(false);
     setMovLinkedCommitmentId('');
+    setMovCreditPersonalAccountId('');
     prepareUsdtPurchaseDefaults(accounts);
     prepareUsdtSaleDefaults(accounts);
     setMovError('');
@@ -1782,6 +1784,7 @@ export const TreasuryFinanceView: React.FC = () => {
     setMovSyncExpense(true);
     setMovIsSalaryAdvance(true);
     setMovLinkedCommitmentId(cm.id);
+    setMovCreditPersonalAccountId('');
     setMovError('');
     setIsMovementModalOpen(true);
   };
@@ -1965,15 +1968,23 @@ export const TreasuryFinanceView: React.FC = () => {
       isSalaryAdvance: movType === 'GASTO' && movIsSalaryAdvance,
       linkedCommitmentId:
         movType === 'GASTO' && movIsSalaryAdvance ? movLinkedCommitmentId : undefined,
+      creditPersonalAccountId:
+        movType === 'GASTO' && movCreditPersonalAccountId
+          ? movCreditPersonalAccountId
+          : undefined,
     });
 
     if (res) {
       const advanceFeedback = res.updatedCommitment
         ? ` · Vale descontado de "${res.updatedCommitment.title}" (Restante: ${formatUSD(res.updatedCommitment.amountUSD)}).`
         : '';
+      const personalFeedback =
+        movType === 'GASTO' && movCreditPersonalAccountId
+          ? ' · Acreditado en tu Cuenta Personal.'
+          : '';
       showBanner(
         'success',
-        `${movType === 'INGRESO' ? 'Ingreso' : 'Gasto'} registrado (${res.movement.movementNumber}). Saldo actualizado en ${res.account.name}.${advanceFeedback}`
+        `${movType === 'INGRESO' ? 'Ingreso' : 'Gasto'} registrado (${res.movement.movementNumber}). Saldo actualizado en ${res.account.name}.${advanceFeedback}${personalFeedback}`
       );
       setIsMovementModalOpen(false);
     } else {
@@ -5697,6 +5708,7 @@ export const TreasuryFinanceView: React.FC = () => {
                                 }
                               } else {
                                 setMovLinkedCommitmentId('');
+                                setMovCreditPersonalAccountId('');
                               }
                             }}
                             className="mt-0.5 rounded border-indigo-300 text-indigo-600 focus:ring-indigo-500"
@@ -5758,6 +5770,40 @@ export const TreasuryFinanceView: React.FC = () => {
                             )}
                           </div>
                         )}
+
+                        {personalAccounts.length > 0 &&
+                          (movIsSalaryAdvance ||
+                            movCategory.toLowerCase().includes('vale') ||
+                            movCategory.toLowerCase().includes('adelanto')) && (
+                            <div className="pt-2 border-t border-indigo-200/80 space-y-2">
+                              <label className="flex items-center gap-2 cursor-pointer select-none text-[11px] font-semibold text-slate-800">
+                                <input
+                                  type="checkbox"
+                                  checked={Boolean(movCreditPersonalAccountId)}
+                                  onChange={(e) => {
+                                    setMovCreditPersonalAccountId(
+                                      e.target.checked ? personalAccounts[0]?.id || '' : ''
+                                    );
+                                  }}
+                                  className="rounded border-indigo-300 text-emerald-600 focus:ring-emerald-500"
+                                />
+                                <span>Acreditar también este vale en mi Cuenta Personal</span>
+                              </label>
+                              {movCreditPersonalAccountId && (
+                                <select
+                                  value={movCreditPersonalAccountId}
+                                  onChange={(e) => setMovCreditPersonalAccountId(e.target.value)}
+                                  className="w-full px-3 py-1.5 rounded-lg border border-emerald-300 bg-white text-xs font-medium text-slate-900"
+                                >
+                                  {personalAccounts.map((pa) => (
+                                    <option key={pa.id} value={pa.id}>
+                                      Acreditar en: {pa.name} ({pa.currency})
+                                    </option>
+                                  ))}
+                                </select>
+                              )}
+                            </div>
+                          )}
                       </div>
                     );
                   })()}

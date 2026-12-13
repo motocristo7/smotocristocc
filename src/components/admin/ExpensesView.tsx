@@ -107,6 +107,7 @@ export const ExpensesView: React.FC = () => {
     currentMonthExpensesBs,
     totalExpensesUSD,
     treasuryAccounts,
+    personalAccounts,
     treasuryCommitments,
     initializeDefaultTreasuryAccounts,
     totalLiquidityUSD,
@@ -144,6 +145,7 @@ export const ExpensesView: React.FC = () => {
   const [formTreasuryAccountId, setFormTreasuryAccountId] = useState('');
   const [formIsSalaryAdvance, setFormIsSalaryAdvance] = useState(false);
   const [formLinkedCommitmentId, setFormLinkedCommitmentId] = useState('');
+  const [formCreditPersonalAccountId, setFormCreditPersonalAccountId] = useState('');
   const [formError, setFormError] = useState('');
 
   // Inline new category inside Expense Form
@@ -372,6 +374,7 @@ export const ExpensesView: React.FC = () => {
     setFormTreasuryAccountId(findSuggestedAccountId(initialPaymentType));
     setFormIsSalaryAdvance(false);
     setFormLinkedCommitmentId('');
+    setFormCreditPersonalAccountId('');
     setFormError('');
     setShowInlineNewCat(false);
     setInlineNewCatName('');
@@ -404,6 +407,7 @@ export const ExpensesView: React.FC = () => {
     );
     setFormIsSalaryAdvance(Boolean(expense.isSalaryAdvance && expense.linkedCommitmentId));
     setFormLinkedCommitmentId(expense.linkedCommitmentId || '');
+    setFormCreditPersonalAccountId('');
     setFormError('');
     setShowInlineNewCat(false);
     setInlineNewCatName('');
@@ -558,6 +562,7 @@ export const ExpensesView: React.FC = () => {
         treasuryAccountId: formDeductTreasury ? formTreasuryAccountId || undefined : undefined,
         isSalaryAdvance: formIsSalaryAdvance,
         linkedCommitmentId: formIsSalaryAdvance ? formLinkedCommitmentId : undefined,
+        creditPersonalAccountId: formCreditPersonalAccountId || undefined,
       });
     }
 
@@ -1221,6 +1226,7 @@ export const ExpensesView: React.FC = () => {
                             }
                           } else {
                             setFormLinkedCommitmentId('');
+                            setFormCreditPersonalAccountId('');
                           }
                         }}
                         className="mt-0.5 rounded text-indigo-600 focus:ring-indigo-500"
@@ -1330,6 +1336,39 @@ export const ExpensesView: React.FC = () => {
                         )}
                       </div>
                     )}
+
+                    {!editingExpense &&
+                      personalAccounts.length > 0 &&
+                      (formIsSalaryAdvance || isValeCategoryName(formCategory)) && (
+                        <div className="pt-2 border-t border-indigo-200/80 space-y-2">
+                          <label className="flex items-center gap-2 cursor-pointer select-none text-[11px] font-semibold text-slate-800">
+                            <input
+                              type="checkbox"
+                              checked={Boolean(formCreditPersonalAccountId)}
+                              onChange={(e) =>
+                                setFormCreditPersonalAccountId(
+                                  e.target.checked ? personalAccounts[0]?.id || '' : ''
+                                )
+                              }
+                              className="rounded border-indigo-300 text-emerald-600 focus:ring-emerald-500"
+                            />
+                            <span>Acreditar también este vale en mi Cuenta Personal</span>
+                          </label>
+                          {formCreditPersonalAccountId && (
+                            <select
+                              value={formCreditPersonalAccountId}
+                              onChange={(e) => setFormCreditPersonalAccountId(e.target.value)}
+                              className="w-full px-3 py-2 bg-white border border-emerald-300 rounded-xl text-xs font-medium text-slate-900"
+                            >
+                              {personalAccounts.map((pa) => (
+                                <option key={pa.id} value={pa.id}>
+                                  Acreditar en: {pa.name} ({pa.currency})
+                                </option>
+                              ))}
+                            </select>
+                          )}
+                        </div>
+                      )}
                   </div>
                 );
               })()}

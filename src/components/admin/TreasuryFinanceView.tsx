@@ -3,6 +3,7 @@ import { useApp } from '../../context/AppContext';
 import {
   DEFAULT_EXPENSE_CATEGORIES,
   DEFAULT_INCOME_CATEGORIES,
+  DebtPriority,
   TreasuryAccount,
   TreasuryAccountGroup,
   TreasuryCommitment,
@@ -560,7 +561,7 @@ export const TreasuryFinanceView: React.FC = () => {
   const [usdtSaleReference, setUsdtSaleReference] = useState('');
   const [usdtSaleNotes, setUsdtSaleNotes] = useState('');
 
-  // Transferencia entre Bancos Nacionales (con comisión opcional descontada en origen)
+  // Transferencia entre Bancos Nacionales (incluye Bancos del Negocio y Cuentas Personales como Bancamiga)
   const [isBankTransferModalOpen, setIsBankTransferModalOpen] = useState(false);
   const [transferSourceAccountId, setTransferSourceAccountId] = useState('');
   const [transferTargetAccountId, setTransferTargetAccountId] = useState('');
@@ -572,6 +573,15 @@ export const TreasuryFinanceView: React.FC = () => {
   const [transferReference, setTransferReference] = useState('');
   const [transferNotes, setTransferNotes] = useState('');
   const [transferError, setTransferError] = useState('');
+  const [transferRegisterAsOwnerDebt, setTransferRegisterAsOwnerDebt] = useState(true);
+  const [transferOwnerDebtMode, setTransferOwnerDebtMode] = useState<'NEW' | 'EXISTING'>('NEW');
+  const [transferTargetDebtId, setTransferTargetDebtId] = useState('');
+  const [transferDebtTitle, setTransferDebtTitle] = useState('');
+  const [transferDebtPriority, setTransferDebtPriority] = useState<DebtPriority>('ALTA');
+  const [transferDebtDueDate, setTransferDebtDueDate] = useState('');
+  const [transferBusinessToPersonalMode, setTransferBusinessToPersonalMode] = useState<
+    'DEBT_PAYMENT' | 'TRANSFER'
+  >('DEBT_PAYMENT');
 
   // Compra de Dólares en Efectivo (descontando monto de cualquier cuenta de tesorería)
   const [quickCashUsdCardInput, setQuickCashUsdCardInput] = useState('');
@@ -2273,29 +2283,103 @@ export const TreasuryFinanceView: React.FC = () => {
     bcvRate,
   ]);
 
-  // National Bank accounts eligible for bank-to-bank transfers
+  // National Bank accounts eligible for bank-to-bank transfers (business + personal bank accounts e.g. Bancamiga)
   const nationalBankAccounts = useMemo(
     () => treasuryAccounts.filter((a) => a.group === 'BANCO_NACIONAL'),
     [treasuryAccounts]
   );
 
+  const personalBankAccounts = useMemo(
+    () =>
+      personalAccounts.filter(
+        (a) =>
+          a.group === 'BANCO_NACIONAL' ||
+          a.currency === 'BS' ||
+          /bancamiga|banco|banesco|provincial|mercantil|bnc|venezuela|exterior|plaza|tesoro|bicentenario|activo|caroni|sofitasa|banplus/i.test(
+            `${a.name} ${a.institution || ''}`
+          )
+      ),
+    [personalAccounts]
+  );
+
+  const transferableBankAccounts = useMemo(
+    () => [...nationalBankAccounts, ...personalBankAccounts],
+    [nationalBankAccounts, personalBankAccounts]
+  );
+
+  const hasPersonalBancamigaAccount = useMemo(
+    () =>
+      personalAccounts.some((a) =>
+        /bancamiga/i.test(`${a.name} ${a.institution || ''}`)
+      ),
+    [personalAccounts]
+  );
+
+  const activeOwnerDebts = useMemo(
+    () =>
+      treasuryDebts.filter(
+        (d) =>
+          (Boolean(d.isPersonalOwnerLoan) || Boolean(d.linkedPersonalAccountId)) &&
+          d.status !== 'PAGADA' &&
+          d.remainingAmountUSD > 0.009
+      ),
+    [treasuryDebts]
+  );
+
+  const handleQuickCreateAndSelectPersonalBancamiga = () => {
+    const existingBancamiga = personalAccounts.find((a) =>
+      /bancamiga/i.test(`${a.name} ${a.institution || ''}`)
+    );
+    const bancamigaAcc =
+      existingBancamiga ||
+      addTreasuryAccount({
+        name: 'Bancamiga Personal (Bs)',
+        ownerName: 'Propietario',
+        group: 'BANCO_NACIONAL',
+        currency: 'BS',
+        nativeBalance: 0,
+        institution: 'Bancamiga',
+        isPersonalAccount: true,
+        notes:
+          'Cuenta personal de Bancamiga (fuera de tesorería del negocio) para transferencias y préstamos al negocio.',
+      });
+
+    setTransferSourceAccountId(bancamigaAcc.id);
+    const currentTargetIsValid = transferableBankAccounts.some(
+      (b) => b.id === transferTargetAccountId && b.id !== bancamigaAcc.id
+    );
+    if (!currentTargetIsValid || transferTargetAccountId === bancamigaAcc.id) {
+      const preferredTarget =
+        nationalBankAccounts.find((b) => b.id !== bancamigaAcc.id) ||
+        transferableBankAccounts.find((b) => b.id !== bancamigaAcc.id);
+      setTransferTargetAccountId(preferredTarget?.id || '');
+    }
+    setTransferInputCurrency(bancamigaAcc.currency === 'USD' ? 'USD' : 'BS');
+    setTransferRegisterAsOwnerDebt(true);
+    setTransferError('');
+  };
+
   const openBankTransferModal = (preselectedSourceId?: string) => {
-    const banks = treasuryAccounts.filter((a) => a.group === 'BANCO_NACIONAL');
-    if (banks.length < 2) {
+    if (transferableBankAccounts.length === 0) {
       showBanner(
         'info',
-        'Necesitas al menos 2 cuentas de Bancos Nacionales para transferir entre ellas. Puedes crear otra con "+ Añadir".'
+        'Agrega al menos una cuenta bancaria para realizar transferencias.'
       );
       openNewAccountModal('BANCO_NACIONAL');
       return;
     }
 
     const source =
-      (preselectedSourceId && banks.find((b) => b.id === preselectedSourceId)) || banks[0];
-    const target = banks.find((b) => b.id !== source.id) || banks[1];
+      (preselectedSourceId &&
+        transferableBankAccounts.find((b) => b.id === preselectedSourceId)) ||
+      nationalBankAccounts[0] ||
+      transferableBankAccounts[0];
+    const target =
+      transferableBankAccounts.find((b) => b.id !== source.id && !b.isPersonalAccount) ||
+      transferableBankAccounts.find((b) => b.id !== source.id);
 
     setTransferSourceAccountId(source.id);
-    setTransferTargetAccountId(target.id);
+    setTransferTargetAccountId(target?.id || '');
     setTransferInputCurrency(source.currency === 'USD' ? 'USD' : 'BS');
     setTransferAmountInput('');
     setTransferCommissionMode('AMOUNT');
@@ -2304,6 +2388,13 @@ export const TreasuryFinanceView: React.FC = () => {
     setTransferReference('');
     setTransferNotes('');
     setTransferError('');
+    setTransferRegisterAsOwnerDebt(true);
+    setTransferOwnerDebtMode('NEW');
+    setTransferTargetDebtId(activeOwnerDebts[0]?.id || '');
+    setTransferDebtTitle('');
+    setTransferDebtPriority('ALTA');
+    setTransferDebtDueDate('');
+    setTransferBusinessToPersonalMode(activeOwnerDebts.length > 0 ? 'DEBT_PAYMENT' : 'TRANSFER');
     setIsBankTransferModalOpen(true);
   };
 
@@ -2314,8 +2405,16 @@ export const TreasuryFinanceView: React.FC = () => {
   };
 
   const bankTransferPreview = useMemo(() => {
-    const sourceAcc = nationalBankAccounts.find((a) => a.id === transferSourceAccountId) || null;
-    const targetAcc = nationalBankAccounts.find((a) => a.id === transferTargetAccountId) || null;
+    const sourceAcc =
+      transferableBankAccounts.find((a) => a.id === transferSourceAccountId) || null;
+    const targetAcc =
+      transferableBankAccounts.find((a) => a.id === transferTargetAccountId) || null;
+
+    const sourceIsPersonal = Boolean(sourceAcc?.isPersonalAccount);
+    const targetIsPersonal = Boolean(targetAcc?.isPersonalAccount);
+    const isPersonalToBusiness = sourceIsPersonal && Boolean(targetAcc) && !targetIsPersonal;
+    const isBusinessToPersonal = Boolean(sourceAcc) && !sourceIsPersonal && targetIsPersonal;
+    const isBothPersonal = sourceIsPersonal && targetIsPersonal;
 
     const rawAmount = parseFloat(transferAmountInput || '0');
     const validAmount = !isNaN(rawAmount) && rawAmount > 0 ? Math.round(rawAmount * 100) / 100 : 0;
@@ -2385,6 +2484,11 @@ export const TreasuryFinanceView: React.FC = () => {
     return {
       sourceAcc,
       targetAcc,
+      sourceIsPersonal,
+      targetIsPersonal,
+      isPersonalToBusiness,
+      isBusinessToPersonal,
+      isBothPersonal,
       validAmount,
       computedCommissionInput,
       amountBs,
@@ -2402,7 +2506,7 @@ export const TreasuryFinanceView: React.FC = () => {
       exceedsSourceBalance,
     };
   }, [
-    nationalBankAccounts,
+    transferableBankAccounts,
     transferSourceAccountId,
     transferTargetAccountId,
     transferAmountInput,
@@ -2427,6 +2531,24 @@ export const TreasuryFinanceView: React.FC = () => {
       setTransferError('Ingresa un monto a transferir mayor a 0.');
       return;
     }
+    if (
+      bankTransferPreview.isPersonalToBusiness &&
+      transferRegisterAsOwnerDebt &&
+      transferOwnerDebtMode === 'EXISTING' &&
+      !transferTargetDebtId
+    ) {
+      setTransferError('Selecciona la deuda activa a la que deseas sumar esta transferencia.');
+      return;
+    }
+    if (
+      bankTransferPreview.isBusinessToPersonal &&
+      transferBusinessToPersonalMode === 'DEBT_PAYMENT' &&
+      activeOwnerDebts.length > 0 &&
+      !transferTargetDebtId
+    ) {
+      setTransferError('Selecciona la deuda hacia tu cuenta personal que deseas abonar.');
+      return;
+    }
 
     const res = recordBankTransfer({
       date: transferDate || todayStr,
@@ -2438,6 +2560,29 @@ export const TreasuryFinanceView: React.FC = () => {
       bcvRate,
       reference: transferReference.trim() || undefined,
       notes: transferNotes.trim() || undefined,
+      registerAsOwnerDebt: bankTransferPreview.isPersonalToBusiness
+        ? transferRegisterAsOwnerDebt
+        : false,
+      targetDebtId:
+        bankTransferPreview.isPersonalToBusiness &&
+        transferRegisterAsOwnerDebt &&
+        transferOwnerDebtMode === 'EXISTING'
+          ? transferTargetDebtId
+          : bankTransferPreview.isBusinessToPersonal &&
+              transferBusinessToPersonalMode === 'DEBT_PAYMENT'
+            ? transferTargetDebtId
+            : undefined,
+      debtTitle:
+        bankTransferPreview.isPersonalToBusiness &&
+        transferRegisterAsOwnerDebt &&
+        transferOwnerDebtMode === 'NEW'
+          ? transferDebtTitle.trim() || undefined
+          : undefined,
+      debtPriority: transferDebtPriority,
+      debtDueDate: transferDebtDueDate || undefined,
+      businessToPersonalMode: bankTransferPreview.isBusinessToPersonal
+        ? transferBusinessToPersonalMode
+        : undefined,
     });
 
     if (res) {
@@ -2445,9 +2590,14 @@ export const TreasuryFinanceView: React.FC = () => {
         res.commissionBs > 0
           ? ` · Comisión descontada de ${res.sourceAccount.name}: ${formatBs(res.commissionBs)}`
           : '';
+      const debtMsg = res.debt
+        ? bankTransferPreview.isPersonalToBusiness
+          ? ` · Deuda ${res.debt.debtNumber} (${formatUSD(res.transferredUSD)}) registrada hacia ${res.sourceAccount.name}.`
+          : ` · Abono aplicado a deuda ${res.debt.debtNumber}.`
+        : '.';
       showBanner(
         'success',
-        `Transferencia registrada: ${formatBs(res.transferredBs)} de ${res.sourceAccount.name} → ${res.targetAccount.name}${feeMsg}.`
+        `Transferencia registrada: ${formatBs(res.transferredBs)} de ${res.sourceAccount.name} → ${res.targetAccount.name}${feeMsg}${debtMsg}`
       );
       setIsBankTransferModalOpen(false);
     } else {
@@ -2973,12 +3123,12 @@ export const TreasuryFinanceView: React.FC = () => {
                                   <span>Comprar $</span>
                                 </button>
                               )}
-                              {grp.group === 'BANCO_NACIONAL' && grp.accounts.length >= 2 && (
+                              {grp.group === 'BANCO_NACIONAL' && transferableBankAccounts.length >= 1 && (
                                 <button
                                   type="button"
                                   onClick={() => openBankTransferModal(acc.id)}
                                   className="px-2 py-1 rounded-lg bg-blue-100 hover:bg-blue-200 text-blue-900 text-[10px] font-bold cursor-pointer transition-colors inline-flex items-center gap-1"
-                                  title={`Transferir desde ${acc.name} hacia otro banco nacional`}
+                                  title={`Transferir desde ${acc.name} hacia otro banco o cuenta personal`}
                                 >
                                   <ArrowLeftRight className="w-2.5 h-2.5" />
                                   <span>Transferir</span>
@@ -3098,9 +3248,9 @@ export const TreasuryFinanceView: React.FC = () => {
                             </span>
                           </div>
                           <p className="text-[10px] text-blue-700/90 truncate mt-0.5">
-                            {grp.accounts.length >= 2
-                              ? 'Con opción de comisión bancaria en origen'
-                              : 'Agrega al menos 2 bancos para transferir'}
+                            {personalBankAccounts.length >= 1
+                              ? 'Incluye tu cuenta personal (Bancamiga) con deuda al dueño'
+                              : 'Entre bancos del negocio o agrega tu Bancamiga personal'}
                           </p>
                         </div>
                         <button
@@ -3109,7 +3259,7 @@ export const TreasuryFinanceView: React.FC = () => {
                           className="px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer transition-colors shrink-0 shadow-xs"
                         >
                           <ArrowLeftRight className="w-3 h-3" />
-                          <span>{grp.accounts.length >= 2 ? 'Transferir' : '+ Banco'}</span>
+                          <span>{transferableBankAccounts.length >= 1 ? 'Transferir' : '+ Banco'}</span>
                         </button>
                       </div>
                     </div>
@@ -6746,7 +6896,7 @@ export const TreasuryFinanceView: React.FC = () => {
                 </div>
               )}
 
-              {/* Source & Target National Bank Accounts */}
+              {/* Source & Target National Bank Accounts (Business + Personal Bancamiga) */}
               <div className="space-y-2.5">
                 <div>
                   <label className="block font-semibold text-slate-700 mb-1">
@@ -6757,19 +6907,39 @@ export const TreasuryFinanceView: React.FC = () => {
                     onChange={(e) => {
                       const nextSourceId = e.target.value;
                       setTransferSourceAccountId(nextSourceId);
+                      const nextSourceAcc = transferableBankAccounts.find(
+                        (a) => a.id === nextSourceId
+                      );
+                      if (nextSourceAcc) {
+                        setTransferInputCurrency(nextSourceAcc.currency === 'USD' ? 'USD' : 'BS');
+                      }
                       if (nextSourceId === transferTargetAccountId) {
-                        const alt = nationalBankAccounts.find((b) => b.id !== nextSourceId);
+                        const alt = transferableBankAccounts.find((b) => b.id !== nextSourceId);
                         if (alt) setTransferTargetAccountId(alt.id);
                       }
                       if (transferError) setTransferError('');
                     }}
                     className="w-full px-3 py-2.5 rounded-xl border border-slate-200 bg-white font-semibold text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500/30"
                   >
-                    {nationalBankAccounts.map((acc) => (
-                      <option key={acc.id} value={acc.id}>
-                        {acc.name} — Saldo: {formatNativeBalance(acc.currency, acc.nativeBalance)}
-                      </option>
-                    ))}
+                    {nationalBankAccounts.length > 0 && (
+                      <optgroup label="Bancos del Negocio (Tesorería)">
+                        {nationalBankAccounts.map((acc) => (
+                          <option key={acc.id} value={acc.id}>
+                            {acc.name} — Saldo: {formatNativeBalance(acc.currency, acc.nativeBalance)}
+                          </option>
+                        ))}
+                      </optgroup>
+                    )}
+                    {personalBankAccounts.length > 0 && (
+                      <optgroup label="Cuentas Personales (Fuera de Tesorería · Deuda hacia ti)">
+                        {personalBankAccounts.map((acc) => (
+                          <option key={acc.id} value={acc.id}>
+                            [Personal] {acc.name} — Saldo:{' '}
+                            {formatNativeBalance(acc.currency, acc.nativeBalance)}
+                          </option>
+                        ))}
+                      </optgroup>
+                    )}
                   </select>
                 </div>
 
@@ -6797,16 +6967,218 @@ export const TreasuryFinanceView: React.FC = () => {
                     }}
                     className="w-full px-3 py-2.5 rounded-xl border border-slate-200 bg-white font-semibold text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500/30"
                   >
-                    {nationalBankAccounts
-                      .filter((acc) => acc.id !== transferSourceAccountId)
-                      .map((acc) => (
-                        <option key={acc.id} value={acc.id}>
-                          {acc.name} — Saldo: {formatNativeBalance(acc.currency, acc.nativeBalance)}
-                        </option>
-                      ))}
+                    <option value="">Selecciona cuenta de destino...</option>
+                    {nationalBankAccounts.some((acc) => acc.id !== transferSourceAccountId) && (
+                      <optgroup label="Bancos del Negocio (Tesorería)">
+                        {nationalBankAccounts
+                          .filter((acc) => acc.id !== transferSourceAccountId)
+                          .map((acc) => (
+                            <option key={acc.id} value={acc.id}>
+                              {acc.name} — Saldo: {formatNativeBalance(acc.currency, acc.nativeBalance)}
+                            </option>
+                          ))}
+                      </optgroup>
+                    )}
+                    {personalBankAccounts.some((acc) => acc.id !== transferSourceAccountId) && (
+                      <optgroup label="Cuentas Personales (Fuera de Tesorería · Deuda hacia ti)">
+                        {personalBankAccounts
+                          .filter((acc) => acc.id !== transferSourceAccountId)
+                          .map((acc) => (
+                            <option key={acc.id} value={acc.id}>
+                              [Personal] {acc.name} — Saldo:{' '}
+                              {formatNativeBalance(acc.currency, acc.nativeBalance)}
+                            </option>
+                          ))}
+                      </optgroup>
+                    )}
                   </select>
                 </div>
               </div>
+
+              {/* Quick 1-click creation of Personal Bancamiga if not yet present */}
+              {!hasPersonalBancamigaAccount && (
+                <div className="rounded-xl border border-indigo-200 bg-indigo-50/75 p-3 flex flex-wrap items-center justify-between gap-2.5">
+                  <div className="min-w-0 flex-1">
+                    <p className="text-[11px] font-bold text-indigo-950">
+                      ¿Usas tu cuenta personal de Bancamiga?
+                    </p>
+                    <p className="text-[10px] text-indigo-800/85 leading-snug">
+                      Agrégala aquí en 1 clic. No suma en la liquidez del negocio y registra el dinero enviado como deuda hacia ti.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={handleQuickCreateAndSelectPersonalBancamiga}
+                    className="px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-[11px] font-bold inline-flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer transition-colors"
+                  >
+                    <Plus className="w-3 h-3" />
+                    <span>Agregar Bancamiga Personal</span>
+                  </button>
+                </div>
+              )}
+
+              {/* Owner Debt Registration Panel (Personal -> Business Bank) */}
+              {bankTransferPreview.isPersonalToBusiness && bankTransferPreview.sourceAcc && (
+                <div className="rounded-xl border border-indigo-200 bg-indigo-50/60 p-3.5 space-y-2.5">
+                  <label className="flex items-start gap-2 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={transferRegisterAsOwnerDebt}
+                      onChange={(e) => setTransferRegisterAsOwnerDebt(e.target.checked)}
+                      className="mt-0.5 rounded border-indigo-300 text-indigo-600 focus:ring-indigo-500"
+                    />
+                    <span className="leading-snug">
+                      <span className="block font-bold text-indigo-950">
+                        Registrar como deuda del negocio hacia {bankTransferPreview.sourceAcc.name}
+                      </span>
+                      <span className="block text-[10px] text-indigo-800/85">
+                        El saldo se descuenta de tu cuenta personal, entra al banco del negocio y queda registrado como deuda a tu favor para saldarla luego.
+                      </span>
+                    </span>
+                  </label>
+
+                  {transferRegisterAsOwnerDebt && (
+                    <div className="space-y-2.5 pt-2 border-t border-indigo-200/80">
+                      {activeOwnerDebts.length > 0 && (
+                        <div className="grid grid-cols-2 gap-1 p-1 rounded-lg bg-white border border-indigo-200">
+                          <button
+                            type="button"
+                            onClick={() => setTransferOwnerDebtMode('NEW')}
+                            className={`py-1.5 rounded-md text-[11px] font-bold cursor-pointer transition-colors ${
+                              transferOwnerDebtMode === 'NEW'
+                                ? 'bg-indigo-600 text-white'
+                                : 'text-slate-600 hover:text-slate-900'
+                            }`}
+                          >
+                            Crear nueva deuda
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setTransferOwnerDebtMode('EXISTING');
+                              if (!transferTargetDebtId && activeOwnerDebts[0]) {
+                                setTransferTargetDebtId(activeOwnerDebts[0].id);
+                              }
+                            }}
+                            className={`py-1.5 rounded-md text-[11px] font-bold cursor-pointer transition-colors ${
+                              transferOwnerDebtMode === 'EXISTING'
+                                ? 'bg-indigo-600 text-white'
+                                : 'text-slate-600 hover:text-slate-900'
+                            }`}
+                          >
+                            Sumar a deuda activa ({activeOwnerDebts.length})
+                          </button>
+                        </div>
+                      )}
+
+                      {transferOwnerDebtMode === 'NEW' ? (
+                        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                          <div className="sm:col-span-2">
+                            <label className="block text-[10px] font-bold text-indigo-900 mb-1">
+                              Concepto de la deuda (Opcional)
+                            </label>
+                            <input
+                              type="text"
+                              value={transferDebtTitle}
+                              onChange={(e) => setTransferDebtTitle(e.target.value)}
+                              placeholder={`Transferencia ${bankTransferPreview.sourceAcc.name} → ${bankTransferPreview.targetAcc?.name || 'Negocio'}`}
+                              className="w-full px-2.5 py-1.5 rounded-lg border border-indigo-200 bg-white text-xs text-slate-900 focus:outline-none focus:ring-2 focus:ring-indigo-500/25"
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-[10px] font-bold text-indigo-900 mb-1">
+                              Prioridad
+                            </label>
+                            <select
+                              value={transferDebtPriority}
+                              onChange={(e) =>
+                                setTransferDebtPriority(e.target.value as DebtPriority)
+                              }
+                              className="w-full px-2.5 py-1.5 rounded-lg border border-indigo-200 bg-white text-xs font-semibold text-slate-900 focus:outline-none focus:ring-2 focus:ring-indigo-500/25"
+                            >
+                              <option value="ALTA">Alta</option>
+                              <option value="URGENTE">Urgente</option>
+                              <option value="MEDIA">Media</option>
+                              <option value="BAJA">Baja</option>
+                            </select>
+                          </div>
+                        </div>
+                      ) : (
+                        <div>
+                          <label className="block text-[10px] font-bold text-indigo-900 mb-1">
+                            Deuda activa hacia tu cuenta personal *
+                          </label>
+                          <select
+                            value={transferTargetDebtId}
+                            onChange={(e) => setTransferTargetDebtId(e.target.value)}
+                            className="w-full px-2.5 py-1.5 rounded-lg border border-indigo-200 bg-white text-xs font-semibold text-slate-900 focus:outline-none focus:ring-2 focus:ring-indigo-500/25"
+                          >
+                            {activeOwnerDebts.map((d) => (
+                              <option key={d.id} value={d.id}>
+                                {d.debtNumber} · {d.title} (Saldo: {formatUSD(d.remainingAmountUSD)})
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* Business -> Personal Bank destination mode */}
+              {bankTransferPreview.isBusinessToPersonal && bankTransferPreview.targetAcc && (
+                <div className="rounded-xl border border-amber-200 bg-amber-50/60 p-3.5 space-y-2">
+                  <p className="font-bold text-amber-950 text-[11px]">
+                    Destino es tu Cuenta Personal ({bankTransferPreview.targetAcc.name})
+                  </p>
+                  {activeOwnerDebts.length > 0 ? (
+                    <div className="space-y-2">
+                      <div className="grid grid-cols-2 gap-1 p-1 rounded-lg bg-white border border-amber-200">
+                        <button
+                          type="button"
+                          onClick={() => setTransferBusinessToPersonalMode('DEBT_PAYMENT')}
+                          className={`py-1.5 rounded-md text-[11px] font-bold cursor-pointer transition-colors ${
+                            transferBusinessToPersonalMode === 'DEBT_PAYMENT'
+                              ? 'bg-amber-500 text-slate-950'
+                              : 'text-slate-600 hover:text-slate-900'
+                          }`}
+                        >
+                          Abonar deuda pendiente
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setTransferBusinessToPersonalMode('TRANSFER')}
+                          className={`py-1.5 rounded-md text-[11px] font-bold cursor-pointer transition-colors ${
+                            transferBusinessToPersonalMode === 'TRANSFER'
+                              ? 'bg-amber-500 text-slate-950'
+                              : 'text-slate-600 hover:text-slate-900'
+                          }`}
+                        >
+                          Transferencia directa
+                        </button>
+                      </div>
+                      {transferBusinessToPersonalMode === 'DEBT_PAYMENT' && (
+                        <select
+                          value={transferTargetDebtId}
+                          onChange={(e) => setTransferTargetDebtId(e.target.value)}
+                          className="w-full px-2.5 py-1.5 rounded-lg border border-amber-200 bg-white text-xs font-semibold text-slate-900 focus:outline-none focus:ring-2 focus:ring-amber-500/25"
+                        >
+                          {activeOwnerDebts.map((d) => (
+                            <option key={d.id} value={d.id}>
+                              {d.debtNumber} · {d.title} (Pendiente: {formatUSD(d.remainingAmountUSD)})
+                            </option>
+                          ))}
+                        </select>
+                      )}
+                    </div>
+                  ) : (
+                    <p className="text-[10px] text-amber-900/85">
+                      Se descontará del banco del negocio y se acreditará como ingreso en tu cuenta personal (fuera de tesorería).
+                    </p>
+                  )}
+                </div>
+              )}
 
               {/* Date & Input Currency */}
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -7010,9 +7382,20 @@ export const TreasuryFinanceView: React.FC = () => {
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-[11px]">
                     {/* Source Account Deduction */}
                     <div className="rounded-lg bg-white border border-rose-200 p-2.5 space-y-1">
-                      <p className="text-[10px] font-bold text-rose-700 uppercase">
-                        Sale de origen:
-                      </p>
+                      <div className="flex items-center justify-between gap-1">
+                        <p className="text-[10px] font-bold text-rose-700 uppercase">
+                          Sale de origen:
+                        </p>
+                        <span
+                          className={`text-[9px] font-bold px-1.5 py-0.5 rounded ${
+                            bankTransferPreview.sourceIsPersonal
+                              ? 'bg-indigo-50 text-indigo-700 border border-indigo-200'
+                              : 'bg-slate-100 text-slate-600'
+                          }`}
+                        >
+                          {bankTransferPreview.sourceIsPersonal ? 'Cuenta Personal' : 'Tesorería'}
+                        </span>
+                      </div>
                       <p className="font-bold text-slate-900 truncate">
                         {bankTransferPreview.sourceAcc?.name || 'Cuenta origen'}
                       </p>
@@ -7064,9 +7447,20 @@ export const TreasuryFinanceView: React.FC = () => {
 
                     {/* Destination Account Credit */}
                     <div className="rounded-lg bg-white border border-emerald-200 p-2.5 space-y-1">
-                      <p className="text-[10px] font-bold text-emerald-700 uppercase">
-                        Ingresa a destino:
-                      </p>
+                      <div className="flex items-center justify-between gap-1">
+                        <p className="text-[10px] font-bold text-emerald-700 uppercase">
+                          Ingresa a destino:
+                        </p>
+                        <span
+                          className={`text-[9px] font-bold px-1.5 py-0.5 rounded ${
+                            bankTransferPreview.targetIsPersonal
+                              ? 'bg-indigo-50 text-indigo-700 border border-indigo-200'
+                              : 'bg-slate-100 text-slate-600'
+                          }`}
+                        >
+                          {bankTransferPreview.targetIsPersonal ? 'Cuenta Personal' : 'Tesorería'}
+                        </span>
+                      </div>
                       <p className="font-bold text-slate-900 truncate">
                         {bankTransferPreview.targetAcc?.name || 'Cuenta destino'}
                       </p>
@@ -7095,6 +7489,23 @@ export const TreasuryFinanceView: React.FC = () => {
                       )}
                     </div>
                   </div>
+
+                  {bankTransferPreview.isPersonalToBusiness &&
+                    transferRegisterAsOwnerDebt &&
+                    bankTransferPreview.sourceAcc && (
+                      <div className="flex items-start gap-2 text-[11px] text-indigo-950 bg-indigo-50 border border-indigo-200 rounded-lg px-3 py-2">
+                        <UserCheck className="w-4 h-4 text-indigo-600 shrink-0 mt-0.5" />
+                        <span className="leading-snug">
+                          Se registrará automáticamente una deuda de{' '}
+                          <strong className="font-mono tabular-nums">
+                            {formatUSD(bankTransferPreview.amountUSD)}
+                          </strong>{' '}
+                          ({formatBs(bankTransferPreview.amountBs)}) a favor de{' '}
+                          <strong>{bankTransferPreview.sourceAcc.name}</strong> en Deudas del Negocio
+                          y en tu Cuenta Personal.
+                        </span>
+                      </div>
+                    )}
 
                   {bankTransferPreview.exceedsSourceBalance && bankTransferPreview.sourceAcc && (
                     <div className="flex items-start gap-1.5 text-[11px] text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-2.5 py-2">

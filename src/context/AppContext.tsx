@@ -935,6 +935,12 @@ interface AppContextType {
     bcvRate?: number;
     reference?: string;
     notes?: string;
+    registerAsOwnerDebt?: boolean;
+    targetDebtId?: string;
+    debtTitle?: string;
+    debtPriority?: DebtPriority;
+    debtDueDate?: string;
+    businessToPersonalMode?: 'DEBT_PAYMENT' | 'TRANSFER';
   }) => {
     expenseMovement: TreasuryMovement;
     incomeMovement: TreasuryMovement;
@@ -945,6 +951,7 @@ interface AppContextType {
     transferredUSD: number;
     commissionBs: number;
     commissionUSD: number;
+    debt?: TreasuryDebt;
   } | null;
   updateTreasuryMovement: (
     id: string,
@@ -16387,15 +16394,21 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
       targetExplicitNativeDelta
     );
 
+    const sourceIsPersonal = Boolean(updatedSourceAccount.isPersonalAccount);
+    const targetIsPersonal = Boolean(updatedTargetAccount.isPersonalAccount);
+    const isPersonalToBusiness = sourceIsPersonal && !targetIsPersonal;
+    const isBusinessToPersonal = !sourceIsPersonal && targetIsPersonal;
+    const shouldRegisterOwnerDebt = isPersonalToBusiness && data.registerAsOwnerDebt !== false;
+
     // 3) Create linked TreasuryMovements (GASTO on source, INGRESO on target, plus optional GASTO for bank commission on source)
     const now = new Date().toISOString();
     const movDate = data.date || now.split('T')[0];
     const ts = Date.now();
     const randTag = Math.random().toString(36).slice(2, 6);
     const transferGroupId = `trf-${ts}-${randTag}`;
-    const expenseMovementId = `mov-${ts}-trf-out-${randTag}`;
-    const incomeMovementId = `mov-${ts}-trf-in-${randTag}`;
-    const commissionMovementId = `mov-${ts}-trf-fee-${randTag}`;
+    const expenseMovementId = `${sourceIsPersonal ? 'pmov' : 'mov'}-${ts}-trf-out-${randTag}`;
+    const incomeMovementId = `${targetIsPersonal ? 'pmov' : 'mov'}-${ts}-trf-in-${randTag}`;
+    const commissionMovementId = `${sourceIsPersonal ? 'pmov' : 'mov'}-${ts}-trf-fee-${randTag}`;
 
     const baseMovNum = nextMovementNumber();
     const numMatch = baseMovNum.match(/^(.+-)(\d+)$/);
@@ -16417,22 +16430,142 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
     const combinedNotes = [userNote, commissionNote].filter(Boolean).join(' · ') || undefined;
     const cleanRef = data.reference?.trim() || undefined;
 
+    // 3a) If transferring from a Personal Account (e.g. Bancamiga Personal) to Business Treasury, register/update Business Debt owed to Owner
+    let resultingDebt: TreasuryDebt | undefined;
+    if (shouldRegisterOwnerDebt) {
+      const existingTargetDebt = data.targetDebtId
+        ? treasuryDebtsRef.current.find(
+            (d) => d.id === data.targetDebtId && d.status !== 'PAGADA'
+          )
+        : undefined;
+
+      if (existingTargetDebt) {
+        const nextTotal =
+          Math.round(((Number(existingTargetDebt.totalAmountUSD) || 0) + transferredUSD) * 100) /
+          100;
+        const appendNote = `${movDate}: +$${transferredUSD.toFixed(2)} (${fmtBs(transferredBs)}) · Transferencia ${updatedSourceAccount.name} → ${updatedTargetAccount.name}`;
+        const combinedDebtNotes = [existingTargetDebt.notes, appendNote].filter(Boolean).join('\n');
+        resultingDebt =
+          updateTreasuryDebt(existingTargetDebt.id, {
+            totalAmountUSD: nextTotal,
+            isPersonalOwnerLoan: true,
+            linkedPersonalAccountId:
+              existingTargetDebt.linkedPersonalAccountId || updatedSourceAccount.id,
+            linkedPersonalAccountName:
+              existingTargetDebt.linkedPersonalAccountName || updatedSourceAccount.name,
+            notes: combinedDebtNotes,
+          }) || existingTargetDebt;
+      } else {
+        const defaultDebtTitle = `Transferencia ${updatedSourceAccount.name} → ${updatedTargetAccount.name}`;
+        const debtNotes = [
+          `Transferencia bancaria desde cuenta personal ${updatedSourceAccount.name} hacia ${updatedTargetAccount.name} (${fmtBs(transferredBs)})`,
+          cleanRef ? `Ref: ${cleanRef}` : '',
+          userNote,
+        ]
+          .filter(Boolean)
+          .join(' · ');
+
+        resultingDebt = addTreasuryDebt({
+          title: data.debtTitle?.trim() || defaultDebtTitle,
+          creditor: updatedSourceAccount.ownerName?.trim() || updatedSourceAccount.name,
+          category: 'Socios / Capital',
+          priority: data.debtPriority || 'ALTA',
+          totalAmountUSD: transferredUSD,
+          initialPaidUSD: 0,
+          startDate: movDate,
+          dueDate: data.debtDueDate || undefined,
+          isPersonalOwnerLoan: true,
+          linkedPersonalAccountId: updatedSourceAccount.id,
+          linkedPersonalAccountName: updatedSourceAccount.name,
+          notes: debtNotes,
+        });
+      }
+    }
+
+    // 3b) If transferring from Business Bank -> Personal Account to pay/abonar an existing owner debt
+    let settledOwnerDebt: TreasuryDebt | undefined;
+    if (
+      isBusinessToPersonal &&
+      data.businessToPersonalMode === 'DEBT_PAYMENT' &&
+      data.targetDebtId
+    ) {
+      const targetDebt = treasuryDebtsRef.current.find(
+        (d) => d.id === data.targetDebtId && d.status !== 'PAGADA'
+      );
+      if (targetDebt) {
+        const paymentRecord: DebtPaymentRecord = {
+          id: `dpay-${ts}-${randTag}`,
+          date: movDate,
+          amountUSD: transferredUSD,
+          amountBs: transferredBs,
+          bcvRate: safeBcvRate,
+          accountId: updatedSourceAccount.id,
+          accountName: updatedSourceAccount.name,
+          reference: cleanRef,
+          notes: userNote || `Transferencia a ${updatedTargetAccount.name}`,
+          treasuryMovementId: expenseMovementId,
+          createdAt: now,
+        };
+        const nextPaidUSD =
+          Math.round(((Number(targetDebt.paidAmountUSD) || 0) + transferredUSD) * 100) / 100;
+        const nextRemainingUSD =
+          Math.round(Math.max(0, (Number(targetDebt.totalAmountUSD) || 0) - nextPaidUSD) * 100) /
+          100;
+        const nextStatus: DebtStatus =
+          nextRemainingUSD <= 0.009
+            ? 'PAGADA'
+            : targetDebt.paymentPlan && targetDebt.paymentPlan.installments.length > 0
+              ? 'EN_PLAN'
+              : 'ACTIVA';
+        settledOwnerDebt =
+          updateTreasuryDebt(targetDebt.id, {
+            paidAmountUSD: nextPaidUSD,
+            remainingAmountUSD: nextRemainingUSD,
+            payments: [paymentRecord, ...(targetDebt.payments || [])],
+            status: nextStatus,
+          }) || targetDebt;
+        resultingDebt = settledOwnerDebt;
+      }
+    }
+
     const expenseMovement: TreasuryMovement = {
       id: expenseMovementId,
       movementNumber: expenseMovNum,
       date: movDate,
-      type: 'GASTO',
+      type: settledOwnerDebt ? 'PAGO_PLANIFICADO' : 'GASTO',
       accountId: updatedSourceAccount.id,
       accountName: updatedSourceAccount.name,
       accountGroup: updatedSourceAccount.group,
-      category: 'Transferencia entre Bancos',
-      description: `Transferencia enviada → ${updatedTargetAccount.name} (${fmtBs(transferredBs)})`,
+      category: settledOwnerDebt
+        ? `Deuda · ${settledOwnerDebt.category}`
+        : isPersonalToBusiness
+          ? shouldRegisterOwnerDebt
+            ? 'Préstamo / Transferencia al Negocio'
+            : 'Transferencia al Negocio'
+          : isBusinessToPersonal
+            ? 'Transferencia a Cuenta Personal'
+            : 'Transferencia entre Bancos',
+      description: settledOwnerDebt
+        ? `Abono a Deuda (${settledOwnerDebt.debtNumber}): ${settledOwnerDebt.title} → ${updatedTargetAccount.name}`
+        : `Transferencia enviada → ${updatedTargetAccount.name} (${fmtBs(transferredBs)})${resultingDebt ? ` · Deuda ${resultingDebt.debtNumber}` : ''}`,
       amountUSD: transferredUSD,
       bcvRate: safeBcvRate,
       amountBs: transferredBs,
       reference: cleanRef,
       linkedMovementId: incomeMovementId,
       transferGroupId,
+      counterpartyAccountId: updatedTargetAccount.id,
+      counterpartyAccountName: updatedTargetAccount.name,
+      ...(settledOwnerDebt ? { debtId: settledOwnerDebt.id, linkedDebtId: settledOwnerDebt.id } : {}),
+      ...(shouldRegisterOwnerDebt && resultingDebt ? { linkedDebtId: resultingDebt.id } : {}),
+      ...(sourceIsPersonal
+        ? {
+            isPersonalMovement: true,
+            personalMovementKind: shouldRegisterOwnerDebt
+              ? ('PRESTAMO_A_NEGOCIO' as const)
+              : ('RETIRO_PERSONAL' as const),
+          }
+        : {}),
       notes: combinedNotes,
       createdAt: now,
       updatedAt: now,
@@ -16446,14 +16579,38 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
       accountId: updatedTargetAccount.id,
       accountName: updatedTargetAccount.name,
       accountGroup: updatedTargetAccount.group,
-      category: 'Transferencia entre Bancos',
-      description: `Transferencia recibida ← ${updatedSourceAccount.name} (${fmtBs(transferredBs)})`,
+      category: settledOwnerDebt
+        ? 'Cobro de Deuda del Negocio'
+        : isPersonalToBusiness
+          ? shouldRegisterOwnerDebt
+            ? 'Préstamo de Cuenta Personal'
+            : 'Aporte de Cuenta Personal'
+          : isBusinessToPersonal
+            ? 'Ingreso desde Tesorería del Negocio'
+            : 'Transferencia entre Bancos',
+      description: settledOwnerDebt
+        ? `Reembolso ${settledOwnerDebt.debtNumber}: ${settledOwnerDebt.title} ← ${updatedSourceAccount.name}`
+        : `Transferencia recibida ← ${updatedSourceAccount.name} (${fmtBs(transferredBs)})${resultingDebt ? ` · Deuda ${resultingDebt.debtNumber}` : ''}`,
       amountUSD: transferredUSD,
       bcvRate: safeBcvRate,
       amountBs: transferredBs,
       reference: cleanRef,
       linkedMovementId: expenseMovementId,
       transferGroupId,
+      counterpartyAccountId: updatedSourceAccount.id,
+      counterpartyAccountName: updatedSourceAccount.name,
+      ...(resultingDebt ? { linkedDebtId: resultingDebt.id } : {}),
+      ...(targetIsPersonal
+        ? {
+            isPersonalMovement: true,
+            personalMovementKind: settledOwnerDebt
+              ? ('COBRO_DEUDA_NEGOCIO' as const)
+              : ('INGRESO_PERSONAL' as const),
+            incomeSource: settledOwnerDebt
+              ? `Reembolso deuda ${settledOwnerDebt.debtNumber} (${updatedSourceAccount.name})`
+              : `Transferencia desde ${updatedSourceAccount.name}`,
+          }
+        : {}),
       notes: userNote || undefined,
       createdAt: now,
       updatedAt: now,
@@ -16479,6 +16636,12 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
         reference: cleanRef,
         linkedMovementId: expenseMovementId,
         transferGroupId,
+        ...(sourceIsPersonal
+          ? {
+              isPersonalMovement: true,
+              personalMovementKind: 'RETIRO_PERSONAL' as const,
+            }
+          : {}),
         notes: userNote || undefined,
         createdAt: now,
         updatedAt: now,
@@ -16515,6 +16678,7 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
       transferredUSD,
       commissionBs,
       commissionUSD,
+      debt: resultingDebt,
     };
   };
 
@@ -17012,6 +17176,39 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
           syncTreasuryDebtToFirestore(updatedDebt)
             .then(() => pendingSyncTreasuryDebtIdsRef.current.delete(updatedDebt.id))
             .catch(() => {});
+        }
+      }
+    }
+
+    // If deleting a transfer/loan movement from a personal account that originated/incremented an owner loan debt, revert that loan amount
+    if (
+      existing?.linkedDebtId &&
+      existing.personalMovementKind === 'PRESTAMO_A_NEGOCIO' &&
+      existing.transferGroupId
+    ) {
+      const createdDebt = treasuryDebtsRef.current.find((d) => d.id === existing.linkedDebtId);
+      if (createdDebt) {
+        const addedUSD = Math.max(0, Number(existing.amountUSD) || 0);
+        const currentTotalUSD = Number(createdDebt.totalAmountUSD) || 0;
+        const nextTotalUSD = Math.round(Math.max(0, currentTotalUSD - addedUSD) * 100) / 100;
+        if (nextTotalUSD <= 0.009 && (createdDebt.payments || []).length === 0) {
+          deleteTreasuryDebt(createdDebt.id);
+        } else if (addedUSD > 0) {
+          const nextRemainingUSD =
+            Math.round(
+              Math.max(0, nextTotalUSD - (Number(createdDebt.paidAmountUSD) || 0)) * 100
+            ) / 100;
+          const nextStatus: DebtStatus =
+            nextRemainingUSD <= 0.009
+              ? 'PAGADA'
+              : createdDebt.paymentPlan && createdDebt.paymentPlan.installments.length > 0
+                ? 'EN_PLAN'
+                : 'ACTIVA';
+          updateTreasuryDebt(createdDebt.id, {
+            totalAmountUSD: nextTotalUSD,
+            remainingAmountUSD: nextRemainingUSD,
+            status: nextStatus,
+          });
         }
       }
     }

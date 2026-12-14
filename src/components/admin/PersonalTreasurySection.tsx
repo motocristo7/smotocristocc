@@ -49,14 +49,24 @@ interface PersonalTreasurySectionProps {
 type FinancePeriodFilter = 'THIS_MONTH' | 'PREV_MONTH' | 'LAST_30_DAYS' | 'ALL';
 
 const DEFAULT_PERSONAL_INCOME_CATEGORIES = [
-  'Sueldo / Negocio',
   'Otros Negocios',
   'Trabajo Independiente',
   'Ventas Personales',
   'Alquiler / Rentas',
   'Inversiones / Intereses',
+  'Remesas / Ayuda Familiar',
   'Préstamo Recibido',
-  'Otros Ingresos',
+  'Otros Ingresos Externos',
+];
+
+const EXTERNAL_INCOME_SOURCE_PRESETS: Array<{ label: string; category: string }> = [
+  { label: 'Otro Negocio', category: 'Otros Negocios' },
+  { label: 'Trabajo Independiente / Freelance', category: 'Trabajo Independiente' },
+  { label: 'Alquiler / Renta', category: 'Alquiler / Rentas' },
+  { label: 'Venta Personal', category: 'Ventas Personales' },
+  { label: 'Inversión / Intereses', category: 'Inversiones / Intereses' },
+  { label: 'Remesa / Familiar', category: 'Remesas / Ayuda Familiar' },
+  { label: 'Préstamo Recibido', category: 'Préstamo Recibido' },
 ];
 
 const DEFAULT_PERSONAL_EXPENSE_CATEGORIES = [
@@ -123,7 +133,7 @@ const PERSONAL_KIND_LABEL: Record<string, string> = {
   VALE_RECIBIDO: 'Vale recibido del negocio',
   PRESTAMO_A_NEGOCIO: 'Pago al negocio (Deuda)',
   COBRO_DEUDA_NEGOCIO: 'Reembolso de deuda',
-  INGRESO_PERSONAL: 'Ingreso personal',
+  INGRESO_PERSONAL: 'Ingreso externo (fuera del negocio)',
   RETIRO_PERSONAL: 'Gasto / Retiro personal',
 };
 
@@ -770,9 +780,10 @@ export const PersonalTreasurySection: React.FC<PersonalTreasurySectionProps> = (
   const [settleSyncExpense, setSettleSyncExpense] = useState(false);
   const [settleError, setSettleError] = useState('');
 
-  // --- Modal 5: Direct Personal Finance Movement (Income with Source / Personal Expense) ---
+  // --- Modal 5: Direct Personal Finance Movement (External Income / Personal Expense) ---
   const [isDirectModalOpen, setIsDirectModalOpen] = useState(false);
   const [editingDirectMovement, setEditingDirectMovement] = useState<TreasuryMovement | null>(null);
+  const [pendingDirectAfterAccount, setPendingDirectAfterAccount] = useState<'INGRESO' | 'GASTO' | null>(null);
   const [directType, setDirectType] = useState<'INGRESO' | 'GASTO'>('GASTO');
   const [directAccId, setDirectAccId] = useState('');
   const [directCurrency, setDirectCurrency] = useState<'USD' | 'BS' | 'USDT'>('USD');
@@ -827,7 +838,8 @@ export const PersonalTreasurySection: React.FC<PersonalTreasurySectionProps> = (
   const [ownerCmtError, setOwnerCmtError] = useState('');
 
   // --- Open Modal Helpers ---
-  const openNewPersonalAccountModal = () => {
+  const resetAndOpenAccountModal = (pendingDirect?: 'INGRESO' | 'GASTO') => {
+    setPendingDirectAfterAccount(pendingDirect ?? null);
     setEditingAccount(null);
     setAccName('');
     setAccOwnerName(effectiveOwnerAliases[0] || 'Dueño');
@@ -839,6 +851,10 @@ export const PersonalTreasurySection: React.FC<PersonalTreasurySectionProps> = (
     setAccNotes('');
     setAccError('');
     setIsAccountModalOpen(true);
+  };
+
+  const openNewPersonalAccountModal = () => {
+    resetAndOpenAccountModal();
   };
 
   const openEditPersonalAccountModal = (acc: TreasuryAccount) => {
@@ -1024,24 +1040,17 @@ export const PersonalTreasurySection: React.FC<PersonalTreasurySectionProps> = (
     setSettleError('');
   };
 
-  const openDirectModal = (type: 'INGRESO' | 'GASTO', presetAccId?: string) => {
-    if (personalAccounts.length === 0) {
-      showBanner('info', 'Crea primero una Cuenta Personal.');
-      openNewPersonalAccountModal();
-      return;
-    }
-    const acc =
-      personalAccounts.find((a) => a.id === presetAccId) || personalAccounts[0];
+  const openDirectModalWithAccount = (type: 'INGRESO' | 'GASTO', targetAcc: TreasuryAccount) => {
     setEditingDirectMovement(null);
     setDirectType(type);
-    setDirectAccId(acc.id);
-    setDirectCurrency(acc.currency);
+    setDirectAccId(targetAcc.id);
+    setDirectCurrency(targetAcc.currency);
     setDirectAmount('');
     setDirectRate(String(bcvRate));
     setDirectDate(todayStr);
     setDirectCategory(
       type === 'INGRESO'
-        ? personalIncomeCategories[1] || personalIncomeCategories[0] || 'Otros Ingresos'
+        ? personalIncomeCategories[0] || 'Otros Ingresos Externos'
         : personalExpenseCategories[0] || 'Alimentación / Mercado'
     );
     setDirectIncomeSource('');
@@ -1053,6 +1062,22 @@ export const PersonalTreasurySection: React.FC<PersonalTreasurySectionProps> = (
     setShowInlineDirectCat(false);
     setInlineDirectCatInput('');
     setIsDirectModalOpen(true);
+  };
+
+  const openDirectModal = (type: 'INGRESO' | 'GASTO', presetAccId?: string) => {
+    if (personalAccounts.length === 0) {
+      showBanner(
+        'info',
+        type === 'INGRESO'
+          ? 'Primero crea tu Cuenta Personal para registrar ingresos externos.'
+          : 'Crea primero una Cuenta Personal.'
+      );
+      resetAndOpenAccountModal(type);
+      return;
+    }
+    const acc =
+      personalAccounts.find((a) => a.id === presetAccId) || personalAccounts[0];
+    openDirectModalWithAccount(type, acc);
   };
 
   const openEditDirectMovementModal = (mv: TreasuryMovement) => {
@@ -1175,9 +1200,11 @@ export const PersonalTreasurySection: React.FC<PersonalTreasurySectionProps> = (
         notes: accNotes.trim() || undefined,
         isPersonalAccount: true,
       });
+      setIsAccountModalOpen(false);
+      setPendingDirectAfterAccount(null);
       showBanner('success', `Cuenta personal "${accName.trim()}" actualizada.`);
     } else {
-      addTreasuryAccount({
+      const createdAccount = addTreasuryAccount({
         name: accName.trim(),
         ownerName: accOwnerName.trim() || 'Dueño',
         group: accGroup,
@@ -1188,12 +1215,17 @@ export const PersonalTreasurySection: React.FC<PersonalTreasurySectionProps> = (
         notes: accNotes.trim() || undefined,
         isPersonalAccount: true,
       });
+      setIsAccountModalOpen(false);
+      const pendingAction = pendingDirectAfterAccount;
+      setPendingDirectAfterAccount(null);
       showBanner(
         'success',
         `Cuenta personal "${accName.trim()}" creada. No suma en la Tesorería del negocio.`
       );
+      if (pendingAction && createdAccount) {
+        openDirectModalWithAccount(pendingAction, createdAccount);
+      }
     }
-    setIsAccountModalOpen(false);
   };
 
   const handleConfirmPayroll = (e: React.FormEvent) => {
@@ -1444,12 +1476,14 @@ export const PersonalTreasurySection: React.FC<PersonalTreasurySectionProps> = (
       setDirectError('Selecciona una cuenta personal.');
       return;
     }
-    if (!directDescription.trim()) {
-      setDirectError('Escribe una descripción para el movimiento.');
+    if (directType === 'INGRESO' && !directIncomeSource.trim()) {
+      setDirectError(
+        'Indica la fuente externa de este ingreso (Ej: Otro negocio, Alquiler, Trabajo independiente).'
+      );
       return;
     }
-    if (directType === 'INGRESO' && !directIncomeSource.trim() && !directCategory.trim()) {
-      setDirectError('Especifica de dónde proviene este ingreso personal.');
+    if (!directDescription.trim()) {
+      setDirectError('Escribe una descripción para el movimiento.');
       return;
     }
     if (Number.isNaN(amt) || amt <= 0) {
@@ -1459,7 +1493,7 @@ export const PersonalTreasurySection: React.FC<PersonalTreasurySectionProps> = (
 
     const cleanCategory =
       directCategory.trim() ||
-      (directType === 'INGRESO' ? 'Otros Ingresos' : 'Otros Gastos Personales');
+      (directType === 'INGRESO' ? 'Otros Ingresos Externos' : 'Otros Gastos Personales');
 
     if (editingDirectMovement) {
       const res = updateTreasuryMovement(editingDirectMovement.id, {
@@ -1518,9 +1552,9 @@ export const PersonalTreasurySection: React.FC<PersonalTreasurySectionProps> = (
     setIsDirectModalOpen(false);
     showBanner(
       'success',
-      `${directType === 'INGRESO' ? 'Ingreso' : 'Gasto'} personal de ${formatUSD(
-        res.movement.amountUSD
-      )} registrado en ${res.account.name}.`
+      directType === 'INGRESO'
+        ? `Ingreso externo de ${formatUSD(res.movement.amountUSD)} (${res.movement.incomeSource || cleanCategory}) acreditado en ${res.account.name} sin afectar la Tesorería del negocio.`
+        : `Gasto personal de ${formatUSD(res.movement.amountUSD)} registrado en ${res.account.name}.`
     );
   };
 
@@ -1707,8 +1741,12 @@ export const PersonalTreasurySection: React.FC<PersonalTreasurySectionProps> = (
     valeTargetPersonalAccId,
   ]);
 
-  const activeCategoriesForDirect =
-    directType === 'INGRESO' ? personalIncomeCategories : personalExpenseCategories;
+  const activeCategoriesForDirect = useMemo(() => {
+    if (directType === 'GASTO') return personalExpenseCategories;
+    return personalIncomeCategories.filter(
+      (cat) => cat.toLowerCase() !== 'sueldo / negocio' || cat === directCategory
+    );
+  }, [directType, personalIncomeCategories, personalExpenseCategories, directCategory]);
 
   return (
     <div className="space-y-6">
@@ -1743,9 +1781,10 @@ export const PersonalTreasurySection: React.FC<PersonalTreasurySectionProps> = (
             type="button"
             onClick={() => openDirectModal('INGRESO')}
             className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-emerald-200 bg-emerald-50 hover:bg-emerald-100 text-xs font-bold text-emerald-900 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+            title="Registrar ingreso personal proveniente de fuentes externas al negocio"
           >
             <TrendingUp className="w-3.5 h-3.5 text-emerald-600" />
-            + Ingreso Personal
+            + Ingreso Externo
           </button>
           <button
             type="button"
@@ -1915,17 +1954,29 @@ export const PersonalTreasurySection: React.FC<PersonalTreasurySectionProps> = (
             </p>
           </div>
 
-          <div className="rounded-xl border border-emerald-200/80 bg-emerald-50/40 p-4 space-y-1">
-            <span className="text-[11px] font-semibold uppercase tracking-wider text-emerald-800">
-              Otros Ingresos (Externos)
-            </span>
-            <p className="text-xl font-bold text-emerald-700 font-mono tabular-nums">
-              +{formatUSD(personalFinanceStats.externalIncomeUSD)}
-            </p>
-            <p className="text-[11px] text-emerald-700/80">
-              {personalFinanceStats.externalIncomeCount}{' '}
-              {personalFinanceStats.externalIncomeCount === 1 ? 'ingreso especificado' : 'ingresos especificados'}
-            </p>
+          <div className="rounded-xl border border-emerald-200/80 bg-emerald-50/40 p-4 flex flex-col justify-between gap-2">
+            <div className="space-y-1">
+              <span className="text-[11px] font-semibold uppercase tracking-wider text-emerald-800">
+                Ingresos Externos (Fuera del Negocio)
+              </span>
+              <p className="text-xl font-bold text-emerald-700 font-mono tabular-nums">
+                +{formatUSD(personalFinanceStats.externalIncomeUSD)}
+              </p>
+              <p className="text-[11px] text-emerald-700/80">
+                {personalFinanceStats.externalIncomeCount}{' '}
+                {personalFinanceStats.externalIncomeCount === 1
+                  ? 'ingreso externo registrado'
+                  : 'ingresos externos registrados'}
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => openDirectModal('INGRESO')}
+              className="inline-flex items-center justify-center gap-1 px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold transition-colors cursor-pointer whitespace-nowrap"
+            >
+              <Plus className="w-3 h-3" />
+              Agregar Ingreso Externo
+            </button>
           </div>
 
           <div className="rounded-xl border border-rose-200/80 bg-rose-50/40 p-4 space-y-1">
@@ -2657,8 +2708,9 @@ export const PersonalTreasurySection: React.FC<PersonalTreasurySectionProps> = (
                       type="button"
                       onClick={() => openDirectModal('INGRESO', acc.id)}
                       className="px-2 py-1.5 rounded-lg bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 text-[11px] font-bold text-emerald-900 cursor-pointer whitespace-nowrap"
+                      title="Agregar ingreso externo a esta cuenta"
                     >
-                      + Ingreso
+                      + Ingreso Externo
                     </button>
                     <button
                       type="button"
@@ -2850,6 +2902,24 @@ export const PersonalTreasurySection: React.FC<PersonalTreasurySectionProps> = (
                 Historial privado de sueldos recibidos, vales acreditados, ingresos externos, gastos personales, pagos al negocio y reembolsos
               </p>
             </div>
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => openDirectModal('INGRESO')}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold cursor-pointer whitespace-nowrap"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                Agregar Ingreso Externo
+              </button>
+              <button
+                type="button"
+                onClick={() => openDirectModal('GASTO')}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold cursor-pointer whitespace-nowrap"
+              >
+                <TrendingDown className="w-3.5 h-3.5 text-rose-600" />
+                Registrar Gasto
+              </button>
+            </div>
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
@@ -2881,9 +2951,9 @@ export const PersonalTreasurySection: React.FC<PersonalTreasurySectionProps> = (
               className="px-3 py-2 rounded-xl border border-slate-200 text-xs bg-white"
             >
               <option value="ALL">Todos los tipos de movimiento</option>
+              <option value="INGRESO_PERSONAL">Ingresos externos (fuera del negocio)</option>
               <option value="NOMINA_RECIBIDA">Sueldo / Nómina cobrada</option>
               <option value="VALE_RECIBIDO">Vales recibidos del negocio</option>
-              <option value="INGRESO_PERSONAL">Otros ingresos personales</option>
               <option value="RETIRO_PERSONAL">Gastos / Retiros personales</option>
               <option value="PRESTAMO_A_NEGOCIO">Pago al negocio (Generó deuda)</option>
               <option value="COBRO_DEUDA_NEGOCIO">Reembolso de deuda cobrado</option>
@@ -2925,7 +2995,10 @@ export const PersonalTreasurySection: React.FC<PersonalTreasurySectionProps> = (
                         <div className="font-semibold text-slate-900">{mv.accountName}</div>
                         {mv.incomeSource && (
                           <div className="text-[11px] text-emerald-700 font-medium">
-                            Origen: {mv.incomeSource}
+                            {mv.personalMovementKind === 'INGRESO_PERSONAL'
+                              ? 'Fuente externa: '
+                              : 'Origen: '}
+                            {mv.incomeSource}
                           </div>
                         )}
                         {mv.counterpartyAccountName && (
@@ -3046,7 +3119,10 @@ export const PersonalTreasurySection: React.FC<PersonalTreasurySectionProps> = (
               </div>
               <button
                 type="button"
-                onClick={() => setIsAccountModalOpen(false)}
+                onClick={() => {
+                  setIsAccountModalOpen(false);
+                  setPendingDirectAfterAccount(null);
+                }}
                 className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 cursor-pointer"
               >
                 <X className="w-4 h-4" />
@@ -3177,7 +3253,10 @@ export const PersonalTreasurySection: React.FC<PersonalTreasurySectionProps> = (
               <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-100">
                 <button
                   type="button"
-                  onClick={() => setIsAccountModalOpen(false)}
+                  onClick={() => {
+                    setIsAccountModalOpen(false);
+                    setPendingDirectAfterAccount(null);
+                  }}
                   className="px-4 py-2 rounded-xl border border-slate-200 text-xs font-semibold text-slate-600 hover:bg-slate-50 cursor-pointer"
                 >
                   Cancelar
@@ -4021,13 +4100,17 @@ export const PersonalTreasurySection: React.FC<PersonalTreasurySectionProps> = (
               <div>
                 <h3 className="text-base font-bold text-slate-900">
                   {editingDirectMovement
-                    ? 'Editar Movimiento Personal'
+                    ? directType === 'INGRESO'
+                      ? 'Editar Ingreso Externo Personal'
+                      : 'Editar Gasto Personal'
                     : directType === 'INGRESO'
-                      ? 'Registrar Ingreso Personal'
+                      ? 'Registrar Ingreso Externo (Fuera del Negocio)'
                       : 'Registrar Gasto Personal'}
                 </h3>
                 <p className="text-xs text-slate-500">
-                  Control personal independiente (no afecta la Tesorería ni las métricas del negocio)
+                  {directType === 'INGRESO'
+                    ? 'Dinero proveniente de fuentes externas al negocio (otros negocios, alquileres, trabajos aparte, remesas). No altera la Tesorería ni ventas del negocio.'
+                    : 'Control personal independiente (no afecta la Tesorería ni las métricas del negocio)'}
                 </p>
               </div>
               <button
@@ -4056,9 +4139,7 @@ export const PersonalTreasurySection: React.FC<PersonalTreasurySectionProps> = (
                     setDirectType('INGRESO');
                     if (!personalIncomeCategories.includes(directCategory)) {
                       setDirectCategory(
-                        personalIncomeCategories[1] ||
-                          personalIncomeCategories[0] ||
-                          'Otros Ingresos'
+                        personalIncomeCategories[0] || 'Otros Ingresos Externos'
                       );
                     }
                   }}
@@ -4068,7 +4149,7 @@ export const PersonalTreasurySection: React.FC<PersonalTreasurySectionProps> = (
                       : 'text-slate-600 hover:text-slate-900'
                   }`}
                 >
-                  + Ingreso Personal
+                  + Ingreso Externo
                 </button>
                 <button
                   type="button"
@@ -4112,6 +4193,54 @@ export const PersonalTreasurySection: React.FC<PersonalTreasurySectionProps> = (
                   ))}
                 </select>
               </div>
+
+              {directType === 'INGRESO' && (
+                <div className="space-y-2 p-3 rounded-xl bg-emerald-50/50 border border-emerald-200/80">
+                  <div>
+                    <span className="block text-[11px] font-semibold text-emerald-900 mb-1.5">
+                      Selección rápida de fuente externa:
+                    </span>
+                    <div className="flex flex-wrap gap-1.5">
+                      {EXTERNAL_INCOME_SOURCE_PRESETS.map((preset) => {
+                        const isSelected =
+                          directIncomeSource.trim().toLowerCase() ===
+                          preset.label.toLowerCase();
+                        return (
+                          <button
+                            key={preset.label}
+                            type="button"
+                            onClick={() => {
+                              setDirectIncomeSource(preset.label);
+                              setDirectCategory(preset.category);
+                            }}
+                            className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold border transition-colors cursor-pointer whitespace-nowrap ${
+                              isSelected
+                                ? 'bg-emerald-600 text-white border-emerald-600'
+                                : 'bg-white text-slate-700 border-slate-200 hover:border-emerald-300 hover:text-emerald-900'
+                            }`}
+                          >
+                            {preset.label}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 mb-1">
+                      Fuente / Origen Externo (fuera del negocio) *
+                    </label>
+                    <input
+                      type="text"
+                      required
+                      value={directIncomeSource}
+                      onChange={(e) => setDirectIncomeSource(e.target.value)}
+                      placeholder="Ej: Otro negocio, Trabajo independiente, Alquiler apartamento, Remesa..."
+                      className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white text-xs"
+                    />
+                  </div>
+                </div>
+              )}
 
               {/* Categoría + Inline Creation */}
               <div className="space-y-1.5">
@@ -4164,20 +4293,7 @@ export const PersonalTreasurySection: React.FC<PersonalTreasurySectionProps> = (
                 </select>
               </div>
 
-              {directType === 'INGRESO' ? (
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">
-                    Origen / Especificación del Ingreso *
-                  </label>
-                  <input
-                    type="text"
-                    value={directIncomeSource}
-                    onChange={(e) => setDirectIncomeSource(e.target.value)}
-                    placeholder="Ej: Alquiler apartamento, Trabajo independiente, Venta personal, Otro negocio..."
-                    className="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs"
-                  />
-                </div>
-              ) : (
+              {directType === 'GASTO' && (
                 <div>
                   <label className="block text-xs font-semibold text-slate-700 mb-1">
                     Comercio / A quién se pagó (opcional)
@@ -4327,7 +4443,7 @@ export const PersonalTreasurySection: React.FC<PersonalTreasurySectionProps> = (
                   {editingDirectMovement
                     ? 'Guardar Cambios'
                     : directType === 'INGRESO'
-                      ? 'Registrar Ingreso'
+                      ? 'Registrar Ingreso Externo'
                       : 'Registrar Gasto'}
                 </button>
               </div>

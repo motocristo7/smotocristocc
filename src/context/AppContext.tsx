@@ -14830,6 +14830,9 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
     const nextList = treasuryAccountsRef.current.filter((a) => a.id !== id);
     treasuryAccountsRef.current = nextList;
     setTreasuryAccounts(nextList);
+    try {
+      safeSetStorageItem(STORAGE_KEYS.TREASURY_ACCOUNTS, JSON.stringify(nextList));
+    } catch {}
   };
 
   // Local calendar date helpers (immune to UTC midnight timezone shifts)
@@ -16581,6 +16584,14 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
         );
 
     const now = new Date().toISOString();
+    const updatedPersonalKind =
+      existing.isPersonalMovement &&
+      (existing.personalMovementKind === 'INGRESO_PERSONAL' ||
+        existing.personalMovementKind === 'RETIRO_PERSONAL')
+        ? data.type === 'INGRESO'
+          ? ('INGRESO_PERSONAL' as const)
+          : ('RETIRO_PERSONAL' as const)
+        : existing.personalMovementKind;
     const updatedMovement: TreasuryMovement = {
       ...existing,
       date: data.date || existing.date,
@@ -16590,13 +16601,14 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
       accountGroup: updatedAccount.group,
       category:
         data.category.trim() ||
-        (data.type === 'INGRESO' ? 'Ingreso Operativo' : 'Gasto Operativo'),
+        (data.type === 'INGRESO' ? 'Ingreso Personal' : 'Gasto Operativo'),
       description: data.description.trim() || existing.description,
       amountUSD: newAmountUSD,
       bcvRate: newRate,
       amountBs: newAmountBs,
       reference: data.reference?.trim() || undefined,
       notes: data.notes?.trim() || undefined,
+      personalMovementKind: updatedPersonalKind,
       incomeSource:
         data.incomeSource !== undefined
           ? data.incomeSource.trim() || undefined

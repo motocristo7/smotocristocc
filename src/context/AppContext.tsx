@@ -634,6 +634,14 @@ interface AppContextType {
       notes?: string;
     }
   ) => TechnicianPayout | null;
+  registerRetroactiveCommissionPayout: (params: {
+    commissionId: string;
+    treasuryAccountId: string;
+    paymentMethod: PaymentMethod;
+    amountUSD?: number;
+    reference?: string;
+    notes?: string;
+  }) => TechnicianPayout | null;
   deleteTechnicianPayout: (payoutId: string, revertPaidAmounts?: boolean) => void;
   pendingTechniciansCommissionUSD: number;
   pendingTechniciansCommissionBs: number;
@@ -11765,6 +11773,114 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
     return updatedPayout;
   };
 
+  const registerRetroactiveCommissionPayout: AppContextType['registerRetroactiveCommissionPayout'] = (
+    params
+  ) => {
+    const comm = serviceCommissionsRef.current.find((c) => c.id === params.commissionId);
+    if (!comm) return null;
+
+    const paidUSD = Math.round((params.amountUSD !== undefined ? params.amountUSD : comm.paidAmountUSD) * 100) / 100;
+    if (paidUSD <= 0.005) return null;
+
+    const targetAccount = treasuryAccountsRef.current.find(
+      (a) => a.id === params.treasuryAccountId && !a.isPersonalAccount
+    );
+    if (!targetAccount) return null;
+
+    const rate = settingsRef.current.bcvRate || 1;
+    const amountBs = Math.round(paidUSD * rate * 100) / 100;
+
+    const year = new Date().getFullYear();
+    const maxSeq = technicianPayoutsRef.current.reduce((max, p) => {
+      const match = String(p.payoutNumber || '').match(/(\d+)$/);
+      const num = match ? parseInt(match[1], 10) : 0;
+      return num > max ? num : max;
+    }, technicianPayoutsRef.current.length);
+    const payoutNumber = `LIQ-${year}-${String(maxSeq + 1).padStart(4, '0')}`;
+
+    const payDate = (comm.workDate || comm.createdAt || new Date().toISOString()).split('T')[0];
+    const treasuryResult = recordTreasuryMovement({
+      date: payDate,
+      type: 'GASTO',
+      accountId: targetAccount.id,
+      category: 'Comisiones de Técnicos / Taller',
+      description: `Pago comisión taller #${payoutNumber} - ${comm.technicianName} (${comm.orderNumber})`,
+      amountInput: targetAccount.currency === 'BS' ? amountBs : paidUSD,
+      inputCurrency: targetAccount.currency,
+      bcvRate: rate,
+      reference: params.reference?.trim() || payoutNumber,
+      notes: params.notes?.trim() || undefined,
+      syncToExpense: false,
+    });
+    if (!treasuryResult) return null;
+
+    const techComms = serviceCommissionsRef.current.filter(
+      (c) => c.technicianId === comm.technicianId
+    );
+    const remainingDebtUSD = Math.max(
+      0,
+      Math.round(
+        techComms.reduce(
+          (acc, c) => acc + Math.max(0, c.commissionAmountUSD - c.paidAmountUSD),
+          0
+        ) * 100
+      ) / 100
+    );
+    const totalPaidAfterUSD =
+      Math.round(techComms.reduce((acc, c) => acc + c.paidAmountUSD, 0) * 100) / 100;
+
+    const tech = techniciansRef.current.find((t) => t.id === comm.technicianId);
+    const newPayout: TechnicianPayout = {
+      id: `pay-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+      payoutNumber,
+      technicianId: comm.technicianId,
+      technicianName: comm.technicianName,
+      technicianPhone: tech?.phone || comm.technicianPhone,
+      technicianDocument: tech?.documentId,
+      amountUSD: paidUSD,
+      bcvRate: rate,
+      amountBs,
+      paymentMethod: params.paymentMethod,
+      reference: params.reference?.trim() || undefined,
+      notes: params.notes?.trim() || undefined,
+      treasuryAccountId: treasuryResult.account.id,
+      treasuryAccountName: treasuryResult.account.name,
+      treasuryMovementId: treasuryResult.movement.id,
+      deductedFromTreasury: true,
+      commissionItems: [
+        {
+          commissionId: comm.id,
+          orderNumber: comm.orderNumber,
+          motorcycleLabel: comm.motorcycleLabel,
+          serviceDescription: comm.serviceDescription,
+          baseAmountUSD: comm.baseAmountUSD,
+          commissionRate: comm.commissionRate,
+          commissionAmountUSD: comm.commissionAmountUSD,
+          amountPaidInThisPayoutUSD: paidUSD,
+          previousPaidUSD: 0,
+          remainingAfterPayoutUSD: Math.max(
+            0,
+            Math.round((comm.commissionAmountUSD - comm.paidAmountUSD) * 100) / 100
+          ),
+        },
+      ],
+      totalPaidToTechnicianAfterPayoutUSD: totalPaidAfterUSD,
+      remainingDebtUSD,
+      remainingDebtBs: Math.round(remainingDebtUSD * rate * 100) / 100,
+      createdAt: new Date().toISOString(),
+    };
+
+    const nextPayouts = [newPayout, ...technicianPayoutsRef.current];
+    technicianPayoutsRef.current = nextPayouts;
+    setTechnicianPayouts(nextPayouts);
+    try {
+      safeSetStorageItem(STORAGE_KEYS.TECH_PAYOUTS, JSON.stringify(nextPayouts));
+    } catch {}
+    syncTechnicianPayoutToFirestore(newPayout).catch(() => {});
+
+    return newPayout;
+  };
+
   const deleteTechnicianPayout = (payoutId: string, revertPaidAmounts: boolean = true) => {
     const payout = technicianPayoutsRef.current.find((p) => p.id === payoutId);
     if (
@@ -20859,6 +20975,7 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
         technicianPayouts,
         payTechnicianCommissions,
         updateTechnicianPayout,
+        registerRetroactiveCommissionPayout,
         deleteTechnicianPayout,
         pendingTechniciansCommissionUSD,
         pendingTechniciansCommissionBs,

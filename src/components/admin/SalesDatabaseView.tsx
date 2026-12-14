@@ -96,6 +96,29 @@ function getVenezuelaYmd(input?: string | Date): string {
   }
 }
 
+const MONTH_NAMES_ES = [
+  'Enero',
+  'Febrero',
+  'Marzo',
+  'Abril',
+  'Mayo',
+  'Junio',
+  'Julio',
+  'Agosto',
+  'Septiembre',
+  'Octubre',
+  'Noviembre',
+  'Diciembre',
+];
+
+function formatMonthLabelEs(ym: string): string {
+  const match = ym.match(/^(\d{4})-(\d{2})$/);
+  if (!match) return ym;
+  const year = Number(match[1]);
+  const monthIdx = Number(match[2]) - 1;
+  return `${MONTH_NAMES_ES[monthIdx] || match[2]} ${year}`;
+}
+
 const ALL_PAYMENT_METHODS: { value: PaymentMethod; label: string }[] = [
   { value: 'Dólares Efectivo (USD)', label: 'Dólares Efectivo (USD)' },
   { value: 'Efectivo Bs', label: 'Efectivo Bs' },
@@ -232,6 +255,7 @@ export const SalesDatabaseView: React.FC = () => {
   const [conditionFilter, setConditionFilter] = useState<'ALL' | SalePaymentType>('ALL');
   const [creditStatusFilter, setCreditStatusFilter] = useState<'ALL' | SaleCreditStatus | 'OVERDUE'>('ALL');
   const [dateFilter, setDateFilter] = useState<'ALL' | 'TODAY' | 'WEEK' | 'MONTH'>('ALL');
+  const [selectedMonth, setSelectedMonth] = useState<string>('');
   const [specificDate, setSpecificDate] = useState<string>('');
   const [sellerFilter, setSellerFilter] = useState<string>('ALL');
   const [paymentMethodFilter, setPaymentMethodFilter] = useState<'ALL' | PaymentMethod>('ALL');
@@ -376,18 +400,37 @@ export const SalesDatabaseView: React.FC = () => {
     return Array.from(map.entries()).map(([id, name]) => ({ id, name }));
   }, [staffUsers, sales]);
 
+  // Available months with sales (plus current month), newest first
+  const availableMonthOptions = useMemo(() => {
+    const currentYm = getVenezuelaYmd().slice(0, 7);
+    const counts = new Map<string, number>();
+    if (/^\d{4}-\d{2}$/.test(currentYm)) {
+      counts.set(currentYm, 0);
+    }
+    for (const s of sales) {
+      const ym = s.createdAt ? getVenezuelaYmd(s.createdAt).slice(0, 7) : '';
+      if (ym && /^\d{4}-\d{2}$/.test(ym)) {
+        counts.set(ym, (counts.get(ym) || 0) + 1);
+      }
+    }
+    return Array.from(counts.entries())
+      .sort((a, b) => b[0].localeCompare(a[0]))
+      .map(([ym, count]) => ({
+        ym,
+        label: formatMonthLabelEs(ym),
+        count,
+      }));
+  }, [sales]);
+
   // Base filtered sales (all filters except paymentMethodFilter, so payment method counts reflect active filters)
   const baseFilteredSales = useMemo(() => {
     const today = new Date();
     const todayStr = getVenezuelaYmd(today);
+    const currentMonthYm = todayStr.slice(0, 7);
 
     const weekAgo = new Date();
     weekAgo.setDate(today.getDate() - 7);
     const weekAgoStr = weekAgo.toISOString();
-
-    const monthAgo = new Date();
-    monthAgo.setDate(today.getDate() - 30);
-    const monthAgoStr = monthAgo.toISOString();
 
     return sales.filter((sale) => {
       // Condition filter
@@ -418,17 +461,21 @@ export const SalesDatabaseView: React.FC = () => {
         if (creditStatusFilter === 'OVERDUE' && !isSaleOverdue(sale)) return false;
       }
 
-      // Specific day filter takes priority over preset period filter (Venezuela local date)
+      // Date filter priority: specificDate > selectedMonth > preset period (TODAY / WEEK / MONTH)
       if (specificDate) {
         const saleDateStr = sale.createdAt ? getVenezuelaYmd(sale.createdAt) : '';
         if (saleDateStr !== specificDate) return false;
+      } else if (selectedMonth) {
+        const saleMonthYm = sale.createdAt ? getVenezuelaYmd(sale.createdAt).slice(0, 7) : '';
+        if (saleMonthYm !== selectedMonth) return false;
       } else if (dateFilter === 'TODAY') {
         const saleDateStr = sale.createdAt ? getVenezuelaYmd(sale.createdAt) : '';
         if (saleDateStr !== todayStr) return false;
       } else if (dateFilter === 'WEEK') {
         if (!sale.createdAt || sale.createdAt < weekAgoStr) return false;
       } else if (dateFilter === 'MONTH') {
-        if (!sale.createdAt || sale.createdAt < monthAgoStr) return false;
+        const saleMonthYm = sale.createdAt ? getVenezuelaYmd(sale.createdAt).slice(0, 7) : '';
+        if (saleMonthYm !== currentMonthYm) return false;
       }
 
       // Origin / Channel filter
@@ -497,7 +544,7 @@ export const SalesDatabaseView: React.FC = () => {
 
       return true;
     });
-  }, [sales, conditionFilter, sellerFilter, creditStatusFilter, dateFilter, specificDate, searchTerm, originFilter, mlDeliveryFilter]);
+  }, [sales, conditionFilter, sellerFilter, creditStatusFilter, dateFilter, selectedMonth, specificDate, searchTerm, originFilter, mlDeliveryFilter]);
 
   // Counts, collected totals, and % of total sales per payment method within the current non-method filters
   const paymentMethodBreakdown = useMemo(() => {
@@ -640,19 +687,33 @@ export const SalesDatabaseView: React.FC = () => {
     };
   }, [filteredSales, paymentMethodFilter, rate, paymentMethodBreakdown]);
 
-  const specificDateSummary = useMemo(() => {
-    if (!specificDate) return null;
+  const activeDateSummary = useMemo(() => {
+    if (!specificDate && !selectedMonth && dateFilter === 'ALL') return null;
+    const todayStr = getVenezuelaYmd();
+    let label = '';
+    if (specificDate) {
+      label = `Ventas del día ${specificDate.split('-').reverse().join('/')}`;
+    } else if (selectedMonth) {
+      label = `Ventas de ${formatMonthLabelEs(selectedMonth)}`;
+    } else if (dateFilter === 'TODAY') {
+      label = `Ventas de hoy (${todayStr.split('-').reverse().join('/')})`;
+    } else if (dateFilter === 'WEEK') {
+      label = 'Ventas de los últimos 7 días';
+    } else if (dateFilter === 'MONTH') {
+      label = `Ventas de ${formatMonthLabelEs(todayStr.slice(0, 7))} (este mes)`;
+    }
+
     let activeCount = 0;
     let totalUSD = 0;
     let totalBs = 0;
     for (const sale of filteredSales) {
-      if (sale.isVoided) continue;
+      if (sale.isVoided || sale.creditStatus === 'ANULADO') continue;
       activeCount += 1;
       totalUSD += sale.total;
       totalBs += sale.totalBs || sale.total * (sale.bcvRate || rate);
     }
-    return { activeCount, totalUSD, totalBs };
-  }, [filteredSales, specificDate, rate]);
+    return { label, activeCount, totalUSD, totalBs };
+  }, [filteredSales, specificDate, selectedMonth, dateFilter, rate]);
 
   const shiftSpecificDate = (deltaDays: number) => {
     const baseYmd = specificDate || getVenezuelaYmd();
@@ -661,6 +722,7 @@ export const SalesDatabaseView: React.FC = () => {
     const dt = new Date(Date.UTC(y, m - 1, d + deltaDays));
     const nextYmd = dt.toISOString().slice(0, 10);
     setSpecificDate(nextYmd);
+    setSelectedMonth('');
     setDateFilter('ALL');
   };
 
@@ -670,6 +732,7 @@ export const SalesDatabaseView: React.FC = () => {
     creditStatusFilter !== 'ALL' ||
     mlDeliveryFilter !== 'ALL' ||
     dateFilter !== 'ALL' ||
+    Boolean(selectedMonth) ||
     Boolean(specificDate) ||
     sellerFilter !== 'ALL' ||
     paymentMethodFilter !== 'ALL' ||
@@ -681,6 +744,7 @@ export const SalesDatabaseView: React.FC = () => {
     setCreditStatusFilter('ALL');
     setMlDeliveryFilter('ALL');
     setDateFilter('ALL');
+    setSelectedMonth('');
     setSpecificDate('');
     setSellerFilter('ALL');
     setPaymentMethodFilter('ALL');
@@ -2032,10 +2096,11 @@ export const SalesDatabaseView: React.FC = () => {
                 type="button"
                 onClick={() => {
                   setDateFilter(d.id as any);
+                  setSelectedMonth('');
                   setSpecificDate('');
                 }}
                 className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold cursor-pointer ${
-                  !specificDate && dateFilter === d.id
+                  !specificDate && !selectedMonth && dateFilter === d.id
                     ? 'bg-slate-800 text-white'
                     : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
                 }`}
@@ -2043,6 +2108,45 @@ export const SalesDatabaseView: React.FC = () => {
                 {d.label}
               </button>
             ))}
+
+            {/* Month Selector */}
+            <div className="flex items-center gap-1 ml-1 pl-2 border-l border-slate-200">
+              <span className="text-[11px] font-semibold text-slate-500">Por mes:</span>
+              <select
+                value={selectedMonth}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  setSelectedMonth(val);
+                  if (val) {
+                    setSpecificDate('');
+                    setDateFilter('ALL');
+                  }
+                }}
+                aria-label="Filtrar ventas por mes"
+                className={`px-2 py-1 rounded-lg text-[11px] font-semibold border transition-colors cursor-pointer focus:outline-hidden focus:ring-2 focus:ring-amber-400 ${
+                  selectedMonth
+                    ? 'bg-amber-50 border-amber-400 text-amber-950'
+                    : 'bg-slate-100 border-slate-200 text-slate-700 hover:bg-slate-200/70'
+                }`}
+              >
+                <option value="">Todos los meses</option>
+                {availableMonthOptions.map((opt) => (
+                  <option key={opt.ym} value={opt.ym}>
+                    {opt.label} ({opt.count})
+                  </option>
+                ))}
+              </select>
+              {selectedMonth && (
+                <button
+                  type="button"
+                  onClick={() => setSelectedMonth('')}
+                  className="p-1 rounded-md bg-rose-50 hover:bg-rose-100 text-rose-600 cursor-pointer transition-colors"
+                  title="Quitar filtro de mes"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              )}
+            </div>
 
             {/* Specific Day Picker */}
             <div className="flex items-center gap-1 ml-1 pl-2 border-l border-slate-200">
@@ -2065,7 +2169,10 @@ export const SalesDatabaseView: React.FC = () => {
                 onChange={(e) => {
                   const val = e.target.value;
                   setSpecificDate(val);
-                  if (val) setDateFilter('ALL');
+                  if (val) {
+                    setSelectedMonth('');
+                    setDateFilter('ALL');
+                  }
                 }}
                 aria-label="Filtrar ventas por fecha específica"
                 className={`px-2 py-1 rounded-lg text-[11px] font-mono font-semibold border transition-colors cursor-pointer focus:outline-hidden focus:ring-2 focus:ring-amber-400 ${
@@ -2300,23 +2407,20 @@ export const SalesDatabaseView: React.FC = () => {
           </div>
         )}
 
-        {/* Active Specific Date Summary */}
-        {specificDate && specificDateSummary && (
-          <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-xl bg-amber-50 border border-amber-200 text-xs">
+        {/* Active Date / Period / Month Total Summary */}
+        {activeDateSummary && (
+          <div className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5 rounded-xl bg-amber-50 border border-amber-200 text-xs">
             <div className="flex items-center gap-2 text-amber-950 font-semibold">
               <Calendar className="w-4 h-4 text-amber-700 shrink-0" />
               <span>
-                Ventas del día{' '}
-                <strong className="font-mono">
-                  {specificDate.split('-').reverse().join('/')}
-                </strong>
-                : <strong>{specificDateSummary.activeCount}</strong>{' '}
-                {specificDateSummary.activeCount === 1 ? 'venta activa' : 'ventas activas'}
+                <span className="font-bold">{activeDateSummary.label}</span>:{' '}
+                <strong>{activeDateSummary.activeCount}</strong>{' '}
+                {activeDateSummary.activeCount === 1 ? 'venta activa' : 'ventas activas'}
               </span>
             </div>
             <div className="flex items-center gap-3 font-mono font-bold text-amber-950 tabular-nums">
-              <span>{formatUSD(specificDateSummary.totalUSD)}</span>
-              <span className="text-emerald-800">{formatBs(specificDateSummary.totalBs)}</span>
+              <span>{formatUSD(activeDateSummary.totalUSD)}</span>
+              <span className="text-emerald-800">{formatBs(activeDateSummary.totalBs)}</span>
             </div>
           </div>
         )}

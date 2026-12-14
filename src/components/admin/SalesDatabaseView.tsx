@@ -77,6 +77,7 @@ import {
   ChevronRight,
   Truck,
   Building2,
+  PieChart,
 } from 'lucide-react';
 
 function getVenezuelaYmd(input?: string | Date): string {
@@ -238,6 +239,7 @@ export const SalesDatabaseView: React.FC = () => {
   const [mlDeliveryFilter, setMlDeliveryFilter] = useState<
     'ALL' | 'PENDING' | 'DELIVERED' | 'MISSING_GUIDE'
   >('ALL');
+  const [showPaymentBreakdown, setShowPaymentBreakdown] = useState<boolean>(false);
   const [selectedSaleDetail, setSelectedSaleDetail] = useState<Sale | null>(null);
   const [mlLogisticsModalSale, setMlLogisticsModalSale] = useState<Sale | null>(null);
 
@@ -497,7 +499,90 @@ export const SalesDatabaseView: React.FC = () => {
     });
   }, [sales, conditionFilter, sellerFilter, creditStatusFilter, dateFilter, specificDate, searchTerm, originFilter, mlDeliveryFilter]);
 
-  // Counts per payment method within the current non-method filters
+  // Counts, collected totals, and % of total sales per payment method within the current non-method filters
+  const paymentMethodBreakdown = useMemo(() => {
+    let baseActiveSalesTotalUSD = 0;
+    let baseActiveSalesTotalBs = 0;
+    let baseActiveCount = 0;
+
+    for (const sale of baseFilteredSales) {
+      if (sale.isVoided || sale.creditStatus === 'ANULADO') continue;
+      const sUSD = Number(sale.total) || 0;
+      const sBs = Number(sale.totalBs) || sUSD * (sale.bcvRate || rate);
+      baseActiveSalesTotalUSD += sUSD;
+      baseActiveSalesTotalBs += sBs;
+      baseActiveCount += 1;
+    }
+
+    let globalActiveSalesTotalUSD = 0;
+    for (const sale of sales) {
+      if (sale.isVoided || sale.creditStatus === 'ANULADO') continue;
+      globalActiveSalesTotalUSD += Number(sale.total) || 0;
+    }
+
+    const byMethod = {} as Record<
+      PaymentMethod,
+      {
+        method: PaymentMethod;
+        label: string;
+        count: number;
+        activeCount: number;
+        usd: number;
+        bs: number;
+        pctOfBaseSales: number;
+        pctOfGlobalSales: number;
+      }
+    >;
+
+    for (const m of ALL_PAYMENT_METHODS) {
+      let count = 0;
+      let activeCount = 0;
+      let usd = 0;
+      let bs = 0;
+
+      for (const sale of baseFilteredSales) {
+        if (saleMatchesPaymentMethod(sale, m.value)) {
+          count += 1;
+          if (!sale.isVoided && sale.creditStatus !== 'ANULADO') {
+            activeCount += 1;
+            const collected = getSaleCollectedByMethod(sale, m.value, rate);
+            usd += collected.usd;
+            bs += collected.bs;
+          }
+        }
+      }
+
+      const pctOfBaseSales =
+        baseActiveSalesTotalUSD > 0
+          ? Math.round((usd / baseActiveSalesTotalUSD) * 1000) / 10
+          : 0;
+      const pctOfGlobalSales =
+        globalActiveSalesTotalUSD > 0
+          ? Math.round((usd / globalActiveSalesTotalUSD) * 1000) / 10
+          : 0;
+
+      byMethod[m.value] = {
+        method: m.value,
+        label: m.label,
+        count,
+        activeCount,
+        usd,
+        bs,
+        pctOfBaseSales,
+        pctOfGlobalSales,
+      };
+    }
+
+    return {
+      baseActiveSalesTotalUSD,
+      baseActiveSalesTotalBs,
+      baseActiveCount,
+      globalActiveSalesTotalUSD,
+      byMethod,
+      sortedList: ALL_PAYMENT_METHODS.map((m) => byMethod[m.value]).sort((a, b) => b.usd - a.usd),
+    };
+  }, [baseFilteredSales, sales, rate]);
+
   const paymentMethodCounts = useMemo(() => {
     const counts: Record<PaymentMethod, number> = {
       'Dólares Efectivo (USD)': 0,
@@ -507,15 +592,11 @@ export const SalesDatabaseView: React.FC = () => {
       'Punto de Venta (Bs)': 0,
       'Binance Pay (USDT)': 0,
     };
-    for (const sale of baseFilteredSales) {
-      for (const m of ALL_PAYMENT_METHODS) {
-        if (saleMatchesPaymentMethod(sale, m.value)) {
-          counts[m.value] += 1;
-        }
-      }
+    for (const m of ALL_PAYMENT_METHODS) {
+      counts[m.value] = paymentMethodBreakdown.byMethod[m.value]?.count || 0;
     }
     return counts;
-  }, [baseFilteredSales]);
+  }, [paymentMethodBreakdown]);
 
   // Final filtered sales (including payment method filter, always sorted newest first)
   const filteredSales = useMemo(() => {
@@ -526,21 +607,38 @@ export const SalesDatabaseView: React.FC = () => {
     return [...list].sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
   }, [baseFilteredSales, paymentMethodFilter]);
 
-  // Collected total for the active payment method filter (excluding voided sales)
+  // Collected total + % of total sales for the active payment method filter (excluding voided sales)
   const filteredPaymentSummary = useMemo(() => {
     if (paymentMethodFilter === 'ALL') return null;
     let totalUSD = 0;
     let totalBs = 0;
     let activeCount = 0;
     for (const sale of filteredSales) {
-      if (sale.isVoided) continue;
+      if (sale.isVoided || sale.creditStatus === 'ANULADO') continue;
       const { usd, bs } = getSaleCollectedByMethod(sale, paymentMethodFilter, rate);
       totalUSD += usd;
       totalBs += bs;
       activeCount += 1;
     }
-    return { totalUSD, totalBs, activeCount };
-  }, [filteredSales, paymentMethodFilter, rate]);
+    const baseTotalUSD = paymentMethodBreakdown.baseActiveSalesTotalUSD;
+    const globalTotalUSD = paymentMethodBreakdown.globalActiveSalesTotalUSD;
+    const pctOfBaseSales =
+      baseTotalUSD > 0 ? Math.round((totalUSD / baseTotalUSD) * 1000) / 10 : 0;
+    const pctOfGlobalSales =
+      globalTotalUSD > 0 ? Math.round((totalUSD / globalTotalUSD) * 1000) / 10 : 0;
+    const hasScopeDiff = Math.abs(globalTotalUSD - baseTotalUSD) > 0.01;
+
+    return {
+      totalUSD,
+      totalBs,
+      activeCount,
+      pctOfBaseSales,
+      pctOfGlobalSales,
+      baseTotalUSD,
+      globalTotalUSD,
+      hasScopeDiff,
+    };
+  }, [filteredSales, paymentMethodFilter, rate, paymentMethodBreakdown]);
 
   const specificDateSummary = useMemo(() => {
     if (!specificDate) return null;
@@ -2090,7 +2188,9 @@ export const SalesDatabaseView: React.FC = () => {
               Todas ({baseFilteredSales.length})
             </button>
             {ALL_PAYMENT_METHODS.map((m) => {
-              const count = paymentMethodCounts[m.value] || 0;
+              const methodStats = paymentMethodBreakdown.byMethod[m.value];
+              const count = methodStats?.count ?? (paymentMethodCounts[m.value] || 0);
+              const pct = methodStats?.pctOfBaseSales ?? 0;
               const isSelected = paymentMethodFilter === m.value;
               return (
                 <button
@@ -2105,23 +2205,100 @@ export const SalesDatabaseView: React.FC = () => {
                         : 'bg-slate-50 text-slate-400 hover:bg-slate-100'
                   }`}
                 >
-                  {m.label} ({count})
+                  <span>{m.label}</span>{' '}
+                  <span className="font-mono tabular-nums">
+                    ({count}
+                    {pct > 0 ? ` · ${pct.toFixed(1)}%` : ''})
+                  </span>
                 </button>
               );
             })}
           </div>
 
-          {hasActiveFilters && (
+          <div className="flex items-center gap-1.5">
             <button
               type="button"
-              onClick={clearAllFilters}
-              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-semibold text-rose-700 bg-rose-50 hover:bg-rose-100 border border-rose-200 transition-colors cursor-pointer"
+              onClick={() => setShowPaymentBreakdown((prev) => !prev)}
+              className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-semibold border transition-colors cursor-pointer ${
+                showPaymentBreakdown
+                  ? 'bg-slate-900 text-white border-slate-900'
+                  : 'bg-white text-slate-700 hover:bg-slate-50 border-slate-200'
+              }`}
             >
-              <X className="w-3 h-3" />
-              <span>Limpiar filtros</span>
+              <PieChart className="w-3 h-3" />
+              <span>{showPaymentBreakdown ? 'Ocultar % formas de pago' : 'Ver % formas de pago'}</span>
             </button>
-          )}
+
+            {hasActiveFilters && (
+              <button
+                type="button"
+                onClick={clearAllFilters}
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-semibold text-rose-700 bg-rose-50 hover:bg-rose-100 border border-rose-200 transition-colors cursor-pointer"
+              >
+                <X className="w-3 h-3" />
+                <span>Limpiar filtros</span>
+              </button>
+            )}
+          </div>
         </div>
+
+        {/* Collapsible Breakdown of % by Payment Method vs Total Sales */}
+        {showPaymentBreakdown && (
+          <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3.5 space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+              <span className="font-bold text-slate-800 flex items-center gap-1.5">
+                <PieChart className="w-3.5 h-3.5 text-emerald-600" />
+                <span>Distribución por Forma de Pago sobre Ventas Totales</span>
+              </span>
+              <span className="text-[11px] text-slate-600 font-mono tabular-nums">
+                Base ventas activas ({paymentMethodBreakdown.baseActiveCount}):{' '}
+                <strong className="text-slate-900">
+                  {formatUSD(paymentMethodBreakdown.baseActiveSalesTotalUSD)}
+                </strong>
+              </span>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
+              {paymentMethodBreakdown.sortedList.map((item) => {
+                const isSelected = paymentMethodFilter === item.method;
+                const barWidth = Math.min(100, Math.max(0, item.pctOfBaseSales));
+                return (
+                  <button
+                    key={item.method}
+                    type="button"
+                    onClick={() => setPaymentMethodFilter(isSelected ? 'ALL' : item.method)}
+                    className={`text-left rounded-xl border p-2.5 transition-colors cursor-pointer space-y-1.5 ${
+                      isSelected
+                        ? 'bg-emerald-50 border-emerald-400'
+                        : 'bg-white border-slate-200 hover:border-slate-300'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2 text-[11px]">
+                      <span className="font-bold text-slate-900 truncate">{item.label}</span>
+                      <span className="font-mono font-bold text-emerald-700 tabular-nums shrink-0">
+                        {item.pctOfBaseSales.toFixed(1)}%
+                      </span>
+                    </div>
+                    <div className="h-1.5 w-full rounded-full bg-slate-100 overflow-hidden">
+                      <div
+                        style={{ width: `${barWidth}%` }}
+                        className={`h-full rounded-full ${
+                          isSelected ? 'bg-emerald-600' : 'bg-slate-800'
+                        }`}
+                      />
+                    </div>
+                    <div className="flex items-center justify-between text-[10px] text-slate-500 font-mono tabular-nums">
+                      <span>
+                        {item.activeCount} {item.activeCount === 1 ? 'venta' : 'ventas'}
+                      </span>
+                      <span className="font-semibold text-slate-700">{formatUSD(item.usd)}</span>
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        )}
 
         {/* Active Specific Date Summary */}
         {specificDate && specificDateSummary && (
@@ -2146,19 +2323,49 @@ export const SalesDatabaseView: React.FC = () => {
 
         {/* Active Payment Method Summary */}
         {paymentMethodFilter !== 'ALL' && filteredPaymentSummary && (
-          <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-xl bg-emerald-50 border border-emerald-200 text-xs">
-            <div className="flex items-center gap-2 text-emerald-950 font-semibold">
-              <Banknote className="w-4 h-4 text-emerald-700 shrink-0" />
-              <span>
-                Cobrado en <span className="font-bold">{paymentMethodFilter}</span> ({filteredPaymentSummary.activeCount}{' '}
-                {filteredPaymentSummary.activeCount === 1 ? 'venta activa' : 'ventas activas'}):
-              </span>
+          <div className="px-3.5 py-2.5 rounded-xl bg-emerald-50 border border-emerald-200 text-xs space-y-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2 text-emerald-950 font-semibold">
+                <Banknote className="w-4 h-4 text-emerald-700 shrink-0" />
+                <span>
+                  Cobrado en <span className="font-bold">{paymentMethodFilter}</span> (
+                  {filteredPaymentSummary.activeCount}{' '}
+                  {filteredPaymentSummary.activeCount === 1 ? 'venta activa' : 'ventas activas'}):
+                </span>
+              </div>
+              <div className="flex flex-wrap items-center gap-3 font-mono font-bold text-emerald-900 tabular-nums">
+                <span>{formatUSD(filteredPaymentSummary.totalUSD)}</span>
+                <span className="text-emerald-700 text-[11px] font-semibold">
+                  ({formatBs(filteredPaymentSummary.totalBs)})
+                </span>
+                <span className="px-2 py-0.5 rounded-md bg-emerald-600 text-white text-[11px] font-bold">
+                  {filteredPaymentSummary.pctOfBaseSales.toFixed(1)}% de ventas totales
+                </span>
+              </div>
             </div>
-            <div className="flex items-center gap-3 font-mono font-bold text-emerald-900">
-              <span>{formatUSD(filteredPaymentSummary.totalUSD)}</span>
-              <span className="text-emerald-700 text-[11px] font-semibold">
-                ({formatBs(filteredPaymentSummary.totalBs)})
-              </span>
+
+            <div className="space-y-1">
+              <div className="h-1.5 w-full rounded-full bg-emerald-200/70 overflow-hidden">
+                <div
+                  style={{
+                    width: `${Math.min(100, Math.max(0, filteredPaymentSummary.pctOfBaseSales))}%`,
+                  }}
+                  className="h-full rounded-full bg-emerald-600 transition-all"
+                />
+              </div>
+              <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-emerald-800 font-mono tabular-nums">
+                <span>
+                  Participación sobre ventas totales del período/filtro (
+                  {formatUSD(filteredPaymentSummary.baseTotalUSD)}):{' '}
+                  <strong>{filteredPaymentSummary.pctOfBaseSales.toFixed(1)}%</strong>
+                </span>
+                {filteredPaymentSummary.hasScopeDiff && (
+                  <span>
+                    Sobre total histórico ({formatUSD(filteredPaymentSummary.globalTotalUSD)}):{' '}
+                    <strong>{filteredPaymentSummary.pctOfGlobalSales.toFixed(1)}%</strong>
+                  </span>
+                )}
+              </div>
             </div>
           </div>
         )}

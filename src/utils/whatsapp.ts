@@ -932,7 +932,7 @@ Hola *${payout.technicianName}*, se ha registrado un pago a tu favor:
 🧾 *Comprobante / Factura:* #${payout.payoutNumber}
 📅 *Fecha:* ${dateStr}
 💳 *Método de Pago:* ${payout.paymentMethod}
-${payout.reference ? `🔖 *Referencia:* ${payout.reference}\n` : ''}
+${payout.treasuryAccountName ? `🏦 *Cuenta / Banco:* ${payout.treasuryAccountName}\n` : ''}${payout.reference ? `🔖 *Referencia:* ${payout.reference}\n` : ''}
 💵 *MONTO PAGADO HOY:* *${formatUSD(payout.amountUSD)}*
 🇻🇪 *Equivalente en Bs (BCV ${rate.toFixed(2)}):* *${formatBs(payout.amountBs)}*
 

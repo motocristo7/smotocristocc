@@ -7,6 +7,7 @@ import {
   Technician,
   TechnicianPayout,
   TechnicianPayoutItem,
+  TreasuryAccount,
 } from '../../types';
 import {
   buildTechnicianPayoutWhatsAppMessage,
@@ -25,6 +26,7 @@ import {
   ExternalLink,
   FileDown,
   History,
+  Landmark,
   MessageSquare,
   Phone,
   Plus,
@@ -59,6 +61,20 @@ const SPECIALTIES = [
   'Personalización y Modificación',
 ];
 
+const mapAccountToPaymentMethod = (account: TreasuryAccount): PaymentMethod => {
+  if (account.currency === 'USDT') return 'Binance Pay (USDT)';
+  if (account.currency === 'USD') return 'Dólares Efectivo (USD)';
+  if (/pago\s*m[oó]vil/i.test(account.name)) return 'Pago Móvil';
+  return 'Transferencia Bancaria Bs';
+};
+
+const formatAccountNativeBalance = (account: TreasuryAccount): string => {
+  const bal = Number(account.nativeBalance) || 0;
+  if (account.currency === 'BS') return formatBs(bal);
+  if (account.currency === 'USDT') return `${bal.toFixed(2)} USDT`;
+  return formatUSD(bal);
+};
+
 export const CommissionsView: React.FC = () => {
   const {
     technicians,
@@ -73,13 +89,20 @@ export const CommissionsView: React.FC = () => {
     syncAllPendingServiceOrdersToCommissions,
     technicianPayouts,
     payTechnicianCommissions,
+    updateTechnicianPayout,
     deleteTechnicianPayout,
     pendingTechniciansCommissionUSD,
     pendingTechniciansCommissionBs,
     serviceOrders,
+    treasuryAccounts,
     settings,
     setWhatsappModalData,
   } = useApp();
+
+  const businessTreasuryAccounts = useMemo(
+    () => treasuryAccounts.filter((a) => !a.isPersonalAccount),
+    [treasuryAccounts]
+  );
 
   const [activeTab, setActiveTab] = useState<CommissionsTab>('tecnicos_saldos');
   const [searchTerm, setSearchTerm] = useState('');
@@ -130,10 +153,18 @@ export const CommissionsView: React.FC = () => {
   const [payoutMode, setPayoutMode] = useState<'SELECTED' | 'CUSTOM'>('SELECTED');
   const [customPayoutAmountUSD, setCustomPayoutAmountUSD] = useState<string>('');
   const [payoutMethod, setPayoutMethod] = useState<PaymentMethod>('Dólares Efectivo (USD)');
+  const [payoutTreasuryAccountId, setPayoutTreasuryAccountId] = useState<string>('');
   const [payoutReference, setPayoutReference] = useState('');
   const [payoutNotes, setPayoutNotes] = useState('');
   const [payoutTechPhone, setPayoutTechPhone] = useState('');
   const [payoutModalError, setPayoutModalError] = useState<string | null>(null);
+
+  // --- Edit Existing Payout Modal State ---
+  const [editingPayout, setEditingPayout] = useState<TechnicianPayout | null>(null);
+  const [editPayoutAccountId, setEditPayoutAccountId] = useState<string>('');
+  const [editPayoutMethod, setEditPayoutMethod] = useState<PaymentMethod>('Dólares Efectivo (USD)');
+  const [editPayoutReference, setEditPayoutReference] = useState<string>('');
+  const [editPayoutNotes, setEditPayoutNotes] = useState<string>('');
 
   // --- Confirm Delete States ---
   const [confirmDeleteTech, setConfirmDeleteTech] = useState<Technician | null>(null);
@@ -300,7 +331,7 @@ export const CommissionsView: React.FC = () => {
     return technicianPayouts.filter((p) => {
       if (filterTechId !== 'ALL' && p.technicianId !== filterTechId) return false;
       if (q) {
-        const hay = `${p.payoutNumber} ${p.technicianName} ${p.reference || ''} ${p.paymentMethod}`.toLowerCase();
+        const hay = `${p.payoutNumber} ${p.technicianName} ${p.reference || ''} ${p.paymentMethod} ${p.treasuryAccountName || ''}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
       return true;
@@ -597,11 +628,47 @@ export const CommissionsView: React.FC = () => {
       .filter((c) => initialSelection.includes(c.id))
       .reduce((acc, c) => acc + Math.max(0, c.commissionAmountUSD - c.paidAmountUSD), 0);
     setCustomPayoutAmountUSD((Math.round(sumSelected * 100) / 100).toFixed(2));
-    setPayoutMethod('Dólares Efectivo (USD)');
+    const defaultAcc = businessTreasuryAccounts[0];
+    setPayoutTreasuryAccountId(defaultAcc ? defaultAcc.id : '');
+    setPayoutMethod(
+      defaultAcc ? mapAccountToPaymentMethod(defaultAcc) : 'Dólares Efectivo (USD)'
+    );
     setPayoutReference('');
     setPayoutNotes('');
     setPayoutTechPhone(techSummary?.technician.phone || '');
     setPayoutModalError(null);
+  };
+
+  const selectedPayoutTreasuryAccount = useMemo(
+    () => businessTreasuryAccounts.find((a) => a.id === payoutTreasuryAccountId) || null,
+    [businessTreasuryAccounts, payoutTreasuryAccountId]
+  );
+
+  const openEditPayoutModal = (payout: TechnicianPayout) => {
+    setEditingPayout(payout);
+    setEditPayoutAccountId(payout.treasuryAccountId || '');
+    setEditPayoutMethod(payout.paymentMethod);
+    setEditPayoutReference(payout.reference || '');
+    setEditPayoutNotes(payout.notes || '');
+  };
+
+  const handleSaveEditPayout = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingPayout) return;
+    const updated = updateTechnicianPayout(editingPayout.id, {
+      treasuryAccountId: editPayoutAccountId ? editPayoutAccountId : null,
+      paymentMethod: editPayoutMethod,
+      reference: editPayoutReference,
+      notes: editPayoutNotes,
+    });
+    if (updated) {
+      showToast(
+        updated.treasuryAccountName
+          ? `Pago #${updated.payoutNumber} actualizado y vinculado a "${updated.treasuryAccountName}" en Tesorería.`
+          : `Pago #${updated.payoutNumber} actualizado sin descuento en Tesorería.`
+      );
+    }
+    setEditingPayout(null);
   };
 
   const payoutModalTech = useMemo(() => {
@@ -708,6 +775,8 @@ export const CommissionsView: React.FC = () => {
       paymentMethod: payoutMethod,
       reference: payoutReference.trim() || undefined,
       notes: payoutNotes.trim() || undefined,
+      treasuryAccountId: selectedPayoutTreasuryAccount?.id,
+      treasuryAccountName: selectedPayoutTreasuryAccount?.name,
       commissionItems: items,
       totalPaidToTechnicianAfterPayoutUSD:
         Math.round((payoutModalTech.totalPaidUSD + effectivePayNowUSD) * 100) / 100,
@@ -727,6 +796,7 @@ export const CommissionsView: React.FC = () => {
     payoutMethod,
     payoutReference,
     payoutNotes,
+    selectedPayoutTreasuryAccount,
     projectedRemainingDebtUSD,
   ]);
 
@@ -779,6 +849,7 @@ export const CommissionsView: React.FC = () => {
       notes: payoutNotes.trim() || undefined,
       customPayoutNumber: customNumber,
       technicianPhoneOverride: payoutTechPhone.trim() || undefined,
+      treasuryAccountId: payoutTreasuryAccountId || undefined,
     });
 
     if (!createdPayout) {
@@ -806,10 +877,14 @@ export const CommissionsView: React.FC = () => {
       console.error('Error descargando PDF de comisión:', err);
     }
 
+    const treasurySuffix = createdPayout.treasuryAccountName
+      ? ` y descontado de ${createdPayout.treasuryAccountName}`
+      : '';
+
     showToast(
       pdfOk
-        ? `Pago #${createdPayout.payoutNumber} (${formatUSD(createdPayout.amountUSD)}) registrado y factura PDF descargada.`
-        : `Pago #${createdPayout.payoutNumber} (${formatUSD(createdPayout.amountUSD)}) registrado correctamente. Puedes reintentar descargar el PDF desde Historial de Pagos.`,
+        ? `Pago #${createdPayout.payoutNumber} (${formatUSD(createdPayout.amountUSD)}) registrado${treasurySuffix} y factura PDF descargada.`
+        : `Pago #${createdPayout.payoutNumber} (${formatUSD(createdPayout.amountUSD)}) registrado${treasurySuffix}. Puedes reintentar descargar el PDF desde Historial de Pagos.`,
       pdfOk ? 'success' : 'warning'
     );
   };
@@ -832,10 +907,14 @@ export const CommissionsView: React.FC = () => {
       console.error('Error descargando PDF de comisión:', err);
     }
 
+    const treasurySuffix = createdPayout.treasuryAccountName
+      ? ` y descontado de ${createdPayout.treasuryAccountName}`
+      : '';
+
     showToast(
       pdfOk
-        ? `Pago #${createdPayout.payoutNumber} (${formatUSD(createdPayout.amountUSD)}) registrado. Factura PDF descargada y WhatsApp abierto para ${createdPayout.technicianName}.`
-        : `Pago #${createdPayout.payoutNumber} (${formatUSD(createdPayout.amountUSD)}) registrado y WhatsApp abierto.`
+        ? `Pago #${createdPayout.payoutNumber} (${formatUSD(createdPayout.amountUSD)}) registrado${treasurySuffix}. Factura PDF descargada y WhatsApp abierto para ${createdPayout.technicianName}.`
+        : `Pago #${createdPayout.payoutNumber} (${formatUSD(createdPayout.amountUSD)}) registrado${treasurySuffix} y WhatsApp abierto.`
     );
   };
 
@@ -1501,8 +1580,22 @@ export const CommissionsView: React.FC = () => {
                           <span className="font-medium text-slate-800 block">
                             {payout.paymentMethod}
                           </span>
+                          {payout.treasuryAccountName ? (
+                            <span className="text-[11px] font-semibold text-emerald-700 inline-flex items-center gap-1 mt-0.5">
+                              <Landmark className="w-3 h-3 shrink-0" />
+                              <span>{payout.treasuryAccountName}</span>
+                              {!payout.treasuryMovementId && (
+                                <span className="text-amber-600 font-normal">(sin mov.)</span>
+                              )}
+                            </span>
+                          ) : (
+                            <span className="text-[11px] font-medium text-amber-700 inline-flex items-center gap-1 mt-0.5">
+                              <Landmark className="w-3 h-3 shrink-0" />
+                              <span>Sin banco asignado</span>
+                            </span>
+                          )}
                           {payout.reference && (
-                            <span className="text-[11px] text-slate-500 font-mono">
+                            <span className="text-[11px] text-slate-500 font-mono block">
                               Ref: {payout.reference}
                             </span>
                           )}
@@ -1546,7 +1639,7 @@ export const CommissionsView: React.FC = () => {
                             <button
                               type="button"
                               onClick={() => triggerPayoutWhatsAppAndPdf(payout, false)}
-                              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold cursor-pointer"
+                              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold cursor-pointer whitespace-nowrap"
                               title="Abrir notificación WhatsApp y descargar factura PDF"
                             >
                               <MessageSquare className="w-3.5 h-3.5" />
@@ -1566,6 +1659,14 @@ export const CommissionsView: React.FC = () => {
                               title="Descargar solo factura PDF"
                             >
                               <FileDown className="w-3.5 h-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => openEditPayoutModal(payout)}
+                              className="p-1.5 rounded-lg bg-white border border-slate-200 hover:bg-amber-50 hover:border-amber-300 text-slate-600 hover:text-amber-800 cursor-pointer"
+                              title="Editar cuenta / banco y detalles del pago"
+                            >
+                              <Edit3 className="w-3.5 h-3.5" />
                             </button>
                             <button
                               type="button"
@@ -2153,6 +2254,38 @@ export const CommissionsView: React.FC = () => {
                 </div>
               )}
 
+              {/* Treasury Account Selector */}
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1 flex items-center gap-1.5">
+                  <Landmark className="w-3.5 h-3.5 text-emerald-700" />
+                  <span>Cuenta / Banco de Tesorería (se descontará automáticamente)</span>
+                </label>
+                <select
+                  value={payoutTreasuryAccountId}
+                  onChange={(e) => {
+                    const nextId = e.target.value;
+                    setPayoutTreasuryAccountId(nextId);
+                    const acc = businessTreasuryAccounts.find((a) => a.id === nextId);
+                    if (acc) {
+                      setPayoutMethod(mapAccountToPaymentMethod(acc));
+                    }
+                  }}
+                  className="w-full p-2.5 rounded-xl border border-slate-200 bg-slate-50 font-semibold text-slate-900"
+                >
+                  <option value="">Sin descontar de Tesorería (solo registro)</option>
+                  {businessTreasuryAccounts.map((acc) => (
+                    <option key={acc.id} value={acc.id}>
+                      {acc.name} ({acc.currency}) · Disponible: {formatAccountNativeBalance(acc)}
+                    </option>
+                  ))}
+                </select>
+                {businessTreasuryAccounts.length === 0 && (
+                  <p className="text-[11px] text-amber-700 mt-1">
+                    No tienes cuentas registradas en Tesorería aún. Puedes crearlas en Tesorería y Finanzas y luego editar este pago.
+                  </p>
+                )}
+              </div>
+
               {/* Payment method + reference */}
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
@@ -2208,7 +2341,7 @@ export const CommissionsView: React.FC = () => {
                 </div>
               </div>
 
-              {/* Live Preview of Paid Now vs Remaining Owed */}
+              {/* Live Preview of Paid Now vs Remaining Owed + Treasury Deduction */}
               <div className="rounded-xl border border-slate-200 bg-slate-50 p-4 space-y-2">
                 <div className="flex items-center justify-between">
                   <span className="font-semibold text-slate-600">Total a pagar hoy (#{nextPayoutNumber}):</span>
@@ -2221,6 +2354,50 @@ export const CommissionsView: React.FC = () => {
                     </span>
                   </div>
                 </div>
+                {selectedPayoutTreasuryAccount ? (() => {
+                  const deductNative =
+                    selectedPayoutTreasuryAccount.currency === 'BS'
+                      ? Math.round(effectivePayNowUSD * bcvRate * 100) / 100
+                      : effectivePayNowUSD;
+                  const currentNative = Number(selectedPayoutTreasuryAccount.nativeBalance) || 0;
+                  const projectedNative = Math.round((currentNative - deductNative) * 100) / 100;
+                  const formatVal = (val: number) =>
+                    selectedPayoutTreasuryAccount.currency === 'BS'
+                      ? formatBs(val)
+                      : selectedPayoutTreasuryAccount.currency === 'USDT'
+                        ? `${val.toFixed(2)} USDT`
+                        : formatUSD(val);
+                  return (
+                    <div className="border-t border-slate-200 pt-2 flex items-center justify-between gap-2">
+                      <div>
+                        <span className="font-semibold text-slate-700 block">
+                          Descuento en Tesorería ({selectedPayoutTreasuryAccount.name}):
+                        </span>
+                        {projectedNative < 0 && (
+                          <span className="text-[11px] text-amber-700 font-medium">
+                            El saldo de esta cuenta quedará negativo tras el pago.
+                          </span>
+                        )}
+                      </div>
+                      <div className="text-right font-mono tabular-nums shrink-0">
+                        <span className="text-[11px] text-slate-500 block">
+                          Actual: {formatVal(currentNative)}
+                        </span>
+                        <span
+                          className={`text-xs font-bold block ${
+                            projectedNative < 0 ? 'text-amber-700' : 'text-emerald-700'
+                          }`}
+                        >
+                          Nuevo: {formatVal(projectedNative)}
+                        </span>
+                      </div>
+                    </div>
+                  );
+                })() : (
+                  <div className="border-t border-slate-200 pt-2 text-[11px] text-amber-700 font-medium">
+                    Sin cuenta seleccionada: se registrará el comprobante sin descontar saldo en Tesorería.
+                  </div>
+                )}
                 <div className="border-t border-slate-200 pt-2 flex items-center justify-between">
                   <span className="font-semibold text-slate-600">
                     Saldo que se le seguirá debiendo:
@@ -2256,7 +2433,7 @@ export const CommissionsView: React.FC = () => {
               <button
                 type="button"
                 onClick={handlePayAndDownloadPdfOnly}
-                className={`px-3.5 py-2.5 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-slate-800 text-xs font-bold cursor-pointer inline-flex items-center gap-1.5 ${
+                className={`px-3.5 py-2.5 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-slate-800 text-xs font-bold cursor-pointer inline-flex items-center gap-1.5 whitespace-nowrap ${
                   effectivePayNowUSD <= 0 ? 'opacity-50' : ''
                 }`}
               >
@@ -2270,7 +2447,7 @@ export const CommissionsView: React.FC = () => {
                   target="_blank"
                   rel="noopener noreferrer"
                   onClick={handlePayDownloadAndWhatsApp}
-                  className="px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shadow-sm cursor-pointer inline-flex items-center gap-2"
+                  className="px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shadow-sm cursor-pointer inline-flex items-center gap-2 whitespace-nowrap"
                 >
                   <MessageSquare className="w-4 h-4" />
                   <span>Pagar, Descargar PDF y Enviar WhatsApp</span>
@@ -2286,13 +2463,173 @@ export const CommissionsView: React.FC = () => {
                         : 'Ingresa un monto válido mayor a $0.00.'
                     )
                   }
-                  className="px-4 py-2.5 rounded-xl bg-emerald-600/50 text-white text-xs font-bold cursor-not-allowed inline-flex items-center gap-2"
+                  className="px-4 py-2.5 rounded-xl bg-emerald-600/50 text-white text-xs font-bold cursor-not-allowed inline-flex items-center gap-2 whitespace-nowrap"
                 >
                   <MessageSquare className="w-4 h-4" />
                   <span>Pagar, Descargar PDF y Enviar WhatsApp</span>
                 </button>
               )}
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL: EDITAR CUENTA / BANCO Y DETALLES DE PAGO EXISTENTE */}
+      {editingPayout && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-xs">
+          <div className="bg-white rounded-2xl shadow-2xl border border-slate-200 w-full max-w-lg overflow-hidden">
+            <div className="bg-slate-900 px-6 py-4 text-white flex items-center justify-between">
+              <div className="flex items-center gap-3">
+                <div className="w-9 h-9 rounded-xl bg-amber-500/20 flex items-center justify-center">
+                  <Landmark className="w-5 h-5 text-amber-400" />
+                </div>
+                <div>
+                  <h3 className="font-bold text-base leading-tight">
+                    Editar Pago #{editingPayout.payoutNumber}
+                  </h3>
+                  <p className="text-slate-300 text-xs mt-0.5">
+                    {editingPayout.technicianName} · <span className="font-mono font-bold text-emerald-300">{formatUSD(editingPayout.amountUSD)}</span> ({formatBs(editingPayout.amountBs)})
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setEditingPayout(null)}
+                className="p-1.5 rounded-lg text-slate-400 hover:text-white cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <form onSubmit={handleSaveEditPayout} className="p-6 space-y-4 text-xs">
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1 flex items-center gap-1.5">
+                  <Landmark className="w-3.5 h-3.5 text-emerald-700" />
+                  <span>Banco / Cuenta de Tesorería desde donde se pagó</span>
+                </label>
+                <select
+                  value={editPayoutAccountId}
+                  onChange={(e) => {
+                    const nextId = e.target.value;
+                    setEditPayoutAccountId(nextId);
+                    const acc = businessTreasuryAccounts.find((a) => a.id === nextId);
+                    if (acc) {
+                      setEditPayoutMethod(mapAccountToPaymentMethod(acc));
+                    }
+                  }}
+                  className="w-full p-2.5 rounded-xl border border-slate-200 bg-slate-50 font-semibold text-slate-900"
+                >
+                  <option value="">Sin cuenta asignada (no descontar de Tesorería)</option>
+                  {businessTreasuryAccounts.map((acc) => (
+                    <option key={acc.id} value={acc.id}>
+                      {acc.name} ({acc.currency}) · Saldo actual: {formatAccountNativeBalance(acc)}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">Método de Pago</label>
+                  <select
+                    value={editPayoutMethod}
+                    onChange={(e) => setEditPayoutMethod(e.target.value as PaymentMethod)}
+                    className="w-full p-2.5 rounded-xl border border-slate-200 bg-slate-50 font-semibold"
+                  >
+                    {PAYMENT_METHODS.map((m) => (
+                      <option key={m} value={m}>
+                        {m}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">Nº Referencia / Comprobante</label>
+                  <input
+                    type="text"
+                    value={editPayoutReference}
+                    onChange={(e) => setEditPayoutReference(e.target.value)}
+                    placeholder="Ej. Ref #482910"
+                    className="w-full p-2.5 rounded-xl border border-slate-200 bg-slate-50 font-mono"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">Notas (opcional)</label>
+                <input
+                  type="text"
+                  value={editPayoutNotes}
+                  onChange={(e) => setEditPayoutNotes(e.target.value)}
+                  placeholder="Observaciones del comprobante"
+                  className="w-full p-2.5 rounded-xl border border-slate-200 bg-slate-50"
+                />
+              </div>
+
+              {/* Treasury Synchronization Preview */}
+              {(() => {
+                const selectedAcc = businessTreasuryAccounts.find((a) => a.id === editPayoutAccountId);
+                const hadMovement = Boolean(editingPayout.treasuryMovementId);
+                if (!hadMovement && selectedAcc) {
+                  return (
+                    <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-2.5 text-emerald-900 leading-relaxed">
+                      Al guardar se creará el movimiento en Tesorería y se descontarán{' '}
+                      <strong className="font-mono">
+                        {selectedAcc.currency === 'BS'
+                          ? formatBs(editingPayout.amountBs)
+                          : formatUSD(editingPayout.amountUSD)}
+                      </strong>{' '}
+                      de <strong>{selectedAcc.name}</strong>.
+                    </div>
+                  );
+                }
+                if (hadMovement && selectedAcc && selectedAcc.id !== editingPayout.treasuryAccountId) {
+                  return (
+                    <div className="rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-amber-900 leading-relaxed">
+                      Al guardar se revertirá el descuento anterior en{' '}
+                      <strong>{editingPayout.treasuryAccountName || 'la cuenta previa'}</strong> y se aplicará a{' '}
+                      <strong>{selectedAcc.name}</strong>.
+                    </div>
+                  );
+                }
+                if (hadMovement && !selectedAcc) {
+                  return (
+                    <div className="rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-rose-900 leading-relaxed">
+                      Al guardar se eliminará el movimiento en Tesorería y se devolverá el monto a{' '}
+                      <strong>{editingPayout.treasuryAccountName || 'la cuenta previa'}</strong>.
+                    </div>
+                  );
+                }
+                if (hadMovement && selectedAcc) {
+                  return (
+                    <div className="rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-slate-700 leading-relaxed">
+                      Este pago ya está descontado en <strong>{selectedAcc.name}</strong>. Solo se actualizarán el método, referencia y notas.
+                    </div>
+                  );
+                }
+                return (
+                  <div className="rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-slate-600 leading-relaxed">
+                    Selecciona una cuenta / banco arriba si deseas descontar este pago histórico de Tesorería.
+                  </div>
+                );
+              })()}
+
+              <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-100">
+                <button
+                  type="button"
+                  onClick={() => setEditingPayout(null)}
+                  className="px-4 py-2 rounded-xl text-slate-600 hover:bg-slate-100 font-semibold cursor-pointer"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="submit"
+                  className="px-5 py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white font-bold cursor-pointer whitespace-nowrap"
+                >
+                  Guardar Cambios
+                </button>
+              </div>
+            </form>
           </div>
         </div>
       )}

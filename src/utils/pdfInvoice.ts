@@ -2365,6 +2365,7 @@ export function generateTechnicianPayoutPDF(
   const technicianDoc = String(payout?.technicianDocument || 'No registrada');
   const technicianPhone = String(payout?.technicianPhone || 'Sin teléfono');
   const paymentMethod = String(payout?.paymentMethod || 'Dólares Efectivo (USD)');
+  const treasuryAccountName = payout?.treasuryAccountName ? String(payout.treasuryAccountName) : '';
   const reference = String(payout?.reference || 'Pago directo en taquilla');
   const items = Array.isArray(payout?.commissionItems) ? payout.commissionItems : [];
   const amountUSD = Number(payout?.amountUSD) || 0;
@@ -2417,10 +2418,11 @@ export function generateTechnicianPayoutPDF(
   y += 23;
 
   // --- TECHNICIAN & PAYMENT INFO ---
+  const infoBoxHeight = treasuryAccountName ? 28 : 24;
   doc.setFillColor(248, 250, 252);
   doc.setDrawColor(226, 232, 240);
   doc.setLineWidth(0.3);
-  doc.roundedRect(margin, y, contentWidth, 24, 2, 2, 'FD');
+  doc.roundedRect(margin, y, contentWidth, infoBoxHeight, 2, 2, 'FD');
 
   const colLeftX = margin + 4;
   const colRightX = margin + contentWidth / 2 + 4;
@@ -2454,10 +2456,16 @@ export function generateTechnicianPayoutPDF(
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(8);
   doc.setTextColor(51, 65, 85);
-  doc.text(`Tasa Oficial BCV: Bs. ${rate.toFixed(2)} / USD`, colRightX, y + 15.5);
-  doc.text(`Ref. / Comprobante: ${reference}`, colRightX, y + 20);
+  if (treasuryAccountName) {
+    doc.text(`Cuenta / Banco: ${treasuryAccountName}`, colRightX, y + 15.5);
+    doc.text(`Tasa Oficial BCV: Bs. ${rate.toFixed(2)} / USD`, colRightX, y + 20);
+    doc.text(`Ref. / Comprobante: ${reference}`, colRightX, y + 24.5);
+  } else {
+    doc.text(`Tasa Oficial BCV: Bs. ${rate.toFixed(2)} / USD`, colRightX, y + 15.5);
+    doc.text(`Ref. / Comprobante: ${reference}`, colRightX, y + 20);
+  }
 
-  y += 29;
+  y += infoBoxHeight + 5;
 
   // --- TABLE OF PAID COMMISSIONS ---
   doc.setFont('helvetica', 'bold');

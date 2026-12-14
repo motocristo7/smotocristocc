@@ -1322,11 +1322,16 @@ export interface TechnicianPayout {
   paymentMethod: PaymentMethod;
   reference?: string;
   notes?: string;
+  treasuryAccountId?: string;
+  treasuryAccountName?: string;
+  treasuryMovementId?: string;
+  deductedFromTreasury?: boolean;
   commissionItems: TechnicianPayoutItem[];
   totalPaidToTechnicianAfterPayoutUSD?: number;
   remainingDebtUSD: number; // Deuda total restante con el técnico después de este pago
   remainingDebtBs: number;
   createdAt: string;
+  updatedAt?: string;
 }
 
 export interface Supplier {

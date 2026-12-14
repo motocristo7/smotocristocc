@@ -292,9 +292,14 @@
         "bcvRate": { "type": "number", "description": "Tasa BCV aplicada" },
         "amountBs": { "type": "number", "description": "Monto pagado en Bs" },
         "paymentMethod": { "type": "string", "description": "Método de pago" },
+        "treasuryAccountId": { "type": "string", "description": "ID de la cuenta de Tesorería / banco desde donde se realizó el pago" },
+        "treasuryAccountName": { "type": "string", "description": "Nombre de la cuenta de Tesorería / banco usada" },
+        "treasuryMovementId": { "type": "string", "description": "ID del movimiento de Tesorería vinculado" },
+        "deductedFromTreasury": { "type": "boolean", "description": "Indica si el pago ya fue descontado de Tesorería" },
         "remainingDebtUSD": { "type": "number", "description": "Saldo total restante adeudado tras este pago en USD" },
         "remainingDebtBs": { "type": "number", "description": "Saldo total restante adeudado tras este pago en Bs" },
-        "createdAt": { "type": "string", "description": "Fecha y hora del pago ISO" }
+        "createdAt": { "type": "string", "description": "Fecha y hora del pago ISO" },
+        "updatedAt": { "type": "string", "description": "Fecha de última actualización ISO" }
       },
       "required": ["id", "payoutNumber", "technicianId", "technicianName", "amountUSD", "bcvRate", "amountBs", "paymentMethod", "remainingDebtUSD", "createdAt"]
     },

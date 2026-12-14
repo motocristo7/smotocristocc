@@ -622,7 +622,18 @@ interface AppContextType {
     notes?: string;
     customPayoutNumber?: string;
     technicianPhoneOverride?: string;
+    treasuryAccountId?: string;
+    payoutDate?: string;
   }) => TechnicianPayout | null;
+  updateTechnicianPayout: (
+    payoutId: string,
+    updates: {
+      treasuryAccountId?: string | null;
+      paymentMethod?: PaymentMethod;
+      reference?: string;
+      notes?: string;
+    }
+  ) => TechnicianPayout | null;
   deleteTechnicianPayout: (payoutId: string, revertPaidAmounts?: boolean) => void;
   pendingTechniciansCommissionUSD: number;
   pendingTechniciansCommissionBs: number;
@@ -11386,6 +11397,8 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
     notes?: string;
     customPayoutNumber?: string;
     technicianPhoneOverride?: string;
+    treasuryAccountId?: string;
+    payoutDate?: string;
   }): TechnicianPayout | null => {
     const existingTech = techniciansRef.current.find((t) => t.id === params.technicianId);
     const matchedCommsById = serviceCommissionsRef.current.filter(
@@ -11555,6 +11568,32 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
       params.customPayoutNumber?.trim() ||
       `LIQ-${year}-${String(maxSeq + 1).padStart(4, '0')}`;
 
+    const amountBs = Math.round(actualPaidUSD * rate * 100) / 100;
+
+    // Deduct from selected Business Treasury Account if specified
+    let treasuryResult: ReturnType<AppContextType['recordTreasuryMovement']> = null;
+    if (params.treasuryAccountId && actualPaidUSD > 0) {
+      const targetAccount = treasuryAccountsRef.current.find(
+        (a) => a.id === params.treasuryAccountId && !a.isPersonalAccount
+      );
+      if (targetAccount) {
+        const todayStr = new Date().toISOString().split('T')[0];
+        treasuryResult = recordTreasuryMovement({
+          date: params.payoutDate || todayStr,
+          type: 'GASTO',
+          accountId: targetAccount.id,
+          category: 'Comisiones de Técnicos / Taller',
+          description: `Pago comisión taller #${payoutNumber} - ${resolvedTech.name}`,
+          amountInput: targetAccount.currency === 'BS' ? amountBs : actualPaidUSD,
+          inputCurrency: targetAccount.currency,
+          bcvRate: rate,
+          reference: params.reference?.trim() || payoutNumber,
+          notes: params.notes?.trim() || undefined,
+          syncToExpense: false,
+        });
+      }
+    }
+
     const newPayout: TechnicianPayout = {
       id: `pay-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
       payoutNumber,
@@ -11564,10 +11603,14 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
       technicianDocument: resolvedTech.documentId,
       amountUSD: actualPaidUSD,
       bcvRate: rate,
-      amountBs: Math.round(actualPaidUSD * rate * 100) / 100,
+      amountBs,
       paymentMethod: params.paymentMethod,
       reference: params.reference?.trim() || undefined,
       notes: params.notes?.trim() || undefined,
+      treasuryAccountId: treasuryResult ? treasuryResult.account.id : undefined,
+      treasuryAccountName: treasuryResult ? treasuryResult.account.name : undefined,
+      treasuryMovementId: treasuryResult ? treasuryResult.movement.id : undefined,
+      deductedFromTreasury: Boolean(treasuryResult),
       commissionItems: payoutItems,
       totalPaidToTechnicianAfterPayoutUSD: totalPaidAfterUSD,
       remainingDebtUSD,
@@ -11586,8 +11629,151 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
     return newPayout;
   };
 
+  const updateTechnicianPayout: AppContextType['updateTechnicianPayout'] = (payoutId, updates) => {
+    const existing = technicianPayoutsRef.current.find((p) => p.id === payoutId);
+    if (!existing) return null;
+
+    const now = new Date().toISOString();
+    const nextPaymentMethod = updates.paymentMethod ?? existing.paymentMethod;
+    const nextReference =
+      updates.reference !== undefined ? updates.reference.trim() || undefined : existing.reference;
+    const nextNotes =
+      updates.notes !== undefined ? updates.notes.trim() || undefined : existing.notes;
+
+    const existingMovement = existing.treasuryMovementId
+      ? treasuryMovementsRef.current.find((m) => m.id === existing.treasuryMovementId)
+      : undefined;
+
+    let nextTreasuryAccountId = existing.treasuryAccountId;
+    let nextTreasuryAccountName = existing.treasuryAccountName;
+    let nextTreasuryMovementId = existingMovement?.id;
+    let nextDeductedFromTreasury = Boolean(existingMovement);
+
+    if (updates.treasuryAccountId !== undefined) {
+      if (!updates.treasuryAccountId) {
+        if (existingMovement) {
+          deleteTreasuryMovement(existingMovement.id, true);
+        }
+        nextTreasuryAccountId = undefined;
+        nextTreasuryAccountName = undefined;
+        nextTreasuryMovementId = undefined;
+        nextDeductedFromTreasury = false;
+      } else {
+        const targetAccount = treasuryAccountsRef.current.find(
+          (a) => a.id === updates.treasuryAccountId && !a.isPersonalAccount
+        );
+        if (targetAccount) {
+          const rate = existing.bcvRate || settingsRef.current.bcvRate || 1;
+          const payoutBs =
+            Number(existing.amountBs) > 0
+              ? Number(existing.amountBs)
+              : Math.round((Number(existing.amountUSD) || 0) * rate * 100) / 100;
+          const amountInput =
+            targetAccount.currency === 'BS' ? payoutBs : Number(existing.amountUSD) || 0;
+          const description = `Pago comisión taller #${existing.payoutNumber} - ${existing.technicianName}`;
+          const movRef = nextReference || existing.payoutNumber;
+
+          if (existingMovement) {
+            const updatedMov = updateTreasuryMovement(existingMovement.id, {
+              date:
+                existingMovement.date ||
+                (existing.createdAt ? existing.createdAt.split('T')[0] : now.split('T')[0]),
+              type: 'GASTO',
+              accountId: targetAccount.id,
+              category: existingMovement.category || 'Comisiones de Técnicos / Taller',
+              description: existingMovement.description || description,
+              amountInput,
+              inputCurrency: targetAccount.currency,
+              bcvRate: rate,
+              reference: movRef,
+              notes: nextNotes,
+            });
+            if (updatedMov) {
+              nextTreasuryAccountId = updatedMov.account.id;
+              nextTreasuryAccountName = updatedMov.account.name;
+              nextTreasuryMovementId = updatedMov.movement.id;
+              nextDeductedFromTreasury = true;
+            }
+          } else {
+            const createdMov = recordTreasuryMovement({
+              date: existing.createdAt ? existing.createdAt.split('T')[0] : now.split('T')[0],
+              type: 'GASTO',
+              accountId: targetAccount.id,
+              category: 'Comisiones de Técnicos / Taller',
+              description,
+              amountInput,
+              inputCurrency: targetAccount.currency,
+              bcvRate: rate,
+              reference: movRef,
+              notes: nextNotes,
+              syncToExpense: false,
+            });
+            if (createdMov) {
+              nextTreasuryAccountId = createdMov.account.id;
+              nextTreasuryAccountName = createdMov.account.name;
+              nextTreasuryMovementId = createdMov.movement.id;
+              nextDeductedFromTreasury = true;
+            }
+          }
+        }
+      }
+    } else if (existingMovement && (updates.reference !== undefined || updates.notes !== undefined)) {
+      const linkedAcc = treasuryAccountsRef.current.find((a) => a.id === existingMovement.accountId);
+      if (linkedAcc) {
+        const rate = existingMovement.bcvRate || existing.bcvRate || settingsRef.current.bcvRate || 1;
+        const amountInput =
+          linkedAcc.currency === 'BS'
+            ? Number(existingMovement.amountBs) || Number(existing.amountBs)
+            : Number(existingMovement.amountUSD) || Number(existing.amountUSD);
+        updateTreasuryMovement(existingMovement.id, {
+          date: existingMovement.date,
+          type: existingMovement.type,
+          accountId: linkedAcc.id,
+          category: existingMovement.category,
+          description: existingMovement.description,
+          amountInput,
+          inputCurrency: linkedAcc.currency,
+          bcvRate: rate,
+          reference: nextReference || existing.payoutNumber,
+          notes: nextNotes,
+        });
+      }
+    }
+
+    const updatedPayout: TechnicianPayout = {
+      ...existing,
+      paymentMethod: nextPaymentMethod,
+      reference: nextReference,
+      notes: nextNotes,
+      treasuryAccountId: nextTreasuryAccountId,
+      treasuryAccountName: nextTreasuryAccountName,
+      treasuryMovementId: nextTreasuryMovementId,
+      deductedFromTreasury: nextDeductedFromTreasury,
+      updatedAt: now,
+    };
+
+    const nextPayouts = technicianPayoutsRef.current.map((p) =>
+      p.id === payoutId ? updatedPayout : p
+    );
+    technicianPayoutsRef.current = nextPayouts;
+    setTechnicianPayouts(nextPayouts);
+    try {
+      safeSetStorageItem(STORAGE_KEYS.TECH_PAYOUTS, JSON.stringify(nextPayouts));
+    } catch {}
+    syncTechnicianPayoutToFirestore(updatedPayout).catch(() => {});
+
+    return updatedPayout;
+  };
+
   const deleteTechnicianPayout = (payoutId: string, revertPaidAmounts: boolean = true) => {
     const payout = technicianPayoutsRef.current.find((p) => p.id === payoutId);
+    if (
+      payout?.treasuryMovementId &&
+      treasuryMovementsRef.current.some((m) => m.id === payout.treasuryMovementId)
+    ) {
+      deleteTreasuryMovement(payout.treasuryMovementId, true);
+    }
+
     recordDeleted('technicianPayouts', [payoutId]);
     removeTechnicianPayoutFromFirestore(payoutId).catch(() => {});
 
@@ -11616,12 +11802,18 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
       });
       serviceCommissionsRef.current = nextComms;
       setServiceCommissions(nextComms);
+      try {
+        safeSetStorageItem(STORAGE_KEYS.SERVICE_COMMISSIONS, JSON.stringify(nextComms));
+      } catch {}
       updatedComms.forEach((c) => syncServiceCommissionToFirestore(c).catch(() => {}));
     }
 
     const nextPayouts = technicianPayoutsRef.current.filter((p) => p.id !== payoutId);
     technicianPayoutsRef.current = nextPayouts;
     setTechnicianPayouts(nextPayouts);
+    try {
+      safeSetStorageItem(STORAGE_KEYS.TECH_PAYOUTS, JSON.stringify(nextPayouts));
+    } catch {}
   };
 
   const pendingTechniciansCommissionUSD = useMemo(() => {
@@ -16758,6 +16950,28 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
         deleteTreasuryMovement(sibling.id, revertAccountBalance);
       }
     }
+
+    // If a TechnicianPayout pointed to this movement, unlink it so editing/deleting later won't assume an active Treasury link
+    const linkedTechPayout = technicianPayoutsRef.current.find(
+      (p) => p.treasuryMovementId === id
+    );
+    if (linkedTechPayout) {
+      const unlinkedPayout: TechnicianPayout = {
+        ...linkedTechPayout,
+        treasuryMovementId: undefined,
+        deductedFromTreasury: false,
+        updatedAt: new Date().toISOString(),
+      };
+      const nextPayouts = technicianPayoutsRef.current.map((p) =>
+        p.id === unlinkedPayout.id ? unlinkedPayout : p
+      );
+      technicianPayoutsRef.current = nextPayouts;
+      setTechnicianPayouts(nextPayouts);
+      try {
+        safeSetStorageItem(STORAGE_KEYS.TECH_PAYOUTS, JSON.stringify(nextPayouts));
+      } catch {}
+      syncTechnicianPayoutToFirestore(unlinkedPayout).catch(() => {});
+    }
   };
 
   const settlePendingTreasuryMovement = async (movementId: string): Promise<boolean> => {
@@ -20644,6 +20858,7 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
         syncAllPendingServiceOrdersToCommissions,
         technicianPayouts,
         payTechnicianCommissions,
+        updateTechnicianPayout,
         deleteTechnicianPayout,
         pendingTechniciansCommissionUSD,
         pendingTechniciansCommissionBs,

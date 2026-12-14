@@ -4,6 +4,11 @@ import {
   DebtPriority,
   TreasuryAccount,
   TreasuryAccountGroup,
+  TreasuryCommitment,
+  TreasuryCommitmentPaymentCurrency,
+  TreasuryCommitmentRateType,
+  TreasuryCommitmentRecurrence,
+  TreasuryCommitmentRecurrenceMode,
   TreasuryDebt,
   TreasuryMovement,
 } from '../../types';
@@ -13,8 +18,10 @@ import {
   ArrowUpRight,
   Banknote,
   Building2,
+  Calendar,
   Check,
   CheckCircle2,
+  Clock,
   Coins,
   EyeOff,
   HandCoins,
@@ -22,6 +29,7 @@ import {
   Pencil,
   PieChart,
   Plus,
+  Repeat,
   RotateCcw,
   Search,
   ShieldCheck,
@@ -160,9 +168,13 @@ export const PersonalTreasurySection: React.FC<PersonalTreasurySectionProps> = (
     addTreasuryAccount,
     updateTreasuryAccount,
     deleteTreasuryAccount,
+    addTreasuryCommitment,
+    updateTreasuryCommitment,
+    deleteTreasuryCommitment,
     updateTreasuryMovement,
     deleteTreasuryMovement,
     recordPersonalPayrollPayment,
+    updatePersonalPayrollPayment,
     recordBusinessPaymentFromPersonalAccount,
     recordPersonalDirectMovement,
     syncBusinessValeToPersonalAccount,
@@ -639,6 +651,55 @@ export const PersonalTreasurySection: React.FC<PersonalTreasurySectionProps> = (
     [treasuryCommitments]
   );
 
+  // --- Owner Scheduled Payrolls & Team Payroll Quick Edit ---
+  const [payrollScheduleScope, setPayrollScheduleScope] = useState<'OWNER' | 'ALL'>('OWNER');
+  const [showPaidPayrollSchedules, setShowPaidPayrollSchedules] = useState(false);
+  const [confirmDeleteCommitmentId, setConfirmDeleteCommitmentId] = useState<string | null>(null);
+
+  const scheduledPayrollCommitments = useMemo(() => {
+    const normAliases = effectiveOwnerAliases.map(normalizeMatchText).filter(Boolean);
+    const ownerKeywords = ['dueno', 'propietario', 'mio', 'gerente', 'socio'];
+
+    const isOwnerCommitment = (c: TreasuryCommitment) => {
+      const haystack = normalizeMatchText(
+        [c.workerName, c.title, c.notes].filter(Boolean).join(' ')
+      );
+      return (
+        normAliases.some((alias) => haystack.includes(alias)) ||
+        ownerKeywords.some((kw) => haystack.includes(kw))
+      );
+    };
+
+    const allPayrolls = treasuryCommitments.filter((c) => {
+      if (c.category !== 'NOMINA_SUELDOS') return false;
+      if (payrollScheduleScope === 'OWNER' && !isOwnerCommitment(c)) return false;
+      return true;
+    });
+
+    const pendingSorted = allPayrolls
+      .filter((c) => !c.isPaid)
+      .sort((a, b) => (a.dueDate || '').localeCompare(b.dueDate || ''));
+
+    const seenGroups = new Set<string>();
+    const collapsedPending: TreasuryCommitment[] = [];
+    for (const c of pendingSorted) {
+      if (c.recurrenceGroupId) {
+        if (seenGroups.has(c.recurrenceGroupId)) continue;
+        seenGroups.add(c.recurrenceGroupId);
+      }
+      collapsedPending.push(c);
+    }
+
+    if (!showPaidPayrollSchedules) return collapsedPending;
+
+    const paidSorted = allPayrolls
+      .filter((c) => c.isPaid)
+      .sort((a, b) => (b.paidAt || b.dueDate || '').localeCompare(a.paidAt || a.dueDate || ''))
+      .slice(0, 12);
+
+    return [...collapsedPending, ...paidSorted];
+  }, [treasuryCommitments, effectiveOwnerAliases, payrollScheduleScope, showPaidPayrollSchedules]);
+
   // --- UI Filters ---
   const [showSettledDebts, setShowSettledDebts] = useState(false);
   const [confirmDeleteAccountId, setConfirmDeleteAccountId] = useState<string | null>(null);
@@ -660,8 +721,9 @@ export const PersonalTreasurySection: React.FC<PersonalTreasurySectionProps> = (
   const [accNotes, setAccNotes] = useState('');
   const [accError, setAccError] = useState('');
 
-  // --- Modal 2: Receive Owner Payroll into Personal Account ---
+  // --- Modal 2: Receive / Edit Owner Payroll into Personal Account ---
   const [isPayrollModalOpen, setIsPayrollModalOpen] = useState(false);
+  const [editingPayrollMovement, setEditingPayrollMovement] = useState<TreasuryMovement | null>(null);
   const [payrollSourceId, setPayrollSourceId] = useState('');
   const [payrollTargetId, setPayrollTargetId] = useState('');
   const [payrollCommitmentId, setPayrollCommitmentId] = useState('');
@@ -742,6 +804,28 @@ export const PersonalTreasurySection: React.FC<PersonalTreasurySectionProps> = (
   const [valeNotes, setValeNotes] = useState('');
   const [valeError, setValeError] = useState('');
 
+  // --- Modal 7: Create / Edit Scheduled Owner or Team Payroll Commitment ---
+  const [isOwnerSalaryModalOpen, setIsOwnerSalaryModalOpen] = useState(false);
+  const [editingOwnerCommitment, setEditingOwnerCommitment] =
+    useState<TreasuryCommitment | null>(null);
+  const [ownerCmtTitle, setOwnerCmtTitle] = useState('Sueldo Semanal Propietario');
+  const [ownerCmtWorkerName, setOwnerCmtWorkerName] = useState('');
+  const [ownerCmtAmountUSD, setOwnerCmtAmountUSD] = useState('');
+  const [ownerCmtDueDate, setOwnerCmtDueDate] = useState(todayStr);
+  const [ownerCmtCurrency, setOwnerCmtCurrency] =
+    useState<TreasuryCommitmentPaymentCurrency>('EFECTIVO_USD');
+  const [ownerCmtRateType, setOwnerCmtRateType] =
+    useState<TreasuryCommitmentRateType>('BCV');
+  const [ownerCmtAppliedRate, setOwnerCmtAppliedRate] = useState(bcvRate.toFixed(2));
+  const [ownerCmtRecurrence, setOwnerCmtRecurrence] =
+    useState<TreasuryCommitmentRecurrence>('SEMANAL');
+  const [ownerCmtRecurrenceMode, setOwnerCmtRecurrenceMode] =
+    useState<TreasuryCommitmentRecurrenceMode>('PROGRESIVO');
+  const [ownerCmtRecurrenceActive, setOwnerCmtRecurrenceActive] = useState(true);
+  const [ownerCmtPropagateSeries, setOwnerCmtPropagateSeries] = useState(true);
+  const [ownerCmtNotes, setOwnerCmtNotes] = useState('');
+  const [ownerCmtError, setOwnerCmtError] = useState('');
+
   // --- Open Modal Helpers ---
   const openNewPersonalAccountModal = () => {
     setEditingAccount(null);
@@ -771,7 +855,7 @@ export const PersonalTreasurySection: React.FC<PersonalTreasurySectionProps> = (
     setIsAccountModalOpen(true);
   };
 
-  const openPayrollModal = (presetPersonalAccId?: string) => {
+  const openPayrollModal = (presetPersonalAccId?: string, presetCommitment?: TreasuryCommitment) => {
     if (personalAccounts.length === 0) {
       showBanner('info', 'Crea primero una Cuenta Personal para recibir tu sueldo o nómina.');
       openNewPersonalAccountModal();
@@ -781,22 +865,112 @@ export const PersonalTreasurySection: React.FC<PersonalTreasurySectionProps> = (
       showBanner('error', 'No hay cuentas en Tesorería del negocio para descontar el pago.');
       return;
     }
-    const defaultSource = treasuryAccounts[0];
+    const preferredCurrency =
+      presetCommitment?.paymentCurrency === 'BS' ? 'BS' : undefined;
+    const defaultSource =
+      (preferredCurrency
+        ? treasuryAccounts.find((a) => a.currency === preferredCurrency)
+        : undefined) || treasuryAccounts[0];
     const defaultTarget =
       personalAccounts.find((a) => a.id === presetPersonalAccId) || personalAccounts[0];
+    const effectiveRate =
+      presetCommitment?.appliedExchangeRate && presetCommitment.appliedExchangeRate > 0
+        ? presetCommitment.appliedExchangeRate
+        : bcvRate;
+    const prefillAmount = presetCommitment
+      ? defaultSource.currency === 'BS'
+        ? String(Math.round(presetCommitment.amountUSD * effectiveRate * 100) / 100)
+        : String(presetCommitment.amountUSD)
+      : '';
+
+    setEditingPayrollMovement(null);
     setPayrollSourceId(defaultSource.id);
     setPayrollTargetId(defaultTarget.id);
-    setPayrollCommitmentId('');
+    setPayrollCommitmentId(presetCommitment?.id || '');
     setPayrollCurrency(defaultSource.currency);
-    setPayrollAmount('');
-    setPayrollRate(String(bcvRate));
+    setPayrollAmount(prefillAmount);
+    setPayrollRate(String(effectiveRate));
     setPayrollDate(todayStr);
-    setPayrollDescription('Pago de Nómina / Sueldo Dueño');
+    setPayrollDescription(presetCommitment?.title || 'Pago de Nómina / Sueldo Dueño');
     setPayrollReference('');
     setPayrollNotes('');
     setPayrollSyncExpense(true);
     setPayrollError('');
     setIsPayrollModalOpen(true);
+  };
+
+  const openEditPayrollModal = (mv: TreasuryMovement) => {
+    const linkedBizMov = mv.linkedMovementId
+      ? treasuryMovements.find((m) => m.id === mv.linkedMovementId)
+      : undefined;
+    const srcId =
+      linkedBizMov?.accountId || mv.counterpartyAccountId || treasuryAccounts[0]?.id || '';
+    const srcAcc = treasuryAccounts.find((a) => a.id === srcId);
+    const dstAcc = personalAccounts.find((a) => a.id === mv.accountId);
+    const cur: 'USD' | 'BS' | 'USDT' = srcAcc?.currency || dstAcc?.currency || 'USD';
+    const rate = mv.bcvRate || bcvRate || 1;
+    const amountInCur =
+      cur === 'BS'
+        ? Number(mv.amountBs) || Math.round((Number(mv.amountUSD) || 0) * rate * 100) / 100
+        : Number(mv.amountUSD) || 0;
+
+    setEditingPayrollMovement(mv);
+    setPayrollSourceId(srcId);
+    setPayrollTargetId(mv.accountId);
+    setPayrollCommitmentId(mv.commitmentId || '');
+    setPayrollCurrency(cur);
+    setPayrollAmount(String(amountInCur));
+    setPayrollRate(String(rate));
+    setPayrollDate(mv.date || todayStr);
+    setPayrollDescription(mv.description || 'Pago de Nómina / Sueldo Dueño');
+    setPayrollReference(mv.reference || '');
+    setPayrollNotes(mv.notes || '');
+    setPayrollSyncExpense(Boolean(mv.expenseId));
+    setPayrollError('');
+    setIsPayrollModalOpen(true);
+  };
+
+  const openNewOwnerSalaryModal = () => {
+    setEditingOwnerCommitment(null);
+    setOwnerCmtTitle('Sueldo Semanal Propietario');
+    setOwnerCmtWorkerName(effectiveOwnerAliases[0] || 'Propietario');
+    setOwnerCmtAmountUSD('');
+    setOwnerCmtDueDate(todayStr);
+    setOwnerCmtCurrency('EFECTIVO_USD');
+    setOwnerCmtRateType('BCV');
+    setOwnerCmtAppliedRate(bcvRate.toFixed(2));
+    setOwnerCmtRecurrence('SEMANAL');
+    setOwnerCmtRecurrenceMode('PROGRESIVO');
+    setOwnerCmtRecurrenceActive(true);
+    setOwnerCmtPropagateSeries(true);
+    setOwnerCmtNotes('');
+    setOwnerCmtError('');
+    setIsOwnerSalaryModalOpen(true);
+  };
+
+  const openEditOwnerSalaryModal = (cm: TreasuryCommitment) => {
+    const currency: TreasuryCommitmentPaymentCurrency = cm.paymentCurrency || 'EFECTIVO_USD';
+    const rateType: TreasuryCommitmentRateType = cm.exchangeRateType || 'BCV';
+    const initialRate =
+      cm.appliedExchangeRate && cm.appliedExchangeRate > 0 ? cm.appliedExchangeRate : bcvRate;
+    const existingFreq: TreasuryCommitmentRecurrence =
+      cm.recurrenceFrequency || (cm.isRecurringMonthly ? 'MENSUAL' : 'UNICO');
+
+    setEditingOwnerCommitment(cm);
+    setOwnerCmtTitle(cm.title);
+    setOwnerCmtWorkerName(cm.workerName || effectiveOwnerAliases[0] || '');
+    setOwnerCmtAmountUSD(String(cm.amountUSD));
+    setOwnerCmtDueDate(cm.dueDate || todayStr);
+    setOwnerCmtCurrency(currency);
+    setOwnerCmtRateType(rateType);
+    setOwnerCmtAppliedRate(initialRate.toFixed(2));
+    setOwnerCmtRecurrence(existingFreq);
+    setOwnerCmtRecurrenceMode(cm.recurrenceMode || 'PROGRESIVO');
+    setOwnerCmtRecurrenceActive(cm.recurrenceActive !== false);
+    setOwnerCmtPropagateSeries(true);
+    setOwnerCmtNotes(cm.notes || '');
+    setOwnerCmtError('');
+    setIsOwnerSalaryModalOpen(true);
   };
 
   const openBizPayModal = (presetPersonalAccId?: string) => {
@@ -1034,6 +1208,33 @@ export const PersonalTreasurySection: React.FC<PersonalTreasurySectionProps> = (
       setPayrollError('Ingresa un monto válido mayor a 0.');
       return;
     }
+
+    if (editingPayrollMovement) {
+      const res = updatePersonalPayrollPayment(editingPayrollMovement.id, {
+        date: payrollDate || todayStr,
+        sourceAccountId: payrollSourceId,
+        targetPersonalAccountId: payrollTargetId,
+        amountInput: amt,
+        inputCurrency: payrollCurrency,
+        bcvRate: rate,
+        description: payrollDescription.trim() || undefined,
+        reference: payrollReference.trim() || undefined,
+        notes: payrollNotes.trim() || undefined,
+        syncToExpense: payrollSyncExpense,
+      });
+      if (!res) {
+        setPayrollError('No se pudo actualizar el pago de sueldo. Revisa los datos.');
+        return;
+      }
+      setIsPayrollModalOpen(false);
+      setEditingPayrollMovement(null);
+      showBanner(
+        'success',
+        `Sueldo actualizado (${formatUSD(res.personalMovement.amountUSD)}) en ${res.personalAccount.name}.`
+      );
+      return;
+    }
+
     const res = recordPersonalPayrollPayment({
       date: payrollDate || todayStr,
       sourceAccountId: payrollSourceId,
@@ -1055,6 +1256,98 @@ export const PersonalTreasurySection: React.FC<PersonalTreasurySectionProps> = (
     showBanner(
       'success',
       `Sueldo de ${formatUSD(res.personalMovement.amountUSD)} transferido desde ${res.sourceAccount.name} a tu cuenta personal ${res.personalAccount.name}.`
+    );
+  };
+
+  const handleSaveOwnerSalaryCommitment = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!ownerCmtTitle.trim()) {
+      setOwnerCmtError('Escribe un concepto para este sueldo o nómina.');
+      return;
+    }
+    const amtUSD = parseFloat(ownerCmtAmountUSD);
+    if (Number.isNaN(amtUSD) || amtUSD <= 0) {
+      setOwnerCmtError('Ingresa un monto válido en USD mayor a 0.');
+      return;
+    }
+
+    let finalRateType: TreasuryCommitmentRateType | undefined;
+    let finalAppliedRate: number | undefined;
+    if (ownerCmtCurrency === 'BS') {
+      const parsedRate = parseFloat(ownerCmtAppliedRate);
+      if (Number.isNaN(parsedRate) || parsedRate <= 0) {
+        setOwnerCmtError('Ingresa una tasa en Bs válida mayor a 0.');
+        return;
+      }
+      finalRateType = ownerCmtRateType;
+      finalAppliedRate = Math.round(parsedRate * 100) / 100;
+    }
+
+    const isRecurring = ownerCmtRecurrence !== 'UNICO';
+    const dayOfWeek =
+      ownerCmtRecurrence === 'SEMANAL'
+        ? new Date(`${ownerCmtDueDate || todayStr}T12:00:00`).getDay()
+        : undefined;
+    const cleanWorkerName = ownerCmtWorkerName.trim() || effectiveOwnerAliases[0] || 'Propietario';
+
+    if (editingOwnerCommitment) {
+      const propagate =
+        Boolean(editingOwnerCommitment.recurrenceGroupId) &&
+        isRecurring &&
+        ownerCmtRecurrenceActive &&
+        ownerCmtPropagateSeries;
+      updateTreasuryCommitment(
+        editingOwnerCommitment.id,
+        {
+          title: ownerCmtTitle.trim(),
+          workerName: cleanWorkerName,
+          category: 'NOMINA_SUELDOS',
+          dueDate: ownerCmtDueDate || todayStr,
+          amountUSD: Math.round(amtUSD * 100) / 100,
+          paymentCurrency: ownerCmtCurrency,
+          exchangeRateType: finalRateType,
+          appliedExchangeRate: finalAppliedRate,
+          isRecurringMonthly: ownerCmtRecurrence === 'MENSUAL',
+          recurrenceFrequency: ownerCmtRecurrence,
+          recurrenceMode: isRecurring ? ownerCmtRecurrenceMode : undefined,
+          recurrenceDayOfWeek: dayOfWeek,
+          recurrenceActive: isRecurring ? ownerCmtRecurrenceActive : false,
+          notes: ownerCmtNotes.trim() || undefined,
+        },
+        { propagateToFuturePending: propagate }
+      );
+      setIsOwnerSalaryModalOpen(false);
+      setEditingOwnerCommitment(null);
+      showBanner(
+        'success',
+        `Sueldo "${ownerCmtTitle.trim()}" actualizado${
+          propagate ? ' (incluyendo próximos pagos pendientes de la serie).' : '.'
+        }`
+      );
+      return;
+    }
+
+    addTreasuryCommitment({
+      title: ownerCmtTitle.trim(),
+      workerName: cleanWorkerName,
+      category: 'NOMINA_SUELDOS',
+      dueDate: ownerCmtDueDate || todayStr,
+      amountUSD: Math.round(amtUSD * 100) / 100,
+      bcvRate: finalAppliedRate || bcvRate,
+      paymentCurrency: ownerCmtCurrency,
+      exchangeRateType: finalRateType,
+      appliedExchangeRate: finalAppliedRate,
+      isRecurringMonthly: ownerCmtRecurrence === 'MENSUAL',
+      recurrenceFrequency: ownerCmtRecurrence,
+      recurrenceMode: isRecurring ? ownerCmtRecurrenceMode : undefined,
+      recurrenceDayOfWeek: dayOfWeek,
+      recurrenceActive: isRecurring ? ownerCmtRecurrenceActive : false,
+      notes: ownerCmtNotes.trim() || undefined,
+    });
+    setIsOwnerSalaryModalOpen(false);
+    showBanner(
+      'success',
+      `Sueldo "${ownerCmtTitle.trim()}" programado por ${formatUSD(amtUSD)}.`
     );
   };
 
@@ -1781,6 +2074,225 @@ export const PersonalTreasurySection: React.FC<PersonalTreasurySectionProps> = (
           )}
       </section>
 
+      {/* Section: Scheduled Owner Salary & Team Payrolls */}
+      <section className="bg-white rounded-2xl border border-slate-200 overflow-hidden">
+        <div className="p-5 border-b border-slate-200 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3">
+          <div className="flex items-start gap-2.5">
+            <div className="w-8 h-8 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-700 flex items-center justify-center shrink-0">
+              <Calendar className="w-4 h-4" />
+            </div>
+            <div>
+              <h3 className="text-sm font-bold text-slate-900">
+                Mi Sueldo Programado y Nóminas ({scheduledPayrollCommitments.filter((c) => !c.isPaid).length} pendientes)
+              </h3>
+              <p className="text-xs text-slate-500">
+                Programa, edita o cobra tu sueldo como propietario y consulta o ajusta los sueldos fijos del equipo
+              </p>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="inline-flex rounded-lg bg-slate-100 p-0.5">
+              <button
+                type="button"
+                onClick={() => setPayrollScheduleScope('OWNER')}
+                className={`px-2.5 py-1 rounded-md text-xs font-semibold cursor-pointer transition-colors ${
+                  payrollScheduleScope === 'OWNER'
+                    ? 'bg-white text-slate-900 shadow-xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                Solo mi sueldo
+              </button>
+              <button
+                type="button"
+                onClick={() => setPayrollScheduleScope('ALL')}
+                className={`px-2.5 py-1 rounded-md text-xs font-semibold cursor-pointer transition-colors ${
+                  payrollScheduleScope === 'ALL'
+                    ? 'bg-white text-slate-900 shadow-xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                Todas las nóminas
+              </button>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => setShowPaidPayrollSchedules((prev) => !prev)}
+              className="px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-600 cursor-pointer whitespace-nowrap"
+            >
+              {showPaidPayrollSchedules ? 'Ocultar pagadas' : 'Ver pagadas'}
+            </button>
+
+            <button
+              type="button"
+              onClick={openNewOwnerSalaryModal}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold cursor-pointer whitespace-nowrap"
+            >
+              <Plus className="w-3.5 h-3.5 text-amber-400" />
+              Programar Mi Sueldo
+            </button>
+          </div>
+        </div>
+
+        {scheduledPayrollCommitments.length === 0 ? (
+          <div className="p-7 text-center text-xs text-slate-500 space-y-1.5">
+            <p>
+              {payrollScheduleScope === 'OWNER'
+                ? 'No tienes un sueldo de propietario programado en Nómina.'
+                : 'No hay sueldos ni nóminas pendientes registradas.'}
+            </p>
+            <p className="text-[11px] text-slate-400">
+              Usa &quot;Programar Mi Sueldo&quot; para fijar tu sueldo semanal/quincenal/mensual o cambia a &quot;Todas las nóminas&quot; para editar las del equipo.
+            </p>
+          </div>
+        ) : (
+          <div className="divide-y divide-slate-100">
+            {scheduledPayrollCommitments.map((cm) => {
+              const freq = cm.recurrenceFrequency || (cm.isRecurringMonthly ? 'MENSUAL' : 'UNICO');
+              const freqLabel =
+                freq === 'SEMANAL'
+                  ? 'Semanal'
+                  : freq === 'QUINCENAL'
+                    ? 'Quincenal'
+                    : freq === 'MENSUAL'
+                      ? 'Mensual'
+                      : 'Único';
+              const isOverdue = !cm.isPaid && cm.dueDate < todayStr;
+              const effectiveRate =
+                cm.appliedExchangeRate && cm.appliedExchangeRate > 0
+                  ? cm.appliedExchangeRate
+                  : cm.bcvRate || bcvRate;
+              const equivBs =
+                cm.paymentCurrency === 'BS'
+                  ? Math.round(cm.amountUSD * effectiveRate * 100) / 100
+                  : Math.round(cm.amountUSD * bcvRate * 100) / 100;
+
+              return (
+                <div
+                  key={cm.id}
+                  className="p-4 sm:px-5 flex flex-col lg:flex-row lg:items-center justify-between gap-3 hover:bg-slate-50/70 transition-colors"
+                >
+                  <div className="min-w-0 flex-1 space-y-1">
+                    <div className="flex flex-wrap items-center gap-2 text-xs">
+                      <span className="font-bold text-slate-900">{cm.title}</span>
+                      {cm.workerName && (
+                        <>
+                          <span className="text-slate-300">·</span>
+                          <span className="font-semibold text-slate-700">{cm.workerName}</span>
+                        </>
+                      )}
+                      <span className="text-slate-300">·</span>
+                      <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-slate-600">
+                        <Repeat className="w-3 h-3 text-slate-400" />
+                        {freqLabel}
+                      </span>
+                      <span className="text-slate-300">·</span>
+                      {cm.isPaid ? (
+                        <span className="font-semibold text-emerald-700">Pagado</span>
+                      ) : isOverdue ? (
+                        <span className="font-semibold text-rose-700">Vencido ({cm.dueDate})</span>
+                      ) : (
+                        <span className="inline-flex items-center gap-1 font-semibold text-amber-700">
+                          <Clock className="w-3 h-3" />
+                          Vence {cm.dueDate}
+                        </span>
+                      )}
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-slate-500">
+                      <span>
+                        Moneda:{' '}
+                        <strong className="text-slate-700">
+                          {cm.paymentCurrency === 'BS'
+                            ? `Bolívares (${cm.exchangeRateType || 'BCV'} ${effectiveRate.toFixed(2)})`
+                            : 'Efectivo USD ($)'}
+                        </strong>
+                      </span>
+                      {(cm.advancesTotalUSD || 0) > 0 && (
+                        <span>
+                          · Vales descontados:{' '}
+                          <strong className="text-amber-700 font-mono tabular-nums">
+                            -{formatUSD(cm.advancesTotalUSD || 0)}
+                          </strong>
+                        </span>
+                      )}
+                      {cm.notes && <span>· {cm.notes}</span>}
+                    </div>
+                  </div>
+
+                  <div className="flex items-center justify-between lg:justify-end gap-3 shrink-0">
+                    <div className="text-left lg:text-right">
+                      <p className="text-sm font-bold text-slate-900 font-mono tabular-nums">
+                        {formatUSD(cm.amountUSD)}
+                      </p>
+                      <p className="text-[11px] text-slate-500 font-mono tabular-nums">
+                        {formatBs(equivBs)}
+                      </p>
+                    </div>
+
+                    <div className="flex items-center gap-1.5">
+                      {!cm.isPaid && (
+                        <button
+                          type="button"
+                          onClick={() => openPayrollModal(undefined, cm)}
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold cursor-pointer whitespace-nowrap"
+                          title="Cobrar este sueldo en tu cuenta personal"
+                        >
+                          <ArrowDownLeft className="w-3.5 h-3.5" />
+                          Cobrar
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => openEditOwnerSalaryModal(cm)}
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-[11px] font-semibold text-slate-700 cursor-pointer whitespace-nowrap"
+                        title="Editar sueldo o serie recurrente"
+                      >
+                        <Pencil className="w-3 h-3" />
+                        Editar
+                      </button>
+                      {confirmDeleteCommitmentId === cm.id ? (
+                        <div className="inline-flex items-center gap-1 bg-rose-50 border border-rose-200 rounded-lg px-1.5 py-1">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              deleteTreasuryCommitment(cm.id);
+                              setConfirmDeleteCommitmentId(null);
+                              showBanner('info', `Sueldo "${cm.title}" eliminado.`);
+                            }}
+                            className="px-1.5 py-0.5 rounded bg-rose-600 text-white text-[10px] font-bold cursor-pointer"
+                          >
+                            Sí
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setConfirmDeleteCommitmentId(null)}
+                            className="px-1.5 py-0.5 rounded bg-white border border-slate-200 text-slate-600 text-[10px] cursor-pointer"
+                          >
+                            No
+                          </button>
+                        </div>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => setConfirmDeleteCommitmentId(cm.id)}
+                          className="p-1.5 rounded-lg border border-slate-200 bg-white text-slate-400 hover:text-rose-600 cursor-pointer"
+                          title="Eliminar sueldo programado"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </section>
+
       {/* Section: Connected Business Vales ("Vales de Tesorería a Mi Nombre") */}
       <section className="bg-white rounded-2xl border border-slate-200 overflow-hidden">
         <div className="p-5 border-b border-slate-200 space-y-3">
@@ -2402,6 +2914,7 @@ export const PersonalTreasurySection: React.FC<PersonalTreasurySectionProps> = (
                   const canEditDirect =
                     mv.personalMovementKind === 'INGRESO_PERSONAL' ||
                     mv.personalMovementKind === 'RETIRO_PERSONAL';
+                  const canEditPayroll = mv.personalMovementKind === 'NOMINA_RECIBIDA';
                   return (
                     <tr key={mv.id} className="hover:bg-slate-50/70">
                       <td className="py-3 px-4 font-mono text-slate-600 whitespace-nowrap">
@@ -2450,12 +2963,20 @@ export const PersonalTreasurySection: React.FC<PersonalTreasurySectionProps> = (
                       </td>
                       <td className="py-3 px-4 text-right whitespace-nowrap">
                         <div className="inline-flex items-center gap-1">
-                          {canEditDirect && (
+                          {(canEditDirect || canEditPayroll) && (
                             <button
                               type="button"
-                              onClick={() => openEditDirectMovementModal(mv)}
+                              onClick={() =>
+                                canEditPayroll
+                                  ? openEditPayrollModal(mv)
+                                  : openEditDirectMovementModal(mv)
+                              }
                               className="p-1.5 rounded-lg text-slate-400 hover:text-slate-900 hover:bg-slate-100 cursor-pointer"
-                              title="Editar movimiento personal"
+                              title={
+                                canEditPayroll
+                                  ? 'Editar pago de mi sueldo'
+                                  : 'Editar movimiento personal'
+                              }
                             >
                               <Pencil className="w-3.5 h-3.5" />
                             </button>
@@ -2683,15 +3204,22 @@ export const PersonalTreasurySection: React.FC<PersonalTreasurySectionProps> = (
             <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between">
               <div>
                 <h3 className="text-base font-bold text-slate-900">
-                  Cobrar Mi Sueldo / Nómina
+                  {editingPayrollMovement
+                    ? 'Editar Pago de Mi Sueldo'
+                    : 'Cobrar Mi Sueldo / Nómina'}
                 </h3>
                 <p className="text-xs text-slate-500">
-                  Descuenta de Tesorería del negocio y deposita el pago en tu cuenta personal
+                  {editingPayrollMovement
+                    ? 'Actualiza el monto, cuentas o fecha y ajusta automáticamente Tesorería, Cuenta Personal y Gastos'
+                    : 'Descuenta de Tesorería del negocio y deposita el pago en tu cuenta personal'}
                 </p>
               </div>
               <button
                 type="button"
-                onClick={() => setIsPayrollModalOpen(false)}
+                onClick={() => {
+                  setIsPayrollModalOpen(false);
+                  setEditingPayrollMovement(null);
+                }}
                 className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 cursor-pointer"
               >
                 <X className="w-4 h-4" />
@@ -2705,7 +3233,7 @@ export const PersonalTreasurySection: React.FC<PersonalTreasurySectionProps> = (
                 </div>
               )}
 
-              {pendingPayrollCommitments.length > 0 && (
+              {!editingPayrollMovement && pendingPayrollCommitments.length > 0 && (
                 <div>
                   <label className="block text-xs font-semibold text-slate-700 mb-1">
                     Vincular a Sueldo Planificado en Nómina (opcional)
@@ -2914,7 +3442,10 @@ export const PersonalTreasurySection: React.FC<PersonalTreasurySectionProps> = (
               <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-100">
                 <button
                   type="button"
-                  onClick={() => setIsPayrollModalOpen(false)}
+                  onClick={() => {
+                    setIsPayrollModalOpen(false);
+                    setEditingPayrollMovement(null);
+                  }}
                   className="px-4 py-2 rounded-xl border border-slate-200 text-xs font-semibold text-slate-600 hover:bg-slate-50 cursor-pointer"
                 >
                   Cancelar
@@ -2924,7 +3455,7 @@ export const PersonalTreasurySection: React.FC<PersonalTreasurySectionProps> = (
                   className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold cursor-pointer"
                 >
                   <Check className="w-3.5 h-3.5" />
-                  Confirmar Pago de Sueldo
+                  {editingPayrollMovement ? 'Guardar Cambios' : 'Confirmar Pago de Sueldo'}
                 </button>
               </div>
             </form>
@@ -4051,6 +4582,259 @@ export const PersonalTreasurySection: React.FC<PersonalTreasurySectionProps> = (
                 >
                   <Check className="w-3.5 h-3.5 text-amber-400" />
                   Registrar y Acreditar Vale
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+      {/* =================================================================== */}
+      {/* MODAL 7: PROGRAMAR / EDITAR SUELDO FIJO (PROPIETARIO O EQUIPO)      */}
+      {/* =================================================================== */}
+      {isOwnerSalaryModalOpen && (
+        <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl border border-slate-200 shadow-2xl w-full max-w-lg max-h-[92vh] overflow-y-auto">
+            <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between">
+              <div>
+                <h3 className="text-base font-bold text-slate-900">
+                  {editingOwnerCommitment
+                    ? 'Editar Sueldo / Nómina Programada'
+                    : 'Programar Mi Sueldo Fijo'}
+                </h3>
+                <p className="text-xs text-slate-500">
+                  Ajusta el monto, frecuencia o beneficiario en Planificación de Nómina
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setIsOwnerSalaryModalOpen(false);
+                  setEditingOwnerCommitment(null);
+                }}
+                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <form onSubmit={handleSaveOwnerSalaryCommitment} className="p-5 space-y-3.5">
+              {ownerCmtError && (
+                <div className="p-2.5 rounded-xl bg-rose-50 border border-rose-200 text-xs font-semibold text-rose-700">
+                  {ownerCmtError}
+                </div>
+              )}
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    Concepto / Título *
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={ownerCmtTitle}
+                    onChange={(e) => setOwnerCmtTitle(e.target.value)}
+                    placeholder="Ej: Sueldo Semanal Propietario"
+                    className="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    Nombre / Beneficiario *
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={ownerCmtWorkerName}
+                    onChange={(e) => setOwnerCmtWorkerName(e.target.value)}
+                    placeholder={effectiveOwnerAliases[0] || 'Propietario'}
+                    className="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    Sueldo Base (USD) *
+                  </label>
+                  <input
+                    type="number"
+                    step="any"
+                    min="0.01"
+                    required
+                    value={ownerCmtAmountUSD}
+                    onChange={(e) => setOwnerCmtAmountUSD(e.target.value)}
+                    placeholder="0.00"
+                    className="w-full px-3 py-2 rounded-xl border border-slate-200 text-sm font-mono tabular-nums"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    Próximo Pago *
+                  </label>
+                  <input
+                    type="date"
+                    required
+                    value={ownerCmtDueDate}
+                    onChange={(e) => setOwnerCmtDueDate(e.target.value)}
+                    className="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs font-mono"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    Moneda de Pago
+                  </label>
+                  <select
+                    value={ownerCmtCurrency}
+                    onChange={(e) =>
+                      setOwnerCmtCurrency(e.target.value as TreasuryCommitmentPaymentCurrency)
+                    }
+                    className="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs bg-white"
+                  >
+                    <option value="EFECTIVO_USD">Efectivo USD ($)</option>
+                    <option value="BS">Bolívares (Bs)</option>
+                  </select>
+                </div>
+              </div>
+
+              {ownerCmtCurrency === 'BS' && (
+                <div className="grid grid-cols-2 gap-3 p-3 rounded-xl bg-slate-50 border border-slate-200">
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 mb-1">
+                      Tipo de Tasa
+                    </label>
+                    <select
+                      value={ownerCmtRateType}
+                      onChange={(e) => {
+                        const rt = e.target.value as TreasuryCommitmentRateType;
+                        setOwnerCmtRateType(rt);
+                        if (rt === 'BCV') setOwnerCmtAppliedRate(bcvRate.toFixed(2));
+                      }}
+                      className="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs bg-white"
+                    >
+                      <option value="BCV">Tasa BCV</option>
+                      <option value="EURO">Tasa Euro</option>
+                      <option value="USDT">Tasa USDT</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 mb-1">
+                      Tasa Bs / USD *
+                    </label>
+                    <input
+                      type="number"
+                      step="any"
+                      min="0.01"
+                      required
+                      value={ownerCmtAppliedRate}
+                      onChange={(e) => setOwnerCmtAppliedRate(e.target.value)}
+                      className="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs font-mono"
+                    />
+                  </div>
+                </div>
+              )}
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    Frecuencia
+                  </label>
+                  <select
+                    value={ownerCmtRecurrence}
+                    onChange={(e) =>
+                      setOwnerCmtRecurrence(e.target.value as TreasuryCommitmentRecurrence)
+                    }
+                    className="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs bg-white"
+                  >
+                    <option value="SEMANAL">Semanal (cada 7 días)</option>
+                    <option value="QUINCENAL">Quincenal (cada 15 días)</option>
+                    <option value="MENSUAL">Mensual</option>
+                    <option value="UNICO">Pago único</option>
+                  </select>
+                </div>
+
+                {ownerCmtRecurrence !== 'UNICO' && (
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 mb-1">
+                      Generación Automática
+                    </label>
+                    <select
+                      value={ownerCmtRecurrenceMode}
+                      onChange={(e) =>
+                        setOwnerCmtRecurrenceMode(
+                          e.target.value as TreasuryCommitmentRecurrenceMode
+                        )
+                      }
+                      className="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs bg-white"
+                    >
+                      <option value="PROGRESIVO">Progresivo (al pagar)</option>
+                      <option value="MES_COMPLETO">Todo el mes por adelantado</option>
+                    </select>
+                  </div>
+                )}
+              </div>
+
+              {ownerCmtRecurrence !== 'UNICO' && (
+                <div className="space-y-2">
+                  <label className="flex items-center gap-2.5 p-2.5 rounded-xl bg-slate-50 border border-slate-200 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={ownerCmtRecurrenceActive}
+                      onChange={(e) => setOwnerCmtRecurrenceActive(e.target.checked)}
+                      className="rounded border-slate-300 text-slate-900"
+                    />
+                    <span className="text-xs text-slate-700">
+                      Mantener serie recurrente activa
+                    </span>
+                  </label>
+
+                  {editingOwnerCommitment?.recurrenceGroupId && ownerCmtRecurrenceActive && (
+                    <label className="flex items-center gap-2.5 p-2.5 rounded-xl bg-emerald-50/70 border border-emerald-200 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={ownerCmtPropagateSeries}
+                        onChange={(e) => setOwnerCmtPropagateSeries(e.target.checked)}
+                        className="rounded border-emerald-400 text-emerald-700"
+                      />
+                      <span className="text-xs text-emerald-900 font-medium">
+                        Aplicar nuevo sueldo y cambios a los próximos pagos pendientes de esta serie
+                      </span>
+                    </label>
+                  )}
+                </div>
+              )}
+
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  Notas (opcional)
+                </label>
+                <input
+                  type="text"
+                  value={ownerCmtNotes}
+                  onChange={(e) => setOwnerCmtNotes(e.target.value)}
+                  placeholder="Ej: Sueldo semanal propietario, se cobra los sábados..."
+                  className="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs"
+                />
+              </div>
+
+              <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-100">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setIsOwnerSalaryModalOpen(false);
+                    setEditingOwnerCommitment(null);
+                  }}
+                  className="px-4 py-2 rounded-xl border border-slate-200 text-xs font-semibold text-slate-600 hover:bg-slate-50 cursor-pointer"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="submit"
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold cursor-pointer"
+                >
+                  <Check className="w-3.5 h-3.5 text-amber-400" />
+                  {editingOwnerCommitment ? 'Guardar Cambios' : 'Programar Sueldo'}
                 </button>
               </div>
             </form>

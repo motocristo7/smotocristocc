@@ -503,6 +503,7 @@ export const TreasuryFinanceView: React.FC = () => {
   const [cmtRecurrenceMode, setCmtRecurrenceMode] =
     useState<TreasuryCommitmentRecurrenceMode>('PROGRESIVO');
   const [cmtRecurrenceActive, setCmtRecurrenceActive] = useState(true);
+  const [cmtPropagateSeries, setCmtPropagateSeries] = useState(true);
   const [cmtNotes, setCmtNotes] = useState('');
   const [cmtError, setCmtError] = useState('');
 
@@ -1173,6 +1174,7 @@ export const TreasuryFinanceView: React.FC = () => {
     setCmtRecurrenceFreq('UNICO');
     setCmtRecurrenceMode('PROGRESIVO');
     setCmtRecurrenceActive(true);
+    setCmtPropagateSeries(true);
     setCmtNotes('');
     setCmtError('');
     setShowInlineNewCmtCat(false);
@@ -1204,6 +1206,7 @@ export const TreasuryFinanceView: React.FC = () => {
     setCmtRecurrenceFreq(existingFreq);
     setCmtRecurrenceMode(cm.recurrenceMode || 'PROGRESIVO');
     setCmtRecurrenceActive(cm.recurrenceActive !== false);
+    setCmtPropagateSeries(true);
     setCmtNotes(cm.notes || '');
     setCmtError('');
     setShowInlineNewCmtCat(false);
@@ -1261,23 +1264,43 @@ export const TreasuryFinanceView: React.FC = () => {
       cmtRecurrenceFreq === 'SEMANAL' ? getDayOfWeekYMD(cmtDueDate) : undefined;
 
     if (editingCommitment) {
-      updateTreasuryCommitment(editingCommitment.id, {
-        title: cmtTitle.trim(),
-        workerName: cleanWorkerName,
-        category: cmtCategory,
-        dueDate: cmtDueDate,
-        amountUSD: amount,
-        reservedUSD: cleanReserved,
-        paymentCurrency: cmtPaymentCurrency,
-        exchangeRateType: finalRateType,
-        appliedExchangeRate: finalAppliedRate,
-        recurrenceFrequency: cmtRecurrenceFreq,
-        recurrenceMode: isRecurring ? cmtRecurrenceMode : undefined,
-        recurrenceDayOfWeek: dayOfWeek,
-        recurrenceActive: isRecurring ? cmtRecurrenceActive : false,
-        notes: cmtNotes.trim() || undefined,
-      });
-      showBanner('success', `Compromiso "${cmtTitle.trim()}" actualizado.`);
+      updateTreasuryCommitment(
+        editingCommitment.id,
+        {
+          title: cmtTitle.trim(),
+          workerName: cleanWorkerName,
+          category: cmtCategory,
+          dueDate: cmtDueDate,
+          amountUSD: amount,
+          reservedUSD: cleanReserved,
+          paymentCurrency: cmtPaymentCurrency,
+          exchangeRateType: finalRateType,
+          appliedExchangeRate: finalAppliedRate,
+          recurrenceFrequency: cmtRecurrenceFreq,
+          recurrenceMode: isRecurring ? cmtRecurrenceMode : undefined,
+          recurrenceDayOfWeek: dayOfWeek,
+          recurrenceActive: isRecurring ? cmtRecurrenceActive : false,
+          notes: cmtNotes.trim() || undefined,
+        },
+        {
+          propagateToFuturePending:
+            Boolean(editingCommitment.recurrenceGroupId) &&
+            isRecurring &&
+            cmtRecurrenceActive &&
+            cmtPropagateSeries,
+        }
+      );
+      showBanner(
+        'success',
+        `Compromiso "${cmtTitle.trim()}" actualizado${
+          editingCommitment.recurrenceGroupId &&
+          isRecurring &&
+          cmtRecurrenceActive &&
+          cmtPropagateSeries
+            ? ' (incluyendo próximos pagos pendientes de la serie).'
+            : '.'
+        }`
+      );
     } else {
       addTreasuryCommitment({
         title: cmtTitle.trim(),
@@ -4348,17 +4371,32 @@ export const TreasuryFinanceView: React.FC = () => {
                     })()}
 
                     {editingCommitment && (
-                      <label className="flex items-center gap-2 cursor-pointer select-none pt-0.5">
-                        <input
-                          type="checkbox"
-                          checked={cmtRecurrenceActive}
-                          onChange={(e) => setCmtRecurrenceActive(e.target.checked)}
-                          className="rounded border-violet-300 text-violet-700 focus:ring-violet-500"
-                        />
-                        <span className="text-[11px] font-semibold text-slate-700">
-                          Mantener repetición automática activa para próximas fechas
-                        </span>
-                      </label>
+                      <div className="space-y-1.5 pt-0.5">
+                        <label className="flex items-center gap-2 cursor-pointer select-none">
+                          <input
+                            type="checkbox"
+                            checked={cmtRecurrenceActive}
+                            onChange={(e) => setCmtRecurrenceActive(e.target.checked)}
+                            className="rounded border-violet-300 text-violet-700 focus:ring-violet-500"
+                          />
+                          <span className="text-[11px] font-semibold text-slate-700">
+                            Mantener repetición automática activa para próximas fechas
+                          </span>
+                        </label>
+                        {editingCommitment.recurrenceGroupId && cmtRecurrenceActive && (
+                          <label className="flex items-center gap-2 cursor-pointer select-none">
+                            <input
+                              type="checkbox"
+                              checked={cmtPropagateSeries}
+                              onChange={(e) => setCmtPropagateSeries(e.target.checked)}
+                              className="rounded border-violet-300 text-violet-700 focus:ring-violet-500"
+                            />
+                            <span className="text-[11px] font-semibold text-violet-800">
+                              Aplicar sueldo/monto y cambios a los próximos pagos pendientes de esta serie
+                            </span>
+                          </label>
+                        )}
+                      </div>
                     )}
                   </div>
                 )}
@@ -7184,7 +7222,8 @@ export const TreasuryFinanceView: React.FC = () => {
 
                 {(editingMovement.expenseId ||
                   editingMovement.purchaseOrderId ||
-                  editingMovement.commitmentId) && (
+                  editingMovement.commitmentId ||
+                  editingMovement.linkedMovementId) && (
                   <div className="p-3 rounded-xl bg-blue-50 border border-blue-200 text-blue-900 text-[11px] flex items-start gap-2">
                     <ShieldCheck className="w-4 h-4 text-blue-600 shrink-0 mt-0.5" />
                     <span>
@@ -7192,11 +7231,13 @@ export const TreasuryFinanceView: React.FC = () => {
                       <strong>
                         {editingMovement.purchaseOrderId
                           ? 'un abono de Orden de Compra'
-                          : editingMovement.expenseId
-                            ? 'un Gasto Operativo'
-                            : 'un Pago Planificado'}
+                          : editingMovement.linkedMovementId
+                            ? 'tu Cuenta Personal y Gastos / Nómina'
+                            : editingMovement.expenseId
+                              ? 'un Gasto Operativo'
+                              : 'un Pago Planificado'}
                       </strong>
-                      . Al guardar los cambios, también se actualizarán el banco y el monto en ese registro.
+                      . Al guardar los cambios, también se actualizarán los saldos, el banco y el monto en ese registro.
                     </span>
                   </div>
                 )}

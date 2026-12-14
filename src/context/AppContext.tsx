@@ -800,7 +800,11 @@ interface AppContextType {
     recurrenceActive?: boolean;
     notes?: string;
   }) => TreasuryCommitment;
-  updateTreasuryCommitment: (id: string, updates: Partial<TreasuryCommitment>) => TreasuryCommitment | null;
+  updateTreasuryCommitment: (
+    id: string,
+    updates: Partial<TreasuryCommitment>,
+    options?: { propagateToFuturePending?: boolean }
+  ) => TreasuryCommitment | null;
   deleteTreasuryCommitment: (id: string) => void;
   syncRecurringCommitments: (options?: {
     targetGroupId?: string;
@@ -1035,6 +1039,27 @@ interface AppContextType {
     personalAccount: TreasuryAccount;
     expense?: BusinessExpense;
     updatedCommitment?: TreasuryCommitment;
+  } | null;
+  updatePersonalPayrollPayment: (
+    personalMovementId: string,
+    data: {
+      date: string;
+      sourceAccountId: string;
+      targetPersonalAccountId: string;
+      amountInput: number;
+      inputCurrency?: 'USD' | 'BS' | 'USDT';
+      bcvRate?: number;
+      description?: string;
+      reference?: string;
+      notes?: string;
+      syncToExpense?: boolean;
+    }
+  ) => {
+    personalMovement: TreasuryMovement;
+    businessMovement?: TreasuryMovement;
+    sourceAccount?: TreasuryAccount;
+    personalAccount: TreasuryAccount;
+    expense?: BusinessExpense;
   } | null;
   recordBusinessPaymentFromPersonalAccount: (data: {
     date: string;
@@ -14839,7 +14864,11 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
     return newCommitment;
   };
 
-  const updateTreasuryCommitment: AppContextType['updateTreasuryCommitment'] = (id, updates) => {
+  const updateTreasuryCommitment: AppContextType['updateTreasuryCommitment'] = (
+    id,
+    updates,
+    options
+  ) => {
     const existing = treasuryCommitmentsRef.current.find((c) => c.id === id);
     if (!existing) return null;
 
@@ -14931,6 +14960,10 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
     const stoppedExistingSeries =
       Boolean(existing.recurrenceGroupId) &&
       (!isNowRecurring || nextRecurrenceActive === false);
+    const shouldPropagateSeries =
+      Boolean(options?.propagateToFuturePending) &&
+      !stoppedExistingSeries &&
+      Boolean(existing.recurrenceGroupId);
 
     pendingSyncTreasuryCommitmentIdsRef.current.add(id);
     const siblingsToSync: TreasuryCommitment[] = [];
@@ -14951,6 +14984,47 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
           pendingSyncTreasuryCommitmentIdsRef.current.add(pausedSibling.id);
           siblingsToSync.push(pausedSibling);
           return pausedSibling;
+        }
+        if (
+          shouldPropagateSeries &&
+          existing.recurrenceGroupId &&
+          c.recurrenceGroupId === existing.recurrenceGroupId &&
+          !c.isPaid
+        ) {
+          const sibAdvances = Math.max(0, Number(c.advancesTotalUSD) || 0);
+          const sibBaseUSD =
+            updates.amountUSD !== undefined
+              ? nextOriginalAmountUSD ?? nextAmountUSD
+              : Number(c.originalAmountUSD ?? c.amountUSD) || 0;
+          const sibRemainingUSD =
+            updates.amountUSD !== undefined
+              ? Math.round(Math.max(0, sibBaseUSD - sibAdvances) * 100) / 100
+              : c.amountUSD;
+          const sibAmountBs = Math.round(sibRemainingUSD * nextAppliedRate * 100) / 100;
+          const updatedSibling: TreasuryCommitment = {
+            ...c,
+            title: updates.title !== undefined ? updatedCommitment.title : c.title,
+            workerName: updates.workerName !== undefined ? nextWorkerName : c.workerName,
+            category: updates.category !== undefined ? updatedCommitment.category : c.category,
+            paymentCurrency: nextPaymentCurrency,
+            exchangeRateType: nextRateType,
+            appliedExchangeRate: nextPaymentCurrency === 'BS' ? nextAppliedRate : undefined,
+            bcvRate: nextAppliedRate,
+            amountUSD: sibRemainingUSD,
+            originalAmountUSD: sibBaseUSD,
+            amountBs: sibAmountBs,
+            isRecurringMonthly: nextRecurrenceFreq === 'MENSUAL',
+            recurrenceFrequency: nextRecurrenceFreq,
+            recurrenceMode: nextRecurrenceMode,
+            recurrenceGroupId: nextRecurrenceGroupId,
+            recurrenceDayOfWeek: nextRecurrenceDayOfWeek,
+            recurrenceActive: isNowRecurring ? nextRecurrenceActive : undefined,
+            notes: updates.notes !== undefined ? updatedCommitment.notes : c.notes,
+            updatedAt: new Date().toISOString(),
+          };
+          pendingSyncTreasuryCommitmentIdsRef.current.add(updatedSibling.id);
+          siblingsToSync.push(updatedSibling);
+          return updatedSibling;
         }
         return c;
       })
@@ -16345,15 +16419,26 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
       }
     }
 
-    // 5. Keep linked TreasuryCommitment paid account metadata synchronized if applicable
+    // 5. Keep linked TreasuryCommitment paid account & amount metadata synchronized if applicable
     if (existing.commitmentId) {
       const linkedCmt = treasuryCommitmentsRef.current.find((c) => c.id === existing.commitmentId);
       if (linkedCmt && linkedCmt.isPaid) {
+        const syncPaidAmounts =
+          existing.type === 'PAGO_PLANIFICADO' && (Number(linkedCmt.advancesTotalUSD) || 0) <= 0.009;
         const syncedCmt: TreasuryCommitment = {
           ...linkedCmt,
           paidAccountId: updatedAccount.id,
           paidAccountName: updatedAccount.name,
           paidAt: updatedMovement.date,
+          ...(syncPaidAmounts
+            ? {
+                amountUSD: newAmountUSD,
+                originalAmountUSD: newAmountUSD,
+                amountBs: newAmountBs,
+                bcvRate: newRate,
+                reservedUSD: newAmountUSD,
+              }
+            : {}),
           updatedAt: now,
         };
         pendingSyncTreasuryCommitmentIdsRef.current.add(syncedCmt.id);
@@ -16379,6 +16464,73 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
     ) {
       const deltaAdv = newAmountUSD - (Number(existing.salaryAdvanceAppliedUSD) || 0);
       adjustCommitmentForSalaryAdvance(existing.salaryAdvanceCommitmentId, deltaAdv);
+    }
+
+    // 7. Keep paired personal movement (e.g. Owner Payroll NOMINA_RECIBIDA or VALE_RECIBIDO) synchronized
+    if (existing.linkedMovementId) {
+      const pairedMov = treasuryMovementsRef.current.find(
+        (m) => m.id === existing.linkedMovementId && m.isPersonalMovement
+      );
+      if (pairedMov && pairedMov.linkedMovementId === existing.id) {
+        const pairedAcc = treasuryAccountsRef.current.find((a) => a.id === pairedMov.accountId);
+        if (pairedAcc) {
+          const oldPairedSign = pairedMov.type === 'INGRESO' ? -1 : 1;
+          const oldPairedRate = pairedMov.bcvRate || newRate || 1;
+          const oldPairedNativeRevert =
+            pairedAcc.currency === 'BS' && Number(pairedMov.amountBs) > 0
+              ? oldPairedSign * Number(pairedMov.amountBs)
+              : oldPairedSign * (Number(pairedMov.amountUSD) || 0);
+          applyAccountDelta(
+            pairedAcc,
+            oldPairedSign * (Number(pairedMov.amountUSD) || 0),
+            oldPairedRate,
+            oldPairedNativeRevert
+          );
+
+          const freshPairedAcc =
+            treasuryAccountsRef.current.find((a) => a.id === pairedMov.accountId) || pairedAcc;
+          const newPairedSign = pairedMov.type === 'INGRESO' ? 1 : -1;
+          const newPairedNativeDelta =
+            freshPairedAcc.currency === 'BS'
+              ? newPairedSign * newAmountBs
+              : newPairedSign * newAmountUSD;
+          applyAccountDelta(
+            freshPairedAcc,
+            newPairedSign * newAmountUSD,
+            newRate,
+            newPairedNativeDelta
+          );
+        }
+
+        const updatedPaired: TreasuryMovement = {
+          ...pairedMov,
+          date: updatedMovement.date,
+          description: updatedMovement.description,
+          amountUSD: newAmountUSD,
+          bcvRate: newRate,
+          amountBs: newAmountBs,
+          reference: updatedMovement.reference,
+          counterpartyAccountId: updatedAccount.id,
+          counterpartyAccountName: updatedAccount.name,
+          updatedAt: now,
+        };
+        pendingSyncTreasuryMovementIdsRef.current.add(updatedPaired.id);
+        const syncedMovList = treasuryMovementsRef.current
+          .map((m) => (m.id === updatedPaired.id ? updatedPaired : m))
+          .sort(
+            (a, b) =>
+              (b.date || b.createdAt || '').localeCompare(a.date || a.createdAt || '') ||
+              (b.createdAt || '').localeCompare(a.createdAt || '')
+          );
+        treasuryMovementsRef.current = syncedMovList;
+        setTreasuryMovements(syncedMovList);
+        try {
+          safeSetStorageItem(STORAGE_KEYS.TREASURY_MOVEMENTS, JSON.stringify(syncedMovList));
+        } catch {}
+        syncTreasuryMovementToFirestore(updatedPaired)
+          .then(() => pendingSyncTreasuryMovementIdsRef.current.delete(updatedPaired.id))
+          .catch(() => {});
+      }
     }
 
     return {
@@ -17539,6 +17691,296 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
       personalAccount: updatedPersonal,
       expense: createdExpense,
       updatedCommitment,
+    };
+  };
+
+  const updatePersonalPayrollPayment: AppContextType['updatePersonalPayrollPayment'] = (
+    personalMovementId,
+    data
+  ) => {
+    const existingPersonal = treasuryMovementsRef.current.find(
+      (m) => m.id === personalMovementId && m.isPersonalMovement
+    );
+    if (!existingPersonal) return null;
+
+    const targetSourceAcc = treasuryAccountsRef.current.find(
+      (a) => a.id === data.sourceAccountId && !a.isPersonalAccount
+    );
+    const targetPersonalAcc = treasuryAccountsRef.current.find(
+      (a) => a.id === data.targetPersonalAccountId && a.isPersonalAccount
+    );
+    if (!targetPersonalAcc) return null;
+
+    const existingBusiness = existingPersonal.linkedMovementId
+      ? treasuryMovementsRef.current.find((m) => m.id === existingPersonal.linkedMovementId)
+      : undefined;
+
+    if (existingBusiness && !targetSourceAcc) return null;
+
+    const rate =
+      Number(data.bcvRate) > 0
+        ? Number(data.bcvRate)
+        : existingPersonal.bcvRate || settingsRef.current.bcvRate || 1;
+    const rawInput = Math.max(0, Number(data.amountInput) || 0);
+    if (rawInput <= 0) return null;
+
+    const effectiveCurrency = data.inputCurrency || targetSourceAcc?.currency || targetPersonalAcc.currency;
+    const newAmountUSD =
+      effectiveCurrency === 'BS'
+        ? Math.round((rawInput / rate) * 100) / 100
+        : Math.round(rawInput * 100) / 100;
+    const newAmountBs =
+      effectiveCurrency === 'BS'
+        ? Math.round(rawInput * 100) / 100
+        : Math.round(newAmountUSD * rate * 100) / 100;
+    if (newAmountUSD <= 0) return null;
+
+    const now = new Date().toISOString();
+    const payDate = data.date || existingPersonal.date || now.split('T')[0];
+
+    // 1. Revert old impact on Personal Account and apply new impact
+    const oldPersonalAcc = treasuryAccountsRef.current.find(
+      (a) => a.id === existingPersonal.accountId
+    );
+    if (oldPersonalAcc) {
+      const oldRate = existingPersonal.bcvRate || rate;
+      const oldNative =
+        oldPersonalAcc.currency === 'BS' && Number(existingPersonal.amountBs) > 0
+          ? Number(existingPersonal.amountBs)
+          : Number(existingPersonal.amountUSD) || 0;
+      applyAccountDelta(
+        oldPersonalAcc,
+        -(Number(existingPersonal.amountUSD) || 0),
+        oldRate,
+        -oldNative
+      );
+    }
+    const freshTargetPersonal =
+      treasuryAccountsRef.current.find((a) => a.id === targetPersonalAcc.id) || targetPersonalAcc;
+    const newPersonalNative =
+      freshTargetPersonal.currency === 'BS' ? newAmountBs : newAmountUSD;
+    const updatedPersonalAcc = applyAccountDelta(
+      freshTargetPersonal,
+      newAmountUSD,
+      rate,
+      newPersonalNative
+    );
+
+    // 2. Revert old impact on Business Source Account and apply new impact (if paired movement exists)
+    let updatedSourceAcc: TreasuryAccount | undefined = targetSourceAcc;
+    if (existingBusiness && targetSourceAcc) {
+      const oldBizPending = isPendingTreasurySettlement(existingBusiness);
+      if (!oldBizPending) {
+        const oldSourceAcc = treasuryAccountsRef.current.find(
+          (a) => a.id === existingBusiness.accountId
+        );
+        if (oldSourceAcc) {
+          const oldBizRate = existingBusiness.bcvRate || rate;
+          const oldBizNative =
+            oldSourceAcc.currency === 'BS' && Number(existingBusiness.amountBs) > 0
+              ? Number(existingBusiness.amountBs)
+              : Number(existingBusiness.amountUSD) || 0;
+          applyAccountDelta(
+            oldSourceAcc,
+            Number(existingBusiness.amountUSD) || 0,
+            oldBizRate,
+            oldBizNative
+          );
+        }
+        const freshSourceAcc =
+          treasuryAccountsRef.current.find((a) => a.id === targetSourceAcc.id) || targetSourceAcc;
+        const newSourceNative =
+          freshSourceAcc.currency === 'BS' ? -newAmountBs : -newAmountUSD;
+        updatedSourceAcc = applyAccountDelta(
+          freshSourceAcc,
+          -newAmountUSD,
+          rate,
+          newSourceNative
+        );
+      }
+    }
+
+    const descText =
+      data.description?.trim() ||
+      existingPersonal.description ||
+      `Pago de Nómina / Sueldo (${updatedPersonalAcc.ownerName || updatedPersonalAcc.name})`;
+
+    // 3. Synchronize linked BusinessExpense
+    const linkedExpId = existingPersonal.expenseId || existingBusiness?.expenseId;
+    const existingExp = linkedExpId
+      ? expensesRef.current.find((ex) => ex.id === linkedExpId)
+      : undefined;
+    let finalExpense: BusinessExpense | undefined = existingExp;
+    let nextExpenseId: string | undefined = existingExp?.id;
+
+    if (existingExp && data.syncToExpense === false) {
+      recordDeleted('expenses', [existingExp.id]);
+      removeExpenseFromFirestore(existingExp.id).catch(() => {});
+      const nextExpList = expensesRef.current.filter((ex) => ex.id !== existingExp.id);
+      expensesRef.current = nextExpList;
+      setExpenses(nextExpList);
+      try {
+        safeSetStorageItem(STORAGE_KEYS.EXPENSES, JSON.stringify(nextExpList));
+      } catch {}
+      finalExpense = undefined;
+      nextExpenseId = undefined;
+    } else if (existingExp && data.syncToExpense !== false && updatedSourceAcc) {
+      const mapped = mapAccountToExpensePayment(updatedSourceAcc);
+      const syncedExp: BusinessExpense = {
+        ...existingExp,
+        date: payDate,
+        description: descText,
+        beneficiary: updatedPersonalAcc.ownerName || updatedPersonalAcc.name,
+        amountUSD: newAmountUSD,
+        amountBs: newAmountBs,
+        bcvRate: rate,
+        paymentCurrencyType: mapped.currencyType,
+        paymentMethod: mapped.method,
+        reference: data.reference?.trim() || undefined,
+        notes: data.notes?.trim() || existingExp.notes,
+        treasuryAccountId: updatedSourceAcc.id,
+        treasuryAccountName: updatedSourceAcc.name,
+        updatedAt: now,
+      };
+      pendingSyncExpenseIdsRef.current.add(syncedExp.id);
+      const nextExpList = expensesRef.current.map((ex) =>
+        ex.id === syncedExp.id ? syncedExp : ex
+      );
+      expensesRef.current = nextExpList;
+      setExpenses(nextExpList);
+      try {
+        safeSetStorageItem(STORAGE_KEYS.EXPENSES, JSON.stringify(nextExpList));
+      } catch {}
+      syncExpenseToFirestore(syncedExp)
+        .then(() => pendingSyncExpenseIdsRef.current.delete(syncedExp.id))
+        .catch(() => {});
+      finalExpense = syncedExp;
+      nextExpenseId = syncedExp.id;
+    } else if (!existingExp && data.syncToExpense === true && updatedSourceAcc) {
+      const mapped = mapAccountToExpensePayment(updatedSourceAcc);
+      finalExpense = addExpense({
+        date: payDate,
+        category: 'Sueldos y Nómina',
+        description: descText,
+        beneficiary: updatedPersonalAcc.ownerName || updatedPersonalAcc.name,
+        amountUSD: newAmountUSD,
+        amountBs: newAmountBs,
+        bcvRate: rate,
+        paymentCurrencyType: mapped.currencyType,
+        paymentMethod: mapped.method,
+        reference: data.reference?.trim() || undefined,
+        notes: data.notes?.trim() || `Transferido a Cuenta Personal (${updatedPersonalAcc.name})`,
+        treasuryAccountId: updatedSourceAcc.id,
+        treasuryAccountName: updatedSourceAcc.name,
+        treasuryMovementId: existingBusiness?.id,
+        skipTreasuryDeduction: true,
+        skipCommitmentDeduction: true,
+      });
+      nextExpenseId = finalExpense.id;
+    }
+
+    // 4. Update paired Business & Personal Movements
+    const updatedPersonalMov: TreasuryMovement = {
+      ...existingPersonal,
+      date: payDate,
+      accountId: updatedPersonalAcc.id,
+      accountName: updatedPersonalAcc.name,
+      accountGroup: updatedPersonalAcc.group,
+      description: descText,
+      amountUSD: newAmountUSD,
+      bcvRate: rate,
+      amountBs: newAmountBs,
+      reference: data.reference?.trim() || undefined,
+      expenseId: nextExpenseId,
+      counterpartyAccountId: updatedSourceAcc?.id || existingPersonal.counterpartyAccountId,
+      counterpartyAccountName: updatedSourceAcc?.name || existingPersonal.counterpartyAccountName,
+      notes:
+        data.notes?.trim() ||
+        (updatedSourceAcc ? `Recibido desde ${updatedSourceAcc.name}` : existingPersonal.notes),
+      updatedAt: now,
+    };
+
+    const updatedBusinessMov: TreasuryMovement | undefined =
+      existingBusiness && updatedSourceAcc
+        ? {
+            ...existingBusiness,
+            date: payDate,
+            accountId: updatedSourceAcc.id,
+            accountName: updatedSourceAcc.name,
+            accountGroup: updatedSourceAcc.group,
+            description: descText,
+            amountUSD: newAmountUSD,
+            bcvRate: rate,
+            amountBs: newAmountBs,
+            reference: data.reference?.trim() || undefined,
+            expenseId: nextExpenseId,
+            counterpartyAccountId: updatedPersonalAcc.id,
+            counterpartyAccountName: `${updatedPersonalAcc.name} (Personal)`,
+            notes: data.notes?.trim() || existingBusiness.notes,
+            updatedAt: now,
+          }
+        : undefined;
+
+    pendingSyncTreasuryMovementIdsRef.current.add(updatedPersonalMov.id);
+    if (updatedBusinessMov) {
+      pendingSyncTreasuryMovementIdsRef.current.add(updatedBusinessMov.id);
+    }
+
+    const nextMovements = treasuryMovementsRef.current
+      .map((m) => {
+        if (m.id === updatedPersonalMov.id) return updatedPersonalMov;
+        if (updatedBusinessMov && m.id === updatedBusinessMov.id) return updatedBusinessMov;
+        return m;
+      })
+      .sort(
+        (a, b) =>
+          (b.date || b.createdAt || '').localeCompare(a.date || a.createdAt || '') ||
+          (b.createdAt || '').localeCompare(a.createdAt || '')
+      );
+    treasuryMovementsRef.current = nextMovements;
+    setTreasuryMovements(nextMovements);
+    try {
+      safeSetStorageItem(STORAGE_KEYS.TREASURY_MOVEMENTS, JSON.stringify(nextMovements));
+    } catch {}
+    syncTreasuryMovementToFirestore(updatedPersonalMov)
+      .then(() => pendingSyncTreasuryMovementIdsRef.current.delete(updatedPersonalMov.id))
+      .catch(() => {});
+    if (updatedBusinessMov) {
+      syncTreasuryMovementToFirestore(updatedBusinessMov)
+        .then(() => pendingSyncTreasuryMovementIdsRef.current.delete(updatedBusinessMov.id))
+        .catch(() => {});
+    }
+
+    // 5. Keep linked Commitment paid metadata synchronized
+    if (existingPersonal.commitmentId && updatedSourceAcc) {
+      const linkedCmt = treasuryCommitmentsRef.current.find(
+        (c) => c.id === existingPersonal.commitmentId
+      );
+      if (linkedCmt && linkedCmt.isPaid) {
+        const syncAmt = (Number(linkedCmt.advancesTotalUSD) || 0) <= 0.009;
+        updateTreasuryCommitment(linkedCmt.id, {
+          paidAccountId: updatedSourceAcc.id,
+          paidAccountName: updatedSourceAcc.name,
+          paidAt: payDate,
+          ...(syncAmt
+            ? {
+                amountUSD: newAmountUSD,
+                originalAmountUSD: newAmountUSD,
+                amountBs: newAmountBs,
+                bcvRate: rate,
+                reservedUSD: newAmountUSD,
+              }
+            : {}),
+        });
+      }
+    }
+
+    return {
+      personalMovement: updatedPersonalMov,
+      businessMovement: updatedBusinessMov,
+      sourceAccount: updatedSourceAcc,
+      personalAccount: updatedPersonalAcc,
+      expense: finalExpense,
     };
   };
 
@@ -20285,6 +20727,7 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
         totalPendingDebtsUSD,
         totalPendingDebtsBs,
         recordPersonalPayrollPayment,
+        updatePersonalPayrollPayment,
         recordBusinessPaymentFromPersonalAccount,
         recordPersonalDirectMovement,
         syncBusinessValeToPersonalAccount,

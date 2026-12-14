@@ -264,6 +264,7 @@ export const SalesDatabaseView: React.FC = () => {
     'ALL' | 'PENDING' | 'DELIVERED' | 'MISSING_GUIDE'
   >('ALL');
   const [showPaymentBreakdown, setShowPaymentBreakdown] = useState<boolean>(false);
+  const [showTypeAndOriginBreakdown, setShowTypeAndOriginBreakdown] = useState<boolean>(false);
   const [selectedSaleDetail, setSelectedSaleDetail] = useState<Sale | null>(null);
   const [mlLogisticsModalSale, setMlLogisticsModalSale] = useState<Sale | null>(null);
 
@@ -653,6 +654,287 @@ export const SalesDatabaseView: React.FC = () => {
         : baseFilteredSales.filter((sale) => saleMatchesPaymentMethod(sale, paymentMethodFilter));
     return [...list].sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
   }, [baseFilteredSales, paymentMethodFilter]);
+
+  // Condition (Contado, Mixto, Créditos, Apartado, MercadoLibre) & Origin/Channel (POS, Taller, Tapicería) totals + % of total sales
+  const conditionAndOriginStats = useMemo(() => {
+    const today = new Date();
+    const todayStr = getVenezuelaYmd(today);
+    const currentMonthYm = todayStr.slice(0, 7);
+    const weekAgo = new Date();
+    weekAgo.setDate(today.getDate() - 7);
+    const weekAgoStr = weekAgo.toISOString();
+
+    const matchesScope = (
+      sale: Sale,
+      opts: { skipCondition?: boolean; skipOrigin?: boolean }
+    ): boolean => {
+      if (!opts.skipCondition && conditionFilter !== 'ALL') {
+        const type = sale.paymentType || 'CONTADO';
+        if (type !== conditionFilter) return false;
+      }
+
+      if (sellerFilter !== 'ALL') {
+        if (sellerFilter.startsWith('name:')) {
+          if ((sale.soldByUserName || '') !== sellerFilter.slice(5)) return false;
+        } else if (sale.soldByUserId !== sellerFilter) {
+          return false;
+        }
+      }
+
+      if (
+        !opts.skipCondition &&
+        (conditionFilter === 'CREDITO' ||
+          conditionFilter === 'APARTADO' ||
+          !sale.paymentType ||
+          isSaleWithCredit(sale))
+      ) {
+        if (creditStatusFilter === 'PENDIENTE' && sale.creditStatus === 'PAGADO') return false;
+        if (creditStatusFilter === 'PAGADO' && sale.creditStatus !== 'PAGADO') return false;
+        if (creditStatusFilter === 'OVERDUE' && !isSaleOverdue(sale)) return false;
+      }
+
+      if (specificDate) {
+        const saleDateStr = sale.createdAt ? getVenezuelaYmd(sale.createdAt) : '';
+        if (saleDateStr !== specificDate) return false;
+      } else if (selectedMonth) {
+        const saleMonthYm = sale.createdAt ? getVenezuelaYmd(sale.createdAt).slice(0, 7) : '';
+        if (saleMonthYm !== selectedMonth) return false;
+      } else if (dateFilter === 'TODAY') {
+        const saleDateStr = sale.createdAt ? getVenezuelaYmd(sale.createdAt) : '';
+        if (saleDateStr !== todayStr) return false;
+      } else if (dateFilter === 'WEEK') {
+        if (!sale.createdAt || sale.createdAt < weekAgoStr) return false;
+      } else if (dateFilter === 'MONTH') {
+        const saleMonthYm = sale.createdAt ? getVenezuelaYmd(sale.createdAt).slice(0, 7) : '';
+        if (saleMonthYm !== currentMonthYm) return false;
+      }
+
+      if (!opts.skipOrigin) {
+        if (originFilter === 'POS' && isWorkshopSale(sale)) return false;
+        if (originFilter === 'TALLER' && !isMechanicWorkshopSale(sale)) return false;
+        if (originFilter === 'TAPICERIA' && !isUpholsterySale(sale)) return false;
+      }
+
+      if (!opts.skipCondition && conditionFilter === 'MERCADOLIBRE' && mlDeliveryFilter !== 'ALL') {
+        const mlMeta = getMercadoLibreDeliveryStatusMeta(sale);
+        const missingGuide =
+          !sale.mercadolibreDeliveryType ||
+          (sale.mercadolibreDeliveryType === 'ENVIO' && !(sale.mercadolibreTrackingNumber || '').trim());
+        if (mlDeliveryFilter === 'PENDING' && mlMeta.isDelivered) return false;
+        if (mlDeliveryFilter === 'DELIVERED' && !mlMeta.isDelivered) return false;
+        if (mlDeliveryFilter === 'MISSING_GUIDE' && !missingGuide) return false;
+      }
+
+      if (paymentMethodFilter !== 'ALL' && !saleMatchesPaymentMethod(sale, paymentMethodFilter)) {
+        return false;
+      }
+
+      if (searchTerm.trim()) {
+        const q = searchTerm.toLowerCase().trim();
+        const matchesInvoice = sale.invoiceNumber.toLowerCase().includes(q);
+        const matchesCustomer = sale.customerName.toLowerCase().includes(q);
+        const matchesPhone = sale.customerPhone.toLowerCase().includes(q);
+        const matchesDoc = (sale.customerDocument || '').toLowerCase().includes(q);
+        const matchesSeller = (sale.soldByUserName || '').toLowerCase().includes(q);
+        const matchesOrderRef = (sale.serviceOrderNumber || '').toLowerCase().includes(q);
+        const matchesNotes = (sale.notes || '').toLowerCase().includes(q);
+        const matchesUpholsteryKeyword =
+          isUpholsterySale(sale) &&
+          ('tapiceria'.includes(q) ||
+            'tapicería'.includes(q) ||
+            'asiento'.includes(q) ||
+            'forro'.includes(q));
+        const matchesMechanicKeyword =
+          isMechanicWorkshopSale(sale) &&
+          ('taller'.includes(q) ||
+            'mecanica'.includes(q) ||
+            'mecánica'.includes(q) ||
+            'moto'.includes(q));
+        const matchesItem = sale.items.some(
+          (i) => i.name.toLowerCase().includes(q) || (i.sku || '').toLowerCase().includes(q)
+        );
+        const matchesPaymentMethod =
+          (sale.paymentMethod || '').toLowerCase().includes(q) ||
+          (sale.paymentSplits || []).some((sp) => (sp.paymentMethod || '').toLowerCase().includes(q)) ||
+          (sale.creditPayments || []).some((cp) => (cp.paymentMethod || '').toLowerCase().includes(q));
+        const matchesMlTracking =
+          (sale.mercadolibreTrackingNumber || '').toLowerCase().includes(q) ||
+          (sale.mercadolibreShippingCourier || '').toLowerCase().includes(q);
+        if (
+          !matchesInvoice &&
+          !matchesCustomer &&
+          !matchesPhone &&
+          !matchesDoc &&
+          !matchesSeller &&
+          !matchesOrderRef &&
+          !matchesNotes &&
+          !matchesUpholsteryKeyword &&
+          !matchesMechanicKeyword &&
+          !matchesItem &&
+          !matchesPaymentMethod &&
+          !matchesMlTracking
+        ) {
+          return false;
+        }
+      }
+
+      return true;
+    };
+
+    const globalActiveTotalUSD = paymentMethodBreakdown.globalActiveSalesTotalUSD;
+
+    const CONDITION_DEFS: { key: SalePaymentType; label: string }[] = [
+      { key: 'CONTADO', label: 'Contado' },
+      { key: 'MIXTO', label: 'Pago Mixto' },
+      { key: 'CREDITO', label: 'Créditos' },
+      { key: 'APARTADO', label: 'Apartado' },
+      { key: 'MERCADOLIBRE', label: 'MercadoLibre' },
+    ];
+
+    const condActiveSales = sales.filter(
+      (s) => !s.isVoided && s.creditStatus !== 'ANULADO' && matchesScope(s, { skipCondition: true })
+    );
+    let condBaseTotalUSD = 0;
+    let condBaseTotalBs = 0;
+    for (const s of condActiveSales) {
+      const usd = Number(s.total) || 0;
+      condBaseTotalUSD += usd;
+      condBaseTotalBs += Number(s.totalBs) || usd * (s.bcvRate || rate);
+    }
+
+    const byCondition = {} as Record<
+      SalePaymentType,
+      {
+        key: SalePaymentType;
+        label: string;
+        activeCount: number;
+        usd: number;
+        bs: number;
+        pctOfBaseSales: number;
+        pctOfGlobalSales: number;
+      }
+    >;
+
+    for (const def of CONDITION_DEFS) {
+      let activeCount = 0;
+      let usd = 0;
+      let bs = 0;
+      for (const s of condActiveSales) {
+        const t: SalePaymentType = s.paymentType || 'CONTADO';
+        if (t === def.key) {
+          activeCount += 1;
+          const sUsd = Number(s.total) || 0;
+          usd += sUsd;
+          bs += Number(s.totalBs) || sUsd * (s.bcvRate || rate);
+        }
+      }
+      byCondition[def.key] = {
+        key: def.key,
+        label: def.label,
+        activeCount,
+        usd,
+        bs,
+        pctOfBaseSales:
+          condBaseTotalUSD > 0 ? Math.round((usd / condBaseTotalUSD) * 1000) / 10 : 0,
+        pctOfGlobalSales:
+          globalActiveTotalUSD > 0 ? Math.round((usd / globalActiveTotalUSD) * 1000) / 10 : 0,
+      };
+    }
+
+    type OriginKey = 'POS' | 'TALLER' | 'TAPICERIA';
+    const ORIGIN_DEFS: { key: OriginKey; label: string; shortLabel: string }[] = [
+      { key: 'POS', label: 'Punto de Venta / Online', shortLabel: 'POS / Online' },
+      { key: 'TALLER', label: 'Taller Mecánica', shortLabel: 'Mecánica' },
+      { key: 'TAPICERIA', label: 'Tapicería', shortLabel: 'Tapicería' },
+    ];
+
+    const originActiveSales = sales.filter(
+      (s) => !s.isVoided && s.creditStatus !== 'ANULADO' && matchesScope(s, { skipOrigin: true })
+    );
+    let originBaseTotalUSD = 0;
+    let originBaseTotalBs = 0;
+    for (const s of originActiveSales) {
+      const usd = Number(s.total) || 0;
+      originBaseTotalUSD += usd;
+      originBaseTotalBs += Number(s.totalBs) || usd * (s.bcvRate || rate);
+    }
+
+    const byOrigin = {} as Record<
+      OriginKey,
+      {
+        key: OriginKey;
+        label: string;
+        shortLabel: string;
+        activeCount: number;
+        usd: number;
+        bs: number;
+        pctOfBaseSales: number;
+        pctOfGlobalSales: number;
+      }
+    >;
+
+    for (const def of ORIGIN_DEFS) {
+      let activeCount = 0;
+      let usd = 0;
+      let bs = 0;
+      for (const s of originActiveSales) {
+        const matchesOrigin =
+          def.key === 'POS'
+            ? !isWorkshopSale(s)
+            : def.key === 'TALLER'
+              ? isMechanicWorkshopSale(s)
+              : isUpholsterySale(s);
+        if (matchesOrigin) {
+          activeCount += 1;
+          const sUsd = Number(s.total) || 0;
+          usd += sUsd;
+          bs += Number(s.totalBs) || sUsd * (s.bcvRate || rate);
+        }
+      }
+      byOrigin[def.key] = {
+        key: def.key,
+        label: def.label,
+        shortLabel: def.shortLabel,
+        activeCount,
+        usd,
+        bs,
+        pctOfBaseSales:
+          originBaseTotalUSD > 0 ? Math.round((usd / originBaseTotalUSD) * 1000) / 10 : 0,
+        pctOfGlobalSales:
+          globalActiveTotalUSD > 0 ? Math.round((usd / globalActiveTotalUSD) * 1000) / 10 : 0,
+      };
+    }
+
+    return {
+      globalActiveTotalUSD,
+      condBaseCount: condActiveSales.length,
+      condBaseTotalUSD,
+      condBaseTotalBs,
+      hasCondScopeDiff: Math.abs(globalActiveTotalUSD - condBaseTotalUSD) > 0.01,
+      byCondition,
+      conditionList: CONDITION_DEFS.map((d) => byCondition[d.key]),
+      originBaseCount: originActiveSales.length,
+      originBaseTotalUSD,
+      originBaseTotalBs,
+      hasOriginScopeDiff: Math.abs(globalActiveTotalUSD - originBaseTotalUSD) > 0.01,
+      byOrigin,
+      originList: ORIGIN_DEFS.map((d) => byOrigin[d.key]),
+    };
+  }, [
+    sales,
+    rate,
+    conditionFilter,
+    sellerFilter,
+    creditStatusFilter,
+    dateFilter,
+    selectedMonth,
+    specificDate,
+    originFilter,
+    mlDeliveryFilter,
+    paymentMethodFilter,
+    searchTerm,
+    paymentMethodBreakdown.globalActiveSalesTotalUSD,
+  ]);
 
   // Collected total + % of total sales for the active payment method filter (excluding voided sales)
   const filteredPaymentSummary = useMemo(() => {
@@ -1949,7 +2231,10 @@ export const SalesDatabaseView: React.FC = () => {
                   : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
               }`}
             >
-              Todas ({sales.length})
+              <span>Todas</span>{' '}
+              <span className="font-mono tabular-nums opacity-90">
+                ({conditionAndOriginStats.condBaseCount} · {formatUSD(conditionAndOriginStats.condBaseTotalUSD)})
+              </span>
             </button>
 
             <button
@@ -1961,8 +2246,14 @@ export const SalesDatabaseView: React.FC = () => {
                   : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
               }`}
             >
-              <Banknote className="w-3.5 h-3.5" />
-              <span>Contado ({stats.contadoCount})</span>
+              <Banknote className="w-3.5 h-3.5 shrink-0" />
+              <span>Contado</span>
+              <span className="font-mono tabular-nums text-[11px] opacity-90">
+                ({conditionAndOriginStats.byCondition.CONTADO.activeCount}
+                {conditionAndOriginStats.byCondition.CONTADO.usd > 0
+                  ? ` · ${formatUSD(conditionAndOriginStats.byCondition.CONTADO.usd)} · ${conditionAndOriginStats.byCondition.CONTADO.pctOfBaseSales.toFixed(1)}%`
+                  : ''})
+              </span>
             </button>
 
             <button
@@ -1974,8 +2265,14 @@ export const SalesDatabaseView: React.FC = () => {
                   : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
               }`}
             >
-              <Layers className="w-3.5 h-3.5" />
-              <span>Pago Mixto ({stats.mixtoCount})</span>
+              <Layers className="w-3.5 h-3.5 shrink-0" />
+              <span>Pago Mixto</span>
+              <span className="font-mono tabular-nums text-[11px] opacity-90">
+                ({conditionAndOriginStats.byCondition.MIXTO.activeCount}
+                {conditionAndOriginStats.byCondition.MIXTO.usd > 0
+                  ? ` · ${formatUSD(conditionAndOriginStats.byCondition.MIXTO.usd)} · ${conditionAndOriginStats.byCondition.MIXTO.pctOfBaseSales.toFixed(1)}%`
+                  : ''})
+              </span>
             </button>
 
             <button
@@ -1987,8 +2284,14 @@ export const SalesDatabaseView: React.FC = () => {
                   : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
               }`}
             >
-              <Clock className="w-3.5 h-3.5" />
-              <span>Créditos ({stats.creditCount})</span>
+              <Clock className="w-3.5 h-3.5 shrink-0" />
+              <span>Créditos</span>
+              <span className="font-mono tabular-nums text-[11px] opacity-90">
+                ({conditionAndOriginStats.byCondition.CREDITO.activeCount}
+                {conditionAndOriginStats.byCondition.CREDITO.usd > 0
+                  ? ` · ${formatUSD(conditionAndOriginStats.byCondition.CREDITO.usd)} · ${conditionAndOriginStats.byCondition.CREDITO.pctOfBaseSales.toFixed(1)}%`
+                  : ''})
+              </span>
             </button>
 
             <button
@@ -2000,8 +2303,14 @@ export const SalesDatabaseView: React.FC = () => {
                   : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
               }`}
             >
-              <BookmarkCheck className="w-3.5 h-3.5" />
-              <span>Apartado ({stats.apartadoCount})</span>
+              <BookmarkCheck className="w-3.5 h-3.5 shrink-0" />
+              <span>Apartado</span>
+              <span className="font-mono tabular-nums text-[11px] opacity-90">
+                ({conditionAndOriginStats.byCondition.APARTADO.activeCount}
+                {conditionAndOriginStats.byCondition.APARTADO.usd > 0
+                  ? ` · ${formatUSD(conditionAndOriginStats.byCondition.APARTADO.usd)} · ${conditionAndOriginStats.byCondition.APARTADO.pctOfBaseSales.toFixed(1)}%`
+                  : ''})
+              </span>
             </button>
 
             <button
@@ -2013,8 +2322,14 @@ export const SalesDatabaseView: React.FC = () => {
                   : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
               }`}
             >
-              <Package className="w-3.5 h-3.5" />
-              <span>MercadoLibre ({stats.mlCount})</span>
+              <Package className="w-3.5 h-3.5 shrink-0" />
+              <span>MercadoLibre</span>
+              <span className="font-mono tabular-nums text-[11px] opacity-90">
+                ({conditionAndOriginStats.byCondition.MERCADOLIBRE.activeCount}
+                {conditionAndOriginStats.byCondition.MERCADOLIBRE.usd > 0
+                  ? ` · ${formatUSD(conditionAndOriginStats.byCondition.MERCADOLIBRE.usd)} · ${conditionAndOriginStats.byCondition.MERCADOLIBRE.pctOfBaseSales.toFixed(1)}%`
+                  : ''})
+              </span>
             </button>
           </div>
         </div>
@@ -2032,7 +2347,7 @@ export const SalesDatabaseView: React.FC = () => {
                   : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
               }`}
             >
-              Todos los canales ({sales.length})
+              Todos los canales ({conditionAndOriginStats.originBaseCount} · {formatUSD(conditionAndOriginStats.originBaseTotalUSD)})
             </button>
             <button
               type="button"
@@ -2044,8 +2359,14 @@ export const SalesDatabaseView: React.FC = () => {
               }`}
               title="Ventas de mostrador (POS) y tienda online"
             >
-              <Store className="w-3 h-3" />
-              <span>Punto de Venta / Online ({stats.posCount})</span>
+              <Store className="w-3 h-3 shrink-0" />
+              <span>Punto de Venta / Online</span>
+              <span className="font-mono tabular-nums opacity-90">
+                ({conditionAndOriginStats.byOrigin.POS.activeCount}
+                {conditionAndOriginStats.byOrigin.POS.usd > 0
+                  ? ` · ${formatUSD(conditionAndOriginStats.byOrigin.POS.usd)} · ${conditionAndOriginStats.byOrigin.POS.pctOfBaseSales.toFixed(1)}%`
+                  : ''})
+              </span>
             </button>
             <button
               type="button"
@@ -2057,8 +2378,14 @@ export const SalesDatabaseView: React.FC = () => {
               }`}
               title="Órdenes de servicio del Taller de Mecánica"
             >
-              <Wrench className="w-3 h-3" />
-              <span>Taller Mecánica ({stats.mechanicCount})</span>
+              <Wrench className="w-3 h-3 shrink-0" />
+              <span>Taller Mecánica</span>
+              <span className="font-mono tabular-nums opacity-90">
+                ({conditionAndOriginStats.byOrigin.TALLER.activeCount}
+                {conditionAndOriginStats.byOrigin.TALLER.usd > 0
+                  ? ` · ${formatUSD(conditionAndOriginStats.byOrigin.TALLER.usd)} · ${conditionAndOriginStats.byOrigin.TALLER.pctOfBaseSales.toFixed(1)}%`
+                  : ''})
+              </span>
             </button>
             <button
               type="button"
@@ -2070,14 +2397,44 @@ export const SalesDatabaseView: React.FC = () => {
               }`}
               title="Trabajos de Tapicería de Asientos y Solo Forro"
             >
-              <Scissors className="w-3 h-3" />
-              <span>Tapicería ({stats.upholsteryCount})</span>
+              <Scissors className="w-3 h-3 shrink-0" />
+              <span>Tapicería</span>
+              <span className="font-mono tabular-nums opacity-90">
+                ({conditionAndOriginStats.byOrigin.TAPICERIA.activeCount}
+                {conditionAndOriginStats.byOrigin.TAPICERIA.usd > 0
+                  ? ` · ${formatUSD(conditionAndOriginStats.byOrigin.TAPICERIA.usd)} · ${conditionAndOriginStats.byOrigin.TAPICERIA.pctOfBaseSales.toFixed(1)}%`
+                  : ''})
+              </span>
             </button>
           </div>
-          <div className="flex items-center gap-3 text-[11px] font-mono text-slate-500">
-            <span>POS: <strong className="text-slate-800">{formatUSD(stats.posTotalUSD)}</strong></span>
-            <span>Mecánica: <strong className="text-blue-800">{formatUSD(stats.mechanicTotalUSD)}</strong></span>
-            <span>Tapicería: <strong className="text-purple-800">{formatUSD(stats.upholsteryTotalUSD)}</strong></span>
+          <div className="flex flex-wrap items-center gap-3 text-[11px] font-mono tabular-nums text-slate-500">
+            <span>
+              POS:{' '}
+              <strong className="text-slate-800">
+                {formatUSD(conditionAndOriginStats.byOrigin.POS.usd)}
+              </strong>{' '}
+              <span className="text-slate-600">
+                ({conditionAndOriginStats.byOrigin.POS.pctOfBaseSales.toFixed(1)}%)
+              </span>
+            </span>
+            <span>
+              Mecánica:{' '}
+              <strong className="text-blue-800">
+                {formatUSD(conditionAndOriginStats.byOrigin.TALLER.usd)}
+              </strong>{' '}
+              <span className="text-blue-700">
+                ({conditionAndOriginStats.byOrigin.TALLER.pctOfBaseSales.toFixed(1)}%)
+              </span>
+            </span>
+            <span>
+              Tapicería:{' '}
+              <strong className="text-purple-800">
+                {formatUSD(conditionAndOriginStats.byOrigin.TAPICERIA.usd)}
+              </strong>{' '}
+              <span className="text-purple-700">
+                ({conditionAndOriginStats.byOrigin.TAPICERIA.pctOfBaseSales.toFixed(1)}%)
+              </span>
+            </span>
           </div>
         </div>
 
@@ -2297,6 +2654,7 @@ export const SalesDatabaseView: React.FC = () => {
             {ALL_PAYMENT_METHODS.map((m) => {
               const methodStats = paymentMethodBreakdown.byMethod[m.value];
               const count = methodStats?.count ?? (paymentMethodCounts[m.value] || 0);
+              const usd = methodStats?.usd ?? 0;
               const pct = methodStats?.pctOfBaseSales ?? 0;
               const isSelected = paymentMethodFilter === m.value;
               return (
@@ -2315,14 +2673,29 @@ export const SalesDatabaseView: React.FC = () => {
                   <span>{m.label}</span>{' '}
                   <span className="font-mono tabular-nums">
                     ({count}
-                    {pct > 0 ? ` · ${pct.toFixed(1)}%` : ''})
+                    {usd > 0 ? ` · ${formatUSD(usd)} · ${pct.toFixed(1)}%` : ''})
                   </span>
                 </button>
               );
             })}
           </div>
 
-          <div className="flex items-center gap-1.5">
+          <div className="flex items-center gap-1.5 flex-wrap">
+            <button
+              type="button"
+              onClick={() => setShowTypeAndOriginBreakdown((prev) => !prev)}
+              className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-semibold border transition-colors cursor-pointer ${
+                showTypeAndOriginBreakdown
+                  ? 'bg-slate-900 text-white border-slate-900'
+                  : 'bg-white text-slate-700 hover:bg-slate-50 border-slate-200'
+              }`}
+            >
+              <PieChart className="w-3 h-3" />
+              <span>
+                {showTypeAndOriginBreakdown ? 'Ocultar % tipos y canales' : 'Ver % tipos y canales'}
+              </span>
+            </button>
+
             <button
               type="button"
               onClick={() => setShowPaymentBreakdown((prev) => !prev)}
@@ -2348,6 +2721,123 @@ export const SalesDatabaseView: React.FC = () => {
             )}
           </div>
         </div>
+
+        {/* Collapsible Breakdown of % by Condition Type & Sales Channel vs Total Sales */}
+        {showTypeAndOriginBreakdown && (
+          <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3.5 grid grid-cols-1 lg:grid-cols-2 gap-4">
+            {/* By Condition Type (Contado, Mixto, Créditos, Apartado, MercadoLibre) */}
+            <div className="space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                <span className="font-bold text-slate-800 flex items-center gap-1.5">
+                  <PieChart className="w-3.5 h-3.5 text-amber-600" />
+                  <span>Tipos de Venta (Contado, Mixto, MercadoLibre...)</span>
+                </span>
+                <span className="text-[11px] text-slate-600 font-mono tabular-nums">
+                  Total ({conditionAndOriginStats.condBaseCount}):{' '}
+                  <strong className="text-slate-900">
+                    {formatUSD(conditionAndOriginStats.condBaseTotalUSD)}
+                  </strong>
+                </span>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                {conditionAndOriginStats.conditionList.map((item) => {
+                  const isSelected = conditionFilter === item.key;
+                  const barWidth = Math.min(100, Math.max(0, item.pctOfBaseSales));
+                  return (
+                    <button
+                      key={item.key}
+                      type="button"
+                      onClick={() => setConditionFilter(isSelected ? 'ALL' : item.key)}
+                      className={`text-left rounded-xl border p-2.5 transition-colors cursor-pointer space-y-1.5 ${
+                        isSelected
+                          ? 'bg-amber-50 border-amber-400'
+                          : 'bg-white border-slate-200 hover:border-slate-300'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-2 text-[11px]">
+                        <span className="font-bold text-slate-900 truncate">{item.label}</span>
+                        <span className="font-mono font-bold text-amber-700 tabular-nums shrink-0">
+                          {item.pctOfBaseSales.toFixed(1)}%
+                        </span>
+                      </div>
+                      <div className="h-1.5 w-full rounded-full bg-slate-100 overflow-hidden">
+                        <div
+                          style={{ width: `${barWidth}%` }}
+                          className={`h-full rounded-full ${
+                            isSelected ? 'bg-amber-600' : 'bg-slate-800'
+                          }`}
+                        />
+                      </div>
+                      <div className="flex items-center justify-between text-[10px] text-slate-500 font-mono tabular-nums">
+                        <span>
+                          {item.activeCount} {item.activeCount === 1 ? 'venta' : 'ventas'}
+                        </span>
+                        <span className="font-semibold text-slate-700">{formatUSD(item.usd)}</span>
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* By Sales Origin / Site (Punto de Venta, Taller Mecánica, Tapicería) */}
+            <div className="space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                <span className="font-bold text-slate-800 flex items-center gap-1.5">
+                  <Store className="w-3.5 h-3.5 text-blue-600" />
+                  <span>Sitios / Canales de Venta (POS, Mecánica, Tapicería)</span>
+                </span>
+                <span className="text-[11px] text-slate-600 font-mono tabular-nums">
+                  Total ({conditionAndOriginStats.originBaseCount}):{' '}
+                  <strong className="text-slate-900">
+                    {formatUSD(conditionAndOriginStats.originBaseTotalUSD)}
+                  </strong>
+                </span>
+              </div>
+              <div className="space-y-2">
+                {conditionAndOriginStats.originList.map((item) => {
+                  const isSelected = originFilter === item.key;
+                  const barWidth = Math.min(100, Math.max(0, item.pctOfBaseSales));
+                  return (
+                    <button
+                      key={item.key}
+                      type="button"
+                      onClick={() => setOriginFilter(isSelected ? 'ALL' : item.key)}
+                      className={`w-full text-left rounded-xl border p-2.5 transition-colors cursor-pointer space-y-1.5 ${
+                        isSelected
+                          ? 'bg-blue-50 border-blue-400'
+                          : 'bg-white border-slate-200 hover:border-slate-300'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-2 text-[11px]">
+                        <span className="font-bold text-slate-900 truncate">{item.label}</span>
+                        <span className="font-mono font-bold text-blue-700 tabular-nums shrink-0">
+                          {item.pctOfBaseSales.toFixed(1)}%
+                        </span>
+                      </div>
+                      <div className="h-1.5 w-full rounded-full bg-slate-100 overflow-hidden">
+                        <div
+                          style={{ width: `${barWidth}%` }}
+                          className={`h-full rounded-full ${
+                            isSelected ? 'bg-blue-600' : 'bg-slate-800'
+                          }`}
+                        />
+                      </div>
+                      <div className="flex items-center justify-between text-[10px] text-slate-500 font-mono tabular-nums">
+                        <span>
+                          {item.activeCount} {item.activeCount === 1 ? 'venta' : 'ventas'}
+                        </span>
+                        <span className="font-semibold text-slate-700">
+                          {formatUSD(item.usd)} · {formatBs(item.bs)}
+                        </span>
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          </div>
+        )}
 
         {/* Collapsible Breakdown of % by Payment Method vs Total Sales */}
         {showPaymentBreakdown && (
@@ -2406,6 +2896,110 @@ export const SalesDatabaseView: React.FC = () => {
             </div>
           </div>
         )}
+
+        {/* Active Condition Type Summary Banner */}
+        {conditionFilter !== 'ALL' && (() => {
+          const condSummary = conditionAndOriginStats.byCondition[conditionFilter];
+          if (!condSummary) return null;
+          return (
+            <div className="px-3.5 py-2.5 rounded-xl bg-slate-50 border border-slate-200 text-xs space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2 text-slate-900 font-semibold">
+                  <Layers className="w-4 h-4 text-amber-600 shrink-0" />
+                  <span>
+                    Tipo de venta <span className="font-bold">{condSummary.label}</span> (
+                    {condSummary.activeCount}{' '}
+                    {condSummary.activeCount === 1 ? 'venta activa' : 'ventas activas'}):
+                  </span>
+                </div>
+                <div className="flex flex-wrap items-center gap-3 font-mono font-bold text-slate-900 tabular-nums">
+                  <span>{formatUSD(condSummary.usd)}</span>
+                  <span className="text-slate-600 text-[11px] font-semibold">
+                    ({formatBs(condSummary.bs)})
+                  </span>
+                  <span className="px-2 py-0.5 rounded-md bg-slate-900 text-white text-[11px] font-bold">
+                    {condSummary.pctOfBaseSales.toFixed(1)}% de ventas totales
+                  </span>
+                </div>
+              </div>
+              <div className="space-y-1">
+                <div className="h-1.5 w-full rounded-full bg-slate-200 overflow-hidden">
+                  <div
+                    style={{
+                      width: `${Math.min(100, Math.max(0, condSummary.pctOfBaseSales))}%`,
+                    }}
+                    className="h-full rounded-full bg-amber-600 transition-all"
+                  />
+                </div>
+                <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-600 font-mono tabular-nums">
+                  <span>
+                    Participación sobre total del período/filtro (
+                    {formatUSD(conditionAndOriginStats.condBaseTotalUSD)}):{' '}
+                    <strong>{condSummary.pctOfBaseSales.toFixed(1)}%</strong>
+                  </span>
+                  {conditionAndOriginStats.hasCondScopeDiff && (
+                    <span>
+                      Sobre total histórico ({formatUSD(conditionAndOriginStats.globalActiveTotalUSD)}):{' '}
+                      <strong>{condSummary.pctOfGlobalSales.toFixed(1)}%</strong>
+                    </span>
+                  )}
+                </div>
+              </div>
+            </div>
+          );
+        })()}
+
+        {/* Active Sales Origin / Channel Summary Banner */}
+        {originFilter !== 'ALL' && (() => {
+          const originSummary = conditionAndOriginStats.byOrigin[originFilter];
+          if (!originSummary) return null;
+          return (
+            <div className="px-3.5 py-2.5 rounded-xl bg-blue-50/80 border border-blue-200 text-xs space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2 text-blue-950 font-semibold">
+                  <Store className="w-4 h-4 text-blue-700 shrink-0" />
+                  <span>
+                    Sitio / Canal <span className="font-bold">{originSummary.label}</span> (
+                    {originSummary.activeCount}{' '}
+                    {originSummary.activeCount === 1 ? 'venta activa' : 'ventas activas'}):
+                  </span>
+                </div>
+                <div className="flex flex-wrap items-center gap-3 font-mono font-bold text-blue-950 tabular-nums">
+                  <span>{formatUSD(originSummary.usd)}</span>
+                  <span className="text-blue-800 text-[11px] font-semibold">
+                    ({formatBs(originSummary.bs)})
+                  </span>
+                  <span className="px-2 py-0.5 rounded-md bg-blue-700 text-white text-[11px] font-bold">
+                    {originSummary.pctOfBaseSales.toFixed(1)}% de ventas totales
+                  </span>
+                </div>
+              </div>
+              <div className="space-y-1">
+                <div className="h-1.5 w-full rounded-full bg-blue-200/70 overflow-hidden">
+                  <div
+                    style={{
+                      width: `${Math.min(100, Math.max(0, originSummary.pctOfBaseSales))}%`,
+                    }}
+                    className="h-full rounded-full bg-blue-700 transition-all"
+                  />
+                </div>
+                <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-blue-900 font-mono tabular-nums">
+                  <span>
+                    Participación sobre total del período/filtro (
+                    {formatUSD(conditionAndOriginStats.originBaseTotalUSD)}):{' '}
+                    <strong>{originSummary.pctOfBaseSales.toFixed(1)}%</strong>
+                  </span>
+                  {conditionAndOriginStats.hasOriginScopeDiff && (
+                    <span>
+                      Sobre total histórico ({formatUSD(conditionAndOriginStats.globalActiveTotalUSD)}):{' '}
+                      <strong>{originSummary.pctOfGlobalSales.toFixed(1)}%</strong>
+                    </span>
+                  )}
+                </div>
+              </div>
+            </div>
+          );
+        })()}
 
         {/* Active Date / Period / Month Total Summary */}
         {activeDateSummary && (

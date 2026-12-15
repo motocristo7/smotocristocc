@@ -42,6 +42,13 @@ import {
   getFallbackProductImage,
   handleProductImageError,
 } from '../../utils/imageUrl';
+import {
+  getCartLineKey,
+  getVariantById,
+  getVariantOrProductStock,
+  formatProductVariantLabel,
+  formatProductNameWithVariant,
+} from '../../utils/productVariants';
 import { MercadoLibreTrustBadge } from './MercadoLibreTrustBadge';
 
 interface CartDrawerProps {
@@ -162,11 +169,16 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({ isOpen, onClose, initial
       const madeToOrder = !productTracksInventory(line.product);
       const hasDiscount = line.discountPct > 0;
       const unitInfo = getProductUnitInfo(line.product);
+      const variant = line.variant || getVariantById(line.product, line.variantId);
+      const variantLabel = formatProductVariantLabel(variant);
       return {
         productId: line.product.id,
-        sku: line.product.sku,
-        name: line.product.name,
+        ...(line.variantId ? { variantId: line.variantId } : {}),
+        ...(variantLabel ? { variantLabel } : {}),
+        sku: variant?.sku || line.product.sku,
+        name: formatProductNameWithVariant(line.product.name, variantLabel),
         category: line.product.category,
+        ...(variant?.imageUrl ? { imageUrl: variant.imageUrl } : {}),
         ...(line.product.unitOfMeasure ? { unitOfMeasure: line.product.unitOfMeasure } : {}),
         quantity: line.quantity,
         unitPrice: line.effectiveUnitPriceUSD,
@@ -306,25 +318,32 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({ isOpen, onClose, initial
 
                   {cartWholesaleSummary.items.map((line) => {
                     const item = line;
+                    const lineKey = getCartLineKey(item.product.id, item.variantId);
+                    const variant = line.variant || getVariantById(item.product, item.variantId);
+                    const variantLabel = formatProductVariantLabel(variant);
+                    const maxStock = getVariantOrProductStock(item.product, item.variantId);
+                    const displayImageUrl = variant?.imageUrl || item.product.imageUrl;
                     const itemTotalBs = line.finalSubtotalUSD * settings.bcvRate;
                     const hasWholesale = line.discountPct > 0;
                     const unitInfo = getProductUnitInfo(item.product);
 
                     return (
                       <div
-                        key={item.product.id}
+                        key={lineKey}
                         className="bg-white rounded-xl border border-slate-200 p-3.5 flex gap-3 shadow-2xs"
                       >
                         <div className="w-20 h-20 rounded-lg bg-slate-100 overflow-hidden shrink-0 border border-slate-200">
                           <img
                             src={
-                              normalizeImageUrl(item.product.imageUrl) ||
+                              normalizeImageUrl(displayImageUrl) ||
                               getFallbackProductImage(item.product.name, item.product.category)
                             }
-                            alt={item.product.name}
+                            alt={formatProductNameWithVariant(item.product.name, variantLabel)}
                             className="w-full h-full object-cover"
                             referrerPolicy="no-referrer"
-                            onError={(e) => handleProductImageError(e, item.product)}
+                            onError={(e) =>
+                              handleProductImageError(e, { ...item.product, imageUrl: displayImageUrl || '' })
+                            }
                           />
                         </div>
 
@@ -335,17 +354,28 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({ isOpen, onClose, initial
                                 {item.product.name}
                               </h4>
                               <button
-                                onClick={() => removeFromCart(item.product.id)}
+                                onClick={() => removeFromCart(item.product.id, item.variantId)}
                                 className="text-slate-400 hover:text-rose-600 p-1 cursor-pointer"
                                 title="Eliminar"
                               >
                                 <Trash2 className="w-3.5 h-3.5" />
                               </button>
                             </div>
+                            {variantLabel && (
+                              <div className="flex items-center gap-1.5 text-[11px] font-semibold text-amber-800 mt-0.5">
+                                {variant?.colorHex && (
+                                  <span
+                                    className="w-2.5 h-2.5 rounded-full border border-slate-300 shrink-0"
+                                    style={{ backgroundColor: variant.colorHex }}
+                                  />
+                                )}
+                                <span>{variantLabel}</span>
+                              </div>
+                            )}
                             <span className="text-[10px] text-slate-500 font-mono">
-                              {item.product.sku} · {formatUSD(line.effectiveUnitPriceUSD)} {unitInfo.priceSuffix} ·{' '}
+                              {variant?.sku || item.product.sku} · {formatUSD(line.effectiveUnitPriceUSD)} {unitInfo.priceSuffix} ·{' '}
                               {productTracksInventory(item.product)
-                                ? `Stock: ${formatPublicStockValue(item.product.stock)} ${unitInfo.pluralShort}`
+                                ? `Stock: ${formatPublicStockValue(maxStock)} ${unitInfo.pluralShort}`
                                 : `Bajo pedido (${item.product.productionTimeLabel || DEFAULT_PRODUCTION_TIME_LABEL})`}
                               {formatProductWeight(item.product) &&
                                 ` · Peso: ${formatProductWeight(item.product)}`}
@@ -373,7 +403,9 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({ isOpen, onClose, initial
                           <div className="flex items-center justify-between mt-2 pt-1.5 border-t border-slate-100">
                             <div className="flex items-center border border-slate-200 rounded-md bg-slate-50 overflow-hidden">
                               <button
-                                onClick={() => updateCartQuantity(item.product.id, item.quantity - 1)}
+                                onClick={() =>
+                                  updateCartQuantity(item.product.id, item.quantity - 1, item.variantId)
+                                }
                                 className="p-1 text-slate-600 hover:bg-slate-200 transition-colors cursor-pointer"
                               >
                                 <Minus className="w-3 h-3" />
@@ -387,10 +419,12 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({ isOpen, onClose, initial
                                 )}
                               </span>
                               <button
-                                onClick={() => updateCartQuantity(item.product.id, item.quantity + 1)}
+                                onClick={() =>
+                                  updateCartQuantity(item.product.id, item.quantity + 1, item.variantId)
+                                }
                                 disabled={
                                   productTracksInventory(item.product) &&
-                                  item.quantity >= item.product.stock
+                                  item.quantity >= maxStock
                                 }
                                 className="p-1 text-slate-600 hover:bg-slate-200 disabled:opacity-30 transition-colors cursor-pointer"
                               >

@@ -2,6 +2,7 @@ import React, { useState, useMemo, useEffect, useRef, lazy, Suspense } from 'rea
 import { useApp } from '../../context/AppContext';
 import {
   Product,
+  ProductVariant,
   ProductCategory,
   DEFAULT_PRODUCT_CATEGORIES,
   productTracksInventory,
@@ -11,6 +12,16 @@ import {
   formatProductWeight,
   formatPublicStockValue,
 } from '../../types';
+import {
+  productHasVariants,
+  getVariantById,
+  getVariantOrProductStock,
+  getVariantEffectiveUnitPrice,
+  formatProductVariantLabel,
+  formatProductNameWithVariant,
+  getProductVariantDimensions,
+  doesProductVariantMatchQuery,
+} from '../../utils/productVariants';
 import { formatUSD, formatBs, sanitizePhone } from '../../utils/whatsapp';
 import {
   Search,
@@ -101,6 +112,7 @@ export const Storefront: React.FC<StorefrontProps> = ({ onOpenCart }) => {
   const [isAddingStoreModel, setIsAddingStoreModel] = useState(false);
   const [newStoreModelName, setNewStoreModelName] = useState('');
   const [selectedProduct, setSelectedProduct] = useState<Product | null>(null);
+  const [modalSelectedVariantId, setModalSelectedVariantId] = useState<string | null>(null);
   const [modalImageIndex, setModalImageIndex] = useState<number>(0);
   const [isImageLightboxOpen, setIsImageLightboxOpen] = useState<boolean>(false);
   const [cardImageIndices, setCardImageIndices] = useState<Record<string, number>>({});
@@ -123,6 +135,13 @@ export const Storefront: React.FC<StorefrontProps> = ({ onOpenCart }) => {
   const defaultTitleRef = useRef<string>(
     typeof document !== 'undefined' ? document.title : ''
   );
+
+  const pickDefaultVariantId = (product: Product): string | null => {
+    if (!productHasVariants(product)) return null;
+    const tracksInv = productTracksInventory(product);
+    const available = product.variants!.find((v) => !tracksInv || (Number(v.stock) || 0) > 0);
+    return (available || product.variants![0])?.id || null;
+  };
 
   const syncProductParamInUrl = (product: Product | null, mode: 'push' | 'replace' = 'push') => {
     if (typeof window === 'undefined') return;
@@ -152,8 +171,17 @@ export const Storefront: React.FC<StorefrontProps> = ({ onOpenCart }) => {
     initialQty = 1,
     syncUrl = true
   ) => {
+    const defaultVariantId = pickDefaultVariantId(product);
+    const defaultVariant = defaultVariantId ? getVariantById(product, defaultVariantId) : undefined;
+    let resolvedStartIdx = startIndex;
+    if (defaultVariant?.imageUrl) {
+      const imgs = getProductImages(product, true);
+      const matchIdx = imgs.indexOf(defaultVariant.imageUrl);
+      if (matchIdx >= 0) resolvedStartIdx = matchIdx;
+    }
     setSelectedProduct(product);
-    setModalImageIndex(startIndex);
+    setModalSelectedVariantId(defaultVariantId);
+    setModalImageIndex(resolvedStartIdx);
     setIsImageLightboxOpen(false);
     setModalOrderQty(Math.max(1, initialQty));
     if (syncUrl) {
@@ -164,6 +192,7 @@ export const Storefront: React.FC<StorefrontProps> = ({ onOpenCart }) => {
   const closeProductDetailModal = (syncUrl = true) => {
     setIsImageLightboxOpen(false);
     setSelectedProduct(null);
+    setModalSelectedVariantId(null);
     setPendingUrlProductRef(null);
     if (syncUrl) {
       syncProductParamInUrl(null, 'replace');
@@ -245,6 +274,7 @@ export const Storefront: React.FC<StorefrontProps> = ({ onOpenCart }) => {
         })();
       if (match) {
         setSelectedProduct(match);
+        setModalSelectedVariantId(pickDefaultVariantId(match));
         setModalImageIndex(0);
         setModalOrderQty(1);
       }
@@ -302,22 +332,34 @@ export const Storefront: React.FC<StorefrontProps> = ({ onOpenCart }) => {
     setTimeout(() => setCopiedStoreLink(false), 2500);
   };
 
-  const handleBuyNow = (product: Product, qty = 1) => {
+  const handleBuyNow = (product: Product, qty = 1, variantId?: string) => {
     const safeQty = Math.max(1, Math.floor(qty));
-    addToCart(product, safeQty);
+    const resolvedVariantId =
+      variantId ||
+      (productHasVariants(product) && (product.variants?.length || 0) === 1
+        ? product.variants![0].id
+        : undefined);
+    addToCart(product, safeQty, resolvedVariantId);
     onOpenCart('checkout');
   };
 
-  const handleAddToCart = (product: Product, qty = 1) => {
+  const handleAddToCart = (product: Product, qty = 1, variantId?: string) => {
     const safeQty = Math.max(1, Math.floor(qty));
-    addToCart(product, safeQty);
+    const resolvedVariantId =
+      variantId ||
+      (productHasVariants(product) && (product.variants?.length || 0) === 1
+        ? product.variants![0].id
+        : undefined);
+    const variant = getVariantById(product, resolvedVariantId);
+    const displayName = formatProductNameWithVariant(product.name, variant);
+    addToCart(product, safeQty, resolvedVariantId);
     setRecentlyAddedId(product.id);
-    setCartToast({ productName: product.name, qty: safeQty });
+    setCartToast({ productName: displayName, qty: safeQty });
     setTimeout(() => {
       setRecentlyAddedId((prev) => (prev === product.id ? null : prev));
     }, 2000);
     setTimeout(() => {
-      setCartToast((prev) => (prev?.productName === product.name ? null : prev));
+      setCartToast((prev) => (prev?.productName === displayName ? null : prev));
     }, 4000);
   };
 
@@ -342,7 +384,7 @@ export const Storefront: React.FC<StorefrontProps> = ({ onOpenCart }) => {
 
   const filteredProducts = useMemo(() => {
     const filtered = onlineProducts.filter((product) => {
-      if (productTracksInventory(product) && product.stock <= 0) return false;
+      if (productTracksInventory(product) && getVariantOrProductStock(product) <= 0) return false;
 
       if (selectedCategory !== 'all' && product.category !== selectedCategory) {
         return false;
@@ -370,7 +412,8 @@ export const Storefront: React.FC<StorefrontProps> = ({ onOpenCart }) => {
           product.sku.toLowerCase().includes(query) ||
           product.brand.toLowerCase().includes(query) ||
           product.compatibility.toLowerCase().includes(query) ||
-          modelMatch
+          modelMatch ||
+          doesProductVariantMatchQuery(product, query)
         );
       }
 
@@ -412,11 +455,14 @@ export const Storefront: React.FC<StorefrontProps> = ({ onOpenCart }) => {
     setTimeout(() => setCopiedBank(null), 2000);
   };
 
-  const handleConsultWhatsApp = (product: Product) => {
+  const handleConsultWhatsApp = (product: Product, variant?: ProductVariant) => {
     const unitInfo = getProductUnitInfo(product);
-    const bsPrice = formatBs(product.salePrice * settings.bcvRate);
+    const unitPriceUSD = getVariantEffectiveUnitPrice(product, variant);
+    const bsPrice = formatBs(unitPriceUSD * settings.bcvRate);
     const productLink = buildProductShareUrl(product, publicStoreUrl);
-    const text = `Hola *${settings.commercialName}*, estoy interesado en el repuesto *${product.name}* (Ref: ${product.sku}) por valor de ${formatUSD(product.salePrice)} ${unitInfo.priceSuffix} (${bsPrice} ${unitInfo.priceSuffix} a tasa BCV).\nLink del repuesto: ${productLink}\n¿Tienen disponibilidad inmediata para mi moto?`;
+    const displayName = formatProductNameWithVariant(product.name, variant);
+    const refSku = variant?.sku || product.sku;
+    const text = `Hola *${settings.commercialName}*, estoy interesado en el repuesto *${displayName}* (Ref: ${refSku}) por valor de ${formatUSD(unitPriceUSD)} ${unitInfo.priceSuffix} (${bsPrice} ${unitInfo.priceSuffix} a tasa BCV).\nLink del repuesto: ${productLink}\n¿Tienen disponibilidad inmediata para mi moto?`;
     const url = `https://api.whatsapp.com/send?phone=${sanitizePhone(settings.whatsapp)}&text=${encodeURIComponent(text)}`;
     window.open(url, '_blank', 'noopener,noreferrer');
   };
@@ -1020,6 +1066,9 @@ export const Storefront: React.FC<StorefrontProps> = ({ onOpenCart }) => {
               const rawCompat = (product.compatibility || '').trim();
               const compatibilityText =
                 rawCompat || (matchedModels.length > 0 ? matchedModels.join(' · ') : '');
+              const hasVariants = productHasVariants(product);
+              const hasMultipleVariants = hasVariants && (product.variants?.length || 0) > 1;
+              const variantDims = getProductVariantDimensions(product);
 
               return (
                 <article
@@ -1146,6 +1195,46 @@ export const Storefront: React.FC<StorefrontProps> = ({ onOpenCart }) => {
                           </span>
                         </p>
                       )}
+                      {hasVariants && (
+                        <div className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-slate-600 leading-snug">
+                          {variantDims.sizes.length > 0 && (
+                            <span>
+                              <span className="font-semibold text-slate-500">Tallas:</span>{' '}
+                              <span className="font-medium text-slate-800">
+                                {variantDims.sizes.slice(0, 5).join(', ')}
+                                {variantDims.sizes.length > 5
+                                  ? ` +${variantDims.sizes.length - 5}`
+                                  : ''}
+                              </span>
+                            </span>
+                          )}
+                          {variantDims.colors.length > 0 && (
+                            <span className="inline-flex items-center gap-1 flex-wrap">
+                              <span className="font-semibold text-slate-500">Colores:</span>
+                              {variantDims.colors.slice(0, 5).map((c) => (
+                                <span
+                                  key={c.name}
+                                  className="w-3 h-3 rounded-full border border-slate-300 shrink-0"
+                                  style={{ backgroundColor: c.hex || '#64748B' }}
+                                  title={c.name}
+                                />
+                              ))}
+                              {variantDims.colors.length > 5 && (
+                                <span className="text-[11px] text-slate-500">
+                                  +{variantDims.colors.length - 5}
+                                </span>
+                              )}
+                            </span>
+                          )}
+                          {variantDims.sizes.length === 0 &&
+                            variantDims.colors.length === 0 &&
+                            variantDims.summaryText && (
+                              <span className="font-medium text-slate-700">
+                                {variantDims.summaryText}
+                              </span>
+                            )}
+                        </div>
+                      )}
                     </div>
 
                     {/* Dual Pricing ($ USD and Bs.), Compact Wholesale Tiers & 2 Action Buttons */}
@@ -1254,7 +1343,7 @@ export const Storefront: React.FC<StorefrontProps> = ({ onOpenCart }) => {
                                   type="button"
                                   disabled={isWholesaleMode && !hasStockForTier}
                                   onClick={() =>
-                                    isWholesaleMode
+                                    isWholesaleMode && !hasMultipleVariants
                                       ? handleAddToCart(product, tier.minQty)
                                       : openProductDetailModal(product, activeIdx, tier.minQty)
                                   }
@@ -1316,27 +1405,47 @@ export const Storefront: React.FC<StorefrontProps> = ({ onOpenCart }) => {
                             <>
                               <button
                                 type="button"
-                                onClick={() => handleBuyNow(product, defaultBuyQty)}
+                                onClick={() =>
+                                  hasMultipleVariants
+                                    ? openProductDetailModal(product, activeIdx, defaultBuyQty)
+                                    : handleBuyNow(product, defaultBuyQty)
+                                }
                                 className="min-h-[36px] sm:min-h-[38px] w-full inline-flex items-center justify-center gap-1 py-1.5 px-1.5 sm:px-2 bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-[11px] sm:text-xs rounded-lg shadow-2xs transition-colors cursor-pointer font-display whitespace-nowrap shrink-0"
                                 title={
-                                  defaultBuyQty > 1
+                                  hasMultipleVariants
+                                    ? 'Elegir talla o color antes de comprar'
+                                    : defaultBuyQty > 1
                                     ? `Comprar ${defaultBuyQty} unidades al mayor`
                                     : 'Comprar directamente y gestionar el pago'
                                 }
                               >
                                 <CreditCard className="w-3.5 h-3.5 text-slate-950 shrink-0 hidden min-[380px]:block" />
-                                <span>{defaultBuyQty > 1 ? `Mayor (${defaultBuyQty})` : 'Comprar'}</span>
+                                <span>
+                                  {hasMultipleVariants
+                                    ? 'Elegir'
+                                    : defaultBuyQty > 1
+                                    ? `Mayor (${defaultBuyQty})`
+                                    : 'Comprar'}
+                                </span>
                               </button>
 
                               <button
                                 type="button"
-                                onClick={() => handleAddToCart(product, defaultBuyQty)}
+                                onClick={() =>
+                                  hasMultipleVariants
+                                    ? openProductDetailModal(product, activeIdx, defaultBuyQty)
+                                    : handleAddToCart(product, defaultBuyQty)
+                                }
                                 className={`min-h-[36px] sm:min-h-[38px] w-full inline-flex items-center justify-center gap-1 py-1.5 px-1.5 sm:px-2 border rounded-lg font-semibold text-[11px] sm:text-xs transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
                                   recentlyAddedId === product.id
                                     ? 'bg-emerald-50 border-emerald-400 text-emerald-800 font-bold'
                                     : 'bg-slate-900 hover:bg-slate-800 text-white border-transparent'
                                 }`}
-                                title="Agregar este repuesto a tu carrito"
+                                title={
+                                  hasMultipleVariants
+                                    ? 'Elegir talla o color antes de agregar'
+                                    : 'Agregar este repuesto a tu carrito'
+                                }
                               >
                                 {recentlyAddedId === product.id ? (
                                   <>
@@ -1346,7 +1455,13 @@ export const Storefront: React.FC<StorefrontProps> = ({ onOpenCart }) => {
                                 ) : (
                                   <>
                                     <ShoppingCart className="w-3.5 h-3.5 text-slate-200 shrink-0 hidden min-[380px]:block" />
-                                    <span>{defaultBuyQty > 1 ? `+${defaultBuyQty} Carrito` : 'Al carrito'}</span>
+                                    <span>
+                                      {hasMultipleVariants
+                                        ? 'Opciones'
+                                        : defaultBuyQty > 1
+                                        ? `+${defaultBuyQty} Carrito`
+                                        : 'Al carrito'}
+                                    </span>
                                   </>
                                 )}
                               </button>
@@ -1717,20 +1832,85 @@ export const Storefront: React.FC<StorefrontProps> = ({ onOpenCart }) => {
                 {(() => {
                   const modalWholesale = getProductWholesaleDisplayTiers(selectedProduct);
                   const selectedUnitInfo = getProductUnitInfo(selectedProduct);
-                  const maxAllowedStock = productTracksInventory(selectedProduct)
-                    ? Math.max(1, selectedProduct.stock)
-                    : 9999;
+                  const hasVariants = productHasVariants(selectedProduct);
+                  const variants = selectedProduct.variants || [];
+                  const activeVariant = hasVariants
+                    ? getVariantById(selectedProduct, modalSelectedVariantId || undefined) ||
+                      variants[0]
+                    : undefined;
+                  const activeVariantLabel = formatProductVariantLabel(activeVariant);
+                  const variantDims = getProductVariantDimensions(selectedProduct);
+                  const tracksInv = productTracksInventory(selectedProduct);
+                  const effectiveStock = getVariantOrProductStock(selectedProduct, activeVariant?.id);
+                  const maxAllowedStock = tracksInv ? Math.max(1, effectiveStock) : 9999;
                   const safeQty = Math.min(maxAllowedStock, Math.max(1, modalOrderQty));
-                  const unlockedModalTiers = modalWholesale.tiers.filter(
+
+                  const baseUnitPriceUSD = getVariantEffectiveUnitPrice(
+                    selectedProduct,
+                    activeVariant
+                  );
+                  const computedModalTiers = modalWholesale.tiers.map((tier) => ({
+                    ...tier,
+                    unitPriceUSD:
+                      Math.round(baseUnitPriceUSD * (1 - tier.discountPct / 100) * 100) / 100,
+                  }));
+                  const unlockedModalTiers = computedModalTiers.filter(
                     (t) => safeQty >= t.minQty
                   );
                   const activeModalTier =
                     unlockedModalTiers[unlockedModalTiers.length - 1] || null;
                   const effectiveModalUnitUSD = activeModalTier
                     ? activeModalTier.unitPriceUSD
-                    : selectedProduct.salePrice;
+                    : baseUnitPriceUSD;
                   const effectiveModalLineUSD =
                     Math.round(effectiveModalUnitUSD * safeQty * 100) / 100;
+
+                  const syncModalVariantSelection = (nextVariant: ProductVariant) => {
+                    setModalSelectedVariantId(nextVariant.id);
+                    if (nextVariant.imageUrl) {
+                      const imgs = getProductImages(selectedProduct, true);
+                      const imgIdx = imgs.indexOf(nextVariant.imageUrl);
+                      if (imgIdx >= 0) setModalImageIndex(imgIdx);
+                    }
+                  };
+
+                  const handleSelectVariantSize = (sizeVal: string) => {
+                    const matchingSize = variants.filter(
+                      (v) => (v.size || '').trim().toLowerCase() === sizeVal.trim().toLowerCase()
+                    );
+                    if (matchingSize.length === 0) return;
+                    const activeColor = (activeVariant?.color || '').trim().toLowerCase();
+                    const exactCombo = activeColor
+                      ? matchingSize.find(
+                          (v) => (v.color || '').trim().toLowerCase() === activeColor
+                        )
+                      : undefined;
+                    const nextVariant =
+                      (exactCombo && (!tracksInv || exactCombo.stock > 0) ? exactCombo : undefined) ||
+                      matchingSize.find((v) => !tracksInv || (Number(v.stock) || 0) > 0) ||
+                      exactCombo ||
+                      matchingSize[0];
+                    if (nextVariant) syncModalVariantSelection(nextVariant);
+                  };
+
+                  const handleSelectVariantColor = (colorVal: string) => {
+                    const matchingColor = variants.filter(
+                      (v) => (v.color || '').trim().toLowerCase() === colorVal.trim().toLowerCase()
+                    );
+                    if (matchingColor.length === 0) return;
+                    const activeSize = (activeVariant?.size || '').trim().toLowerCase();
+                    const exactCombo = activeSize
+                      ? matchingColor.find(
+                          (v) => (v.size || '').trim().toLowerCase() === activeSize
+                        )
+                      : undefined;
+                    const nextVariant =
+                      (exactCombo && (!tracksInv || exactCombo.stock > 0) ? exactCombo : undefined) ||
+                      matchingColor.find((v) => !tracksInv || (Number(v.stock) || 0) > 0) ||
+                      exactCombo ||
+                      matchingColor[0];
+                    if (nextVariant) syncModalVariantSelection(nextVariant);
+                  };
 
                   return (
                     <div className="lg:col-span-5 flex flex-col justify-between">
@@ -1750,7 +1930,7 @@ export const Storefront: React.FC<StorefrontProps> = ({ onOpenCart }) => {
                             </span>
                             {activeModalTier && (
                               <span className="text-sm font-mono tabular-nums text-slate-400 line-through">
-                                {formatUSD(selectedProduct.salePrice)}
+                                {formatUSD(baseUnitPriceUSD)}
                               </span>
                             )}
                           </div>
@@ -1764,6 +1944,146 @@ export const Storefront: React.FC<StorefrontProps> = ({ onOpenCart }) => {
                             </span>
                           </span>
                         </div>
+
+                        {hasVariants && (
+                          <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3 space-y-3">
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="text-[11px] font-bold uppercase tracking-wider text-slate-600">
+                                Elige tu Variante
+                              </span>
+                              <span className="text-xs font-bold text-slate-900">
+                                {activeVariantLabel || activeVariant?.sku}
+                              </span>
+                            </div>
+
+                            {variantDims.sizes.length > 0 && (
+                              <div className="space-y-1.5">
+                                <span className="text-[11px] font-semibold text-slate-500 block">
+                                  Talla:{' '}
+                                  <strong className="text-slate-900">
+                                    {activeVariant?.size || '—'}
+                                  </strong>
+                                </span>
+                                <div className="flex flex-wrap gap-1.5">
+                                  {variantDims.sizes.map((sz) => {
+                                    const isSelected =
+                                      (activeVariant?.size || '').trim().toLowerCase() ===
+                                      sz.trim().toLowerCase();
+                                    const sizeHasStock =
+                                      !tracksInv ||
+                                      variants.some(
+                                        (v) =>
+                                          (v.size || '').trim().toLowerCase() ===
+                                            sz.trim().toLowerCase() && (Number(v.stock) || 0) > 0
+                                      );
+                                    return (
+                                      <button
+                                        key={sz}
+                                        type="button"
+                                        onClick={() => handleSelectVariantSize(sz)}
+                                        className={`px-3 py-1.5 rounded-lg text-xs font-bold border transition-all cursor-pointer ${
+                                          isSelected
+                                            ? 'bg-slate-900 text-white border-slate-900 ring-2 ring-amber-400/70'
+                                            : sizeHasStock
+                                            ? 'bg-white text-slate-800 border-slate-300 hover:border-amber-500'
+                                            : 'bg-slate-100 text-slate-400 border-slate-200 line-through'
+                                        }`}
+                                      >
+                                        {sz}
+                                      </button>
+                                    );
+                                  })}
+                                </div>
+                              </div>
+                            )}
+
+                            {variantDims.colors.length > 0 && (
+                              <div className="space-y-1.5">
+                                <span className="text-[11px] font-semibold text-slate-500 block">
+                                  Color:{' '}
+                                  <strong className="text-slate-900">
+                                    {activeVariant?.color || '—'}
+                                  </strong>
+                                </span>
+                                <div className="flex flex-wrap gap-1.5">
+                                  {variantDims.colors.map((c) => {
+                                    const isSelected =
+                                      (activeVariant?.color || '').trim().toLowerCase() ===
+                                      c.name.trim().toLowerCase();
+                                    const activeSize = (activeVariant?.size || '').trim().toLowerCase();
+                                    const colorHasStock =
+                                      !tracksInv ||
+                                      variants.some(
+                                        (v) =>
+                                          (v.color || '').trim().toLowerCase() ===
+                                            c.name.trim().toLowerCase() &&
+                                          (!activeSize ||
+                                            (v.size || '').trim().toLowerCase() === activeSize) &&
+                                          (Number(v.stock) || 0) > 0
+                                      ) ||
+                                      variants.some(
+                                        (v) =>
+                                          (v.color || '').trim().toLowerCase() ===
+                                            c.name.trim().toLowerCase() &&
+                                          (Number(v.stock) || 0) > 0
+                                      );
+                                    return (
+                                      <button
+                                        key={c.name}
+                                        type="button"
+                                        onClick={() => handleSelectVariantColor(c.name)}
+                                        className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-semibold border transition-all cursor-pointer ${
+                                          isSelected
+                                            ? 'bg-slate-900 text-white border-slate-900 ring-2 ring-amber-400/70'
+                                            : colorHasStock
+                                            ? 'bg-white text-slate-800 border-slate-300 hover:border-amber-500'
+                                            : 'bg-slate-100 text-slate-400 border-slate-200 opacity-75'
+                                        }`}
+                                      >
+                                        <span
+                                          className="w-3.5 h-3.5 rounded-full border border-slate-300 shrink-0"
+                                          style={{ backgroundColor: c.hex || '#64748B' }}
+                                        />
+                                        <span>{c.name}</span>
+                                      </button>
+                                    );
+                                  })}
+                                </div>
+                              </div>
+                            )}
+
+                            {variantDims.sizes.length === 0 && variantDims.colors.length === 0 && (
+                              <div className="flex flex-wrap gap-1.5">
+                                {variants.map((v) => {
+                                  const isSelected = activeVariant?.id === v.id;
+                                  const vAvail = !tracksInv || (Number(v.stock) || 0) > 0;
+                                  return (
+                                    <button
+                                      key={v.id}
+                                      type="button"
+                                      onClick={() => syncModalVariantSelection(v)}
+                                      className={`px-3 py-1.5 rounded-lg text-xs font-semibold border transition-all cursor-pointer ${
+                                        isSelected
+                                          ? 'bg-slate-900 text-white border-slate-900 ring-2 ring-amber-400/70'
+                                          : vAvail
+                                          ? 'bg-white text-slate-800 border-slate-300 hover:border-amber-500'
+                                          : 'bg-slate-100 text-slate-400 border-slate-200 line-through'
+                                      }`}
+                                    >
+                                      {formatProductVariantLabel(v) || v.sku || 'Opción'}
+                                    </button>
+                                  );
+                                })}
+                              </div>
+                            )}
+
+                            {activeVariant?.sku && (
+                              <p className="text-[11px] font-mono text-slate-500">
+                                Código de variante: <strong className="text-slate-700">{activeVariant.sku}</strong>
+                              </p>
+                            )}
+                          </div>
+                        )}
 
                         {modalWholesale.hasWholesale && (
                           <div className="rounded-xl border border-emerald-200 bg-emerald-50/60 p-3 space-y-2">
@@ -1790,11 +2110,10 @@ export const Storefront: React.FC<StorefrontProps> = ({ onOpenCart }) => {
                                   </tr>
                                 </thead>
                                 <tbody className="divide-y divide-slate-100 font-mono tabular-nums">
-                                  {modalWholesale.tiers.map((tier) => {
+                                  {computedModalTiers.map((tier) => {
                                     const isCurrent = activeModalTier?.minQty === tier.minQty;
                                     const canSelectTier =
-                                      !productTracksInventory(selectedProduct) ||
-                                      selectedProduct.stock >= tier.minQty;
+                                      !tracksInv || effectiveStock >= tier.minQty;
                                     return (
                                       <tr
                                         key={tier.minQty}
@@ -1835,18 +2154,20 @@ export const Storefront: React.FC<StorefrontProps> = ({ onOpenCart }) => {
 
                         <div>
                           <span className="text-xs font-semibold text-slate-500 uppercase block">
-                            {productTracksInventory(selectedProduct)
-                              ? 'Disponibilidad en Almacén'
+                            {tracksInv
+                              ? hasVariants && activeVariantLabel
+                                ? `Disponibilidad (${activeVariantLabel})`
+                                : 'Disponibilidad en Almacén'
                               : 'Fabricación Propia bajo Pedido'}
                           </span>
-                          {productTracksInventory(selectedProduct) ? (
-                            selectedProduct.stock > 0 ? (
+                          {tracksInv ? (
+                            effectiveStock > 0 ? (
                               <div className="flex items-center gap-1.5 text-emerald-600 font-semibold text-xs mt-0.5">
                                 <CheckCircle2 className="w-4 h-4" />
                                 <span>
-                                  {formatPublicStockValue(selectedProduct.stock)}{' '}
+                                  {formatPublicStockValue(effectiveStock)}{' '}
                                   {selectedUnitInfo.isDefaultUnit
-                                    ? selectedProduct.stock === 1
+                                    ? effectiveStock === 1
                                       ? 'unidad'
                                       : 'unidades'
                                     : selectedUnitInfo.pluralShort}{' '}
@@ -1855,7 +2176,9 @@ export const Storefront: React.FC<StorefrontProps> = ({ onOpenCart }) => {
                               </div>
                             ) : (
                               <div className="mt-1 rounded-lg bg-rose-50 border border-rose-200 px-2.5 py-2 text-xs font-semibold text-rose-800">
-                                Agotado temporalmente en almacén. Consúltanos por WhatsApp para fecha de reposición.
+                                {hasVariants && activeVariantLabel
+                                  ? `La variante ${activeVariantLabel} está agotada temporalmente. Selecciona otra talla o color, o consúltanos por WhatsApp.`
+                                  : 'Agotado temporalmente en almacén. Consúltanos por WhatsApp para fecha de reposición.'}
                               </div>
                             )
                           ) : (
@@ -1936,7 +2259,7 @@ export const Storefront: React.FC<StorefrontProps> = ({ onOpenCart }) => {
 
                       <div className="mt-5 pt-4 border-t border-slate-200 flex flex-col gap-2.5">
                         <MercadoLibreTrustBadge settings={settings} variant="compact" />
-                        {(!productTracksInventory(selectedProduct) || selectedProduct.stock > 0) && (
+                        {(!tracksInv || effectiveStock > 0) && (
                           <>
                             {/* Quantity Selector */}
                             <div className="flex flex-wrap items-center justify-between gap-2 bg-slate-50 rounded-xl border border-slate-200 px-3 py-2">
@@ -1993,7 +2316,7 @@ export const Storefront: React.FC<StorefrontProps> = ({ onOpenCart }) => {
                             <div className="grid grid-cols-2 gap-2">
                               <button
                                 onClick={() => {
-                                  handleBuyNow(selectedProduct, safeQty);
+                                  handleBuyNow(selectedProduct, safeQty, activeVariant?.id);
                                   closeProductDetailModal();
                                 }}
                                 className="py-2.5 px-3 bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-xs rounded-xl transition-all flex items-center justify-center gap-1.5 cursor-pointer shadow-xs font-display"
@@ -2007,7 +2330,9 @@ export const Storefront: React.FC<StorefrontProps> = ({ onOpenCart }) => {
                               </button>
 
                               <button
-                                onClick={() => handleAddToCart(selectedProduct, safeQty)}
+                                onClick={() =>
+                                  handleAddToCart(selectedProduct, safeQty, activeVariant?.id)
+                                }
                                 className={`py-2.5 px-3 border rounded-xl font-semibold text-xs transition-all flex items-center justify-center gap-1.5 cursor-pointer ${
                                   recentlyAddedId === selectedProduct.id
                                     ? 'bg-emerald-50 border-emerald-400 text-emerald-800 font-bold'
@@ -2033,7 +2358,7 @@ export const Storefront: React.FC<StorefrontProps> = ({ onOpenCart }) => {
                         <div className="grid grid-cols-2 gap-2">
                           <button
                             type="button"
-                            onClick={() => handleConsultWhatsApp(selectedProduct)}
+                            onClick={() => handleConsultWhatsApp(selectedProduct, activeVariant)}
                             className="py-2 px-2.5 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 font-semibold text-xs rounded-xl transition-colors flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap"
                           >
                             <Phone className="w-3.5 h-3.5 text-emerald-600 shrink-0" />

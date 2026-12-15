@@ -3,6 +3,7 @@ import { useApp } from '../../context/AppContext';
 import {
   Product,
   ProductCategory,
+  ProductVariant,
   WholesaleDiscountTier,
   productTracksInventory,
   DEFAULT_PRODUCTION_TIME_LABEL,
@@ -55,6 +56,8 @@ import {
   Percent,
   Ruler,
   Scale,
+  Layers,
+  Palette,
 } from 'lucide-react';
 import {
   normalizeImageUrl,
@@ -84,6 +87,17 @@ import {
   SUGGESTED_WHOLESALE_TIERS,
 } from '../../utils/wholesalePricing';
 import { buildProductShareUrl, copyTextToClipboard } from '../../utils/productLinks';
+import {
+  VARIANT_SIZE_PRESETS,
+  VARIANT_COLOR_PRESETS,
+  guessColorHex,
+  createVariantId,
+  normalizeProductVariants,
+  productHasVariants,
+  computeTotalVariantStock,
+  getProductVariantDimensions,
+  doesProductVariantMatchQuery,
+} from '../../utils/productVariants';
 
 export const InventoryView: React.FC = () => {
   const {
@@ -177,6 +191,8 @@ export const InventoryView: React.FC = () => {
     imageUrl: '',
     imageUrls: [] as string[],
     wholesaleTiers: [] as WholesaleDiscountTier[],
+    hasVariants: false,
+    variants: [] as ProductVariant[],
   };
   const [formData, setFormData] = useState(initialFormState);
   const [newPhotoUrlInput, setNewPhotoUrlInput] = useState('');
@@ -185,6 +201,23 @@ export const InventoryView: React.FC = () => {
   const [targetProfitInput, setTargetProfitInput] = useState<string>('30');
   const [isAddingCategory, setIsAddingCategory] = useState(false);
   const [newCategoryName, setNewCategoryName] = useState('');
+
+  // Variant matrix quick-generator state (used inside Add/Edit modal when hasVariants is enabled)
+  const [variantDraftSizes, setVariantDraftSizes] = useState<string[]>([]);
+  const [variantCustomSizeInput, setVariantCustomSizeInput] = useState('');
+  const [variantDraftColors, setVariantDraftColors] = useState<Array<{ name: string; hex: string }>>([]);
+  const [variantCustomColorInput, setVariantCustomColorInput] = useState('');
+  const [variantCustomColorHex, setVariantCustomColorHex] = useState('#111827');
+  const [variantMatrixDefaultStock, setVariantMatrixDefaultStock] = useState<number>(1);
+
+  const resetVariantBuilderDrafts = () => {
+    setVariantDraftSizes([]);
+    setVariantCustomSizeInput('');
+    setVariantDraftColors([]);
+    setVariantCustomColorInput('');
+    setVariantCustomColorHex('#111827');
+    setVariantMatrixDefaultStock(1);
+  };
 
   const [sortOrder, setSortOrder] = useState<'asc' | 'desc'>('asc');
 
@@ -217,7 +250,8 @@ export const InventoryView: React.FC = () => {
           (p.warehouseLocation && p.warehouseLocation.toLowerCase().includes(q)) ||
           p.brand.toLowerCase().includes(q) ||
           p.compatibility.toLowerCase().includes(q) ||
-          modelMatch
+          modelMatch ||
+          doesProductVariantMatchQuery(p, q)
         );
       }
 
@@ -399,9 +433,13 @@ export const InventoryView: React.FC = () => {
     setNewPhotoUrlInput('');
     setSyncBsWithGap(false);
     setTargetProfitInput(String(product.targetProfitPct ?? 30));
+    resetVariantBuilderDrafts();
     const existingImages = getProductImages(product, false);
     const rawUnit = (product.unitOfMeasure || '').trim();
     const isPresetUnit = isPresetUnitOfMeasure(rawUnit);
+    const normalizedExistingVariants = productHasVariants(product)
+      ? normalizeProductVariants(product.variants)
+      : [];
     setFormData({
       sku: product.sku,
       barcode: product.barcode || '',
@@ -414,7 +452,10 @@ export const InventoryView: React.FC = () => {
       targetProfitPct: product.targetProfitPct ?? 30,
       unitOfMeasure: isPresetUnit ? (rawUnit.toUpperCase() || 'UNIDAD') : 'CUSTOM',
       customUnitOfMeasure: isPresetUnit ? '' : rawUnit,
-      stock: product.stock,
+      stock:
+        normalizedExistingVariants.length > 0 && productTracksInventory(product)
+          ? computeTotalVariantStock(normalizedExistingVariants)
+          : product.stock,
       minStock: product.minStock,
       tracksInventory: productTracksInventory(product),
       productionTimeLabel: product.productionTimeLabel || DEFAULT_PRODUCTION_TIME_LABEL,
@@ -431,6 +472,8 @@ export const InventoryView: React.FC = () => {
       imageUrl: existingImages[0] || '',
       imageUrls: existingImages,
       wholesaleTiers: normalizeWholesaleTiers(product.wholesaleTiers),
+      hasVariants: normalizedExistingVariants.length > 0,
+      variants: normalizedExistingVariants,
     });
   };
 
@@ -885,6 +928,23 @@ export const InventoryView: React.FC = () => {
         ? formData.customUnitOfMeasure.trim() || 'UNIDAD'
         : formData.unitOfMeasure || 'UNIDAD';
 
+    const normalizedVariants = formData.hasVariants
+      ? normalizeProductVariants(formData.variants)
+      : [];
+    if (formData.hasVariants && normalizedVariants.length === 0) {
+      setFormError(
+        'Activaste "Variantes (Tallas / Colores)", pero no hay ninguna variante válida. Agrega al menos una talla o color, o desactiva la opción.'
+      );
+      return;
+    }
+
+    const hasValidVariants = Boolean(formData.hasVariants && normalizedVariants.length > 0);
+    const resolvedStock = !formData.tracksInventory
+      ? 0
+      : hasValidVariants
+      ? computeTotalVariantStock(normalizedVariants)
+      : Math.max(0, Number(formData.stock) || 0);
+
     const payloadToSave: Omit<Product, 'id'> = {
       sku: trimmedSku,
       barcode: sanitizedBarcode,
@@ -907,7 +967,7 @@ export const InventoryView: React.FC = () => {
       productionTimeNote: !formData.tracksInventory
         ? (formData.productionTimeNote || '').trim() || DEFAULT_PRODUCTION_TIME_NOTE
         : undefined,
-      stock: formData.tracksInventory ? Math.max(0, Number(formData.stock) || 0) : 0,
+      stock: resolvedStock,
       minStock: formData.tracksInventory ? Math.max(0, Number(formData.minStock) || 0) : 0,
       brand: formData.brand,
       compatibility: formData.compatibility,
@@ -921,6 +981,8 @@ export const InventoryView: React.FC = () => {
       imageUrl: finalImageUrl,
       imageUrls: finalImageUrls,
       wholesaleTiers: normalizeWholesaleTiers(formData.wholesaleTiers),
+      hasVariants: hasValidVariants,
+      variants: hasValidVariants ? normalizedVariants : [],
     };
 
     if (editingProduct) {
@@ -934,6 +996,7 @@ export const InventoryView: React.FC = () => {
     }
 
     setFormData(initialFormState);
+    resetVariantBuilderDrafts();
     setNewPhotoUrlInput('');
     setIsAddingCategory(false);
     setNewCategoryName('');
@@ -1053,6 +1116,7 @@ export const InventoryView: React.FC = () => {
           <button
             onClick={() => {
               setFormData(initialFormState);
+              resetVariantBuilderDrafts();
               setSyncBsWithGap(true);
               setTargetProfitInput('30');
               setFormError(null);
@@ -1580,6 +1644,36 @@ export const InventoryView: React.FC = () => {
                           </p>
                         )}
 
+                        {productHasVariants(product) && (() => {
+                          const vDims = getProductVariantDimensions(product);
+                          return (
+                            <button
+                              type="button"
+                              onClick={() => handleStartEdit(product)}
+                              className="text-left text-[11px] text-slate-600 hover:text-amber-800 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 leading-snug cursor-pointer"
+                              title="Editar variantes (tallas, colores y stock)"
+                            >
+                              <Layers className="w-3 h-3 text-amber-600 shrink-0" />
+                              <span className="font-semibold text-slate-800">
+                                {vDims.totalCount} {vDims.totalCount === 1 ? 'variante' : 'variantes'}:
+                              </span>
+                              {vDims.summaryText && <span>{vDims.summaryText}</span>}
+                              {vDims.colors.length > 0 && (
+                                <span className="inline-flex items-center gap-1">
+                                  {vDims.colors.slice(0, 6).map((c) => (
+                                    <span
+                                      key={c.name}
+                                      className="w-2.5 h-2.5 rounded-full border border-slate-300 inline-block"
+                                      style={{ backgroundColor: c.hex || '#64748B' }}
+                                      title={c.name}
+                                    />
+                                  ))}
+                                </span>
+                              )}
+                            </button>
+                          );
+                        })()}
+
                         {/* Photo Quick Upload + Specialized Bike Models */}
                         <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
                           <label
@@ -1724,41 +1818,64 @@ export const InventoryView: React.FC = () => {
                       {/* Stock Stepper OR Made-to-Order Status + Visibility */}
                       <div className="flex items-center lg:flex-col lg:items-end gap-1.5">
                         {tracksInv ? (
-                          <div className="inline-flex items-center border border-slate-200 rounded-lg bg-slate-50 overflow-hidden">
+                          productHasVariants(product) ? (
                             <button
                               type="button"
-                              onClick={() => adjustStock(product.id, -1)}
-                              className="px-2 py-1 hover:bg-slate-200 text-slate-700 font-bold cursor-pointer"
-                              title="Restar 1"
-                            >
-                              -
-                            </button>
-                            <span
-                              className={`px-2 py-1 font-mono font-bold text-xs tabular-nums ${
+                              onClick={() => handleStartEdit(product)}
+                              className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-xs font-mono font-bold transition-colors cursor-pointer tabular-nums ${
                                 isOutOfStock
-                                  ? 'text-rose-600 bg-rose-50'
+                                  ? 'text-rose-700 bg-rose-50 border-rose-200 hover:bg-rose-100'
                                   : isLowStock
-                                  ? 'text-amber-700 bg-amber-50'
-                                  : 'text-slate-900'
+                                  ? 'text-amber-800 bg-amber-50 border-amber-200 hover:bg-amber-100'
+                                  : 'text-slate-900 bg-slate-50 border-slate-200 hover:bg-amber-50 hover:border-amber-300'
                               }`}
-                              title={`Existencia en ${unitInfo.label.toLowerCase()}`}
+                              title="Gestionar existencias por talla o color"
                             >
-                              {product.stock}
-                              {!unitInfo.isDefaultUnit && (
-                                <span className="text-[10px] font-semibold text-slate-500 ml-0.5">
-                                  {unitInfo.pluralShort}
-                                </span>
-                              )}
-                            </span>
-                            <button
-                              type="button"
-                              onClick={() => adjustStock(product.id, 1)}
-                              className="px-2 py-1 hover:bg-slate-200 text-slate-700 font-bold cursor-pointer"
-                              title="Sumar 1"
-                            >
-                              +
+                              <Layers className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+                              <span>
+                                {product.stock} {unitInfo.isDefaultUnit ? 'uds' : unitInfo.pluralShort}
+                              </span>
+                              <span className="font-sans text-[10px] font-semibold text-slate-500">
+                                ({product.variants!.length} var.)
+                              </span>
                             </button>
-                          </div>
+                          ) : (
+                            <div className="inline-flex items-center border border-slate-200 rounded-lg bg-slate-50 overflow-hidden">
+                              <button
+                                type="button"
+                                onClick={() => adjustStock(product.id, -1)}
+                                className="px-2 py-1 hover:bg-slate-200 text-slate-700 font-bold cursor-pointer"
+                                title="Restar 1"
+                              >
+                                -
+                              </button>
+                              <span
+                                className={`px-2 py-1 font-mono font-bold text-xs tabular-nums ${
+                                  isOutOfStock
+                                    ? 'text-rose-600 bg-rose-50'
+                                    : isLowStock
+                                    ? 'text-amber-700 bg-amber-50'
+                                    : 'text-slate-900'
+                                }`}
+                                title={`Existencia en ${unitInfo.label.toLowerCase()}`}
+                              >
+                                {product.stock}
+                                {!unitInfo.isDefaultUnit && (
+                                  <span className="text-[10px] font-semibold text-slate-500 ml-0.5">
+                                    {unitInfo.pluralShort}
+                                  </span>
+                                )}
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => adjustStock(product.id, 1)}
+                                className="px-2 py-1 hover:bg-slate-200 text-slate-700 font-bold cursor-pointer"
+                                title="Sumar 1"
+                              >
+                                +
+                              </button>
+                            </div>
+                          )
                         ) : (
                           <div
                             className="text-left lg:text-right"
@@ -1766,6 +1883,7 @@ export const InventoryView: React.FC = () => {
                           >
                             <span className="block text-[11px] font-bold text-indigo-800">
                               Sin inventario · Bajo pedido
+                              {productHasVariants(product) ? ` (${product.variants!.length} var.)` : ''}
                             </span>
                             <span className="inline-flex items-center gap-1 text-[10px] font-medium text-amber-800">
                               <Clock className="w-3 h-3 shrink-0" />
@@ -2759,15 +2877,26 @@ export const InventoryView: React.FC = () => {
                           ).pluralShort
                         }) *
                       </label>
-                      <input
-                        type="number"
-                        min={0}
-                        step="any"
-                        required
-                        value={formData.stock}
-                        onChange={(e) => setFormData({ ...formData, stock: Number(e.target.value) })}
-                        className="w-full p-2.5 rounded-lg border border-slate-200 bg-slate-50 focus:bg-white font-mono"
-                      />
+                      {formData.hasVariants && formData.variants.length > 0 ? (
+                        <div className="p-2.5 rounded-lg border border-amber-200 bg-amber-50/70 flex items-center justify-between gap-2">
+                          <span className="font-mono font-extrabold text-sm text-slate-900 tabular-nums">
+                            {computeTotalVariantStock(formData.variants)}
+                          </span>
+                          <span className="text-[10px] font-semibold text-amber-900">
+                            Suma automática de {formData.variants.length} variantes
+                          </span>
+                        </div>
+                      ) : (
+                        <input
+                          type="number"
+                          min={0}
+                          step="any"
+                          required
+                          value={formData.stock}
+                          onChange={(e) => setFormData({ ...formData, stock: Number(e.target.value) })}
+                          className="w-full p-2.5 rounded-lg border border-slate-200 bg-slate-50 focus:bg-white font-mono"
+                        />
+                      )}
                     </div>
 
                     <div>
@@ -2858,6 +2987,706 @@ export const InventoryView: React.FC = () => {
                         className="w-full p-2.5 rounded-lg border border-amber-300 bg-white focus:outline-hidden focus:border-amber-500 text-xs text-slate-800"
                       />
                     </div>
+                  </div>
+                )}
+              </div>
+
+              {/* Variantes del Artículo (Tallas, Colores, Opciones — Opcional) */}
+              <div className="bg-white rounded-xl border border-slate-200 p-4 space-y-3.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <label className="font-bold text-slate-800 text-xs flex items-center gap-1.5">
+                      <Layers className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+                      <span>Variantes del Artículo (Tallas, Colores, etc.)</span>
+                    </label>
+                    <p className="text-[11px] text-slate-500 mt-0.5">
+                      Actívalo solo si este artículo viene en distintas tallas o colores (ej. cascos, guantes, chaquetas, forros).
+                    </p>
+                  </div>
+                  <div className="inline-flex items-center rounded-lg border border-slate-200 bg-slate-100 p-0.5 text-[11px] font-bold">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setFormData((prev) => ({
+                          ...prev,
+                          hasVariants: false,
+                        }))
+                      }
+                      className={`px-2.5 py-1 rounded-md transition-colors cursor-pointer ${
+                        !formData.hasVariants
+                          ? 'bg-slate-900 text-white shadow-2xs'
+                          : 'text-slate-600 hover:text-slate-900'
+                      }`}
+                    >
+                      Sin variantes
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setFormData((prev) => ({
+                          ...prev,
+                          hasVariants: true,
+                          variants:
+                            prev.variants.length > 0
+                              ? prev.variants
+                              : [
+                                  {
+                                    id: createVariantId('Única', 'Negro', undefined, 'init'),
+                                    size: '',
+                                    color: '',
+                                    stock: prev.tracksInventory ? Math.max(0, Number(prev.stock) || 0) : 0,
+                                  },
+                                ],
+                        }))
+                      }
+                      className={`px-2.5 py-1 rounded-md transition-colors cursor-pointer ${
+                        formData.hasVariants
+                          ? 'bg-amber-500 text-slate-950 shadow-2xs'
+                          : 'text-slate-600 hover:text-slate-900'
+                      }`}
+                    >
+                      Tiene tallas / colores
+                    </button>
+                  </div>
+                </div>
+
+                {formData.hasVariants && (
+                  <div className="space-y-3 pt-1">
+                    {/* Generador rápido por Tallas y Colores */}
+                    <div className="rounded-xl bg-slate-50 border border-slate-200 p-3 space-y-3">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[11px] font-bold text-slate-800 flex items-center gap-1.5">
+                          <Sparkles className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+                          <span>Generador rápido de combinaciones (Tallas × Colores)</span>
+                        </span>
+                        {(variantDraftSizes.length > 0 || variantDraftColors.length > 0) && (
+                          <button
+                            type="button"
+                            onClick={resetVariantBuilderDrafts}
+                            className="text-[10px] font-semibold text-slate-500 hover:text-slate-800 cursor-pointer"
+                          >
+                            Limpiar selección
+                          </button>
+                        )}
+                      </div>
+
+                      {/* Tallas rápidas */}
+                      <div className="space-y-1.5">
+                        <span className="block text-[10px] font-bold uppercase tracking-wider text-slate-500">
+                          1. Selecciona Tallas (opcional)
+                        </span>
+                        <div className="space-y-1">
+                          {VARIANT_SIZE_PRESETS.map((grp) => (
+                            <div key={grp.group} className="flex flex-wrap items-center gap-1">
+                              <span className="text-[10px] text-slate-500 mr-1">{grp.group}:</span>
+                              {grp.sizes.map((sz) => {
+                                const isSel = variantDraftSizes.some(
+                                  (s) => s.toLowerCase() === sz.toLowerCase()
+                                );
+                                return (
+                                  <button
+                                    key={sz}
+                                    type="button"
+                                    onClick={() =>
+                                      setVariantDraftSizes((prev) =>
+                                        isSel
+                                          ? prev.filter((s) => s.toLowerCase() !== sz.toLowerCase())
+                                          : [...prev, sz]
+                                      )
+                                    }
+                                    className={`px-2 py-0.5 rounded border text-[11px] font-mono font-bold transition-colors cursor-pointer ${
+                                      isSel
+                                        ? 'bg-slate-900 text-amber-400 border-slate-900'
+                                        : 'bg-white text-slate-700 border-slate-200 hover:border-slate-400'
+                                    }`}
+                                  >
+                                    {sz}
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          ))}
+                        </div>
+                        <div className="flex items-center gap-1.5 pt-0.5">
+                          <input
+                            type="text"
+                            value={variantCustomSizeInput}
+                            onChange={(e) => setVariantCustomSizeInput(e.target.value)}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter') {
+                                e.preventDefault();
+                                const clean = variantCustomSizeInput.trim();
+                                if (
+                                  clean &&
+                                  !variantDraftSizes.some(
+                                    (s) => s.toLowerCase() === clean.toLowerCase()
+                                  )
+                                ) {
+                                  setVariantDraftSizes((prev) => [...prev, clean]);
+                                }
+                                setVariantCustomSizeInput('');
+                              }
+                            }}
+                            placeholder="Otra talla o medida (ej. 58-60cm, Estándar)..."
+                            className="flex-1 px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white text-xs"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const clean = variantCustomSizeInput.trim();
+                              if (
+                                clean &&
+                                !variantDraftSizes.some(
+                                  (s) => s.toLowerCase() === clean.toLowerCase()
+                                )
+                              ) {
+                                setVariantDraftSizes((prev) => [...prev, clean]);
+                              }
+                              setVariantCustomSizeInput('');
+                            }}
+                            className="px-2.5 py-1.5 rounded-lg bg-white border border-slate-300 hover:bg-slate-100 text-xs font-semibold text-slate-700 cursor-pointer whitespace-nowrap"
+                          >
+                            + Talla
+                          </button>
+                        </div>
+                        {variantDraftSizes.filter(
+                          (s) =>
+                            !VARIANT_SIZE_PRESETS.some((g) =>
+                              g.sizes.some((ps) => ps.toLowerCase() === s.toLowerCase())
+                            )
+                        ).length > 0 && (
+                          <div className="flex flex-wrap gap-1 pt-0.5">
+                            {variantDraftSizes
+                              .filter(
+                                (s) =>
+                                  !VARIANT_SIZE_PRESETS.some((g) =>
+                                    g.sizes.some((ps) => ps.toLowerCase() === s.toLowerCase())
+                                  )
+                              )
+                              .map((sz) => (
+                                <button
+                                  key={sz}
+                                  type="button"
+                                  onClick={() =>
+                                    setVariantDraftSizes((prev) => prev.filter((x) => x !== sz))
+                                  }
+                                  className="px-2 py-0.5 rounded bg-slate-900 text-amber-400 text-[11px] font-mono font-bold inline-flex items-center gap-1 cursor-pointer"
+                                >
+                                  <span>{sz}</span>
+                                  <X className="w-3 h-3" />
+                                </button>
+                              ))}
+                          </div>
+                        )}
+                      </div>
+
+                      {/* Colores rápidos */}
+                      <div className="space-y-1.5">
+                        <span className="block text-[10px] font-bold uppercase tracking-wider text-slate-500">
+                          2. Selecciona Colores (opcional)
+                        </span>
+                        <div className="flex flex-wrap gap-1.5">
+                          {VARIANT_COLOR_PRESETS.map((preset) => {
+                            const isSel = variantDraftColors.some(
+                              (c) => c.name.toLowerCase() === preset.name.toLowerCase()
+                            );
+                            return (
+                              <button
+                                key={preset.name}
+                                type="button"
+                                onClick={() =>
+                                  setVariantDraftColors((prev) =>
+                                    isSel
+                                      ? prev.filter(
+                                          (c) => c.name.toLowerCase() !== preset.name.toLowerCase()
+                                        )
+                                      : [...prev, { name: preset.name, hex: preset.hex }]
+                                  )
+                                }
+                                className={`inline-flex items-center gap-1.5 px-2 py-1 rounded-md border text-[11px] font-semibold transition-colors cursor-pointer ${
+                                  isSel
+                                    ? 'bg-slate-900 text-white border-slate-900'
+                                    : 'bg-white text-slate-700 border-slate-200 hover:border-slate-400'
+                                }`}
+                              >
+                                <span
+                                  className="w-3 h-3 rounded-full border border-slate-300 shrink-0"
+                                  style={{ backgroundColor: preset.hex }}
+                                />
+                                <span>{preset.name}</span>
+                              </button>
+                            );
+                          })}
+                        </div>
+                        <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                          <input
+                            type="color"
+                            value={variantCustomColorHex}
+                            onChange={(e) => setVariantCustomColorHex(e.target.value)}
+                            className="w-8 h-8 rounded border border-slate-200 bg-white p-0.5 cursor-pointer shrink-0"
+                            title="Elegir tono de color"
+                          />
+                          <input
+                            type="text"
+                            value={variantCustomColorInput}
+                            onChange={(e) => {
+                              const val = e.target.value;
+                              setVariantCustomColorInput(val);
+                              const guessed = guessColorHex(val);
+                              if (guessed) setVariantCustomColorHex(guessed);
+                            }}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter') {
+                                e.preventDefault();
+                                const clean = variantCustomColorInput.trim();
+                                if (
+                                  clean &&
+                                  !variantDraftColors.some(
+                                    (c) => c.name.toLowerCase() === clean.toLowerCase()
+                                  )
+                                ) {
+                                  setVariantDraftColors((prev) => [
+                                    ...prev,
+                                    { name: clean, hex: variantCustomColorHex },
+                                  ]);
+                                }
+                                setVariantCustomColorInput('');
+                              }
+                            }}
+                            placeholder="Otro color (ej. Negro Mate, Fucsia)..."
+                            className="flex-1 min-w-[160px] px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white text-xs"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const clean = variantCustomColorInput.trim();
+                              if (
+                                clean &&
+                                !variantDraftColors.some(
+                                  (c) => c.name.toLowerCase() === clean.toLowerCase()
+                                )
+                              ) {
+                                setVariantDraftColors((prev) => [
+                                  ...prev,
+                                  { name: clean, hex: variantCustomColorHex },
+                                ]);
+                              }
+                              setVariantCustomColorInput('');
+                            }}
+                            className="px-2.5 py-1.5 rounded-lg bg-white border border-slate-300 hover:bg-slate-100 text-xs font-semibold text-slate-700 cursor-pointer whitespace-nowrap"
+                          >
+                            + Color
+                          </button>
+                        </div>
+                        {variantDraftColors.filter(
+                          (c) =>
+                            !VARIANT_COLOR_PRESETS.some(
+                              (p) => p.name.toLowerCase() === c.name.toLowerCase()
+                            )
+                        ).length > 0 && (
+                          <div className="flex flex-wrap gap-1.5 pt-0.5">
+                            {variantDraftColors
+                              .filter(
+                                (c) =>
+                                  !VARIANT_COLOR_PRESETS.some(
+                                    (p) => p.name.toLowerCase() === c.name.toLowerCase()
+                                  )
+                              )
+                              .map((c) => (
+                                <button
+                                  key={c.name}
+                                  type="button"
+                                  onClick={() =>
+                                    setVariantDraftColors((prev) =>
+                                      prev.filter((x) => x.name !== c.name)
+                                    )
+                                  }
+                                  className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded bg-slate-900 text-white text-[11px] font-semibold cursor-pointer"
+                                >
+                                  <span
+                                    className="w-2.5 h-2.5 rounded-full border border-white/50"
+                                    style={{ backgroundColor: c.hex }}
+                                  />
+                                  <span>{c.name}</span>
+                                  <X className="w-3 h-3" />
+                                </button>
+                              ))}
+                          </div>
+                        )}
+                      </div>
+
+                      {/* Acción de generar combinaciones */}
+                      <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-200">
+                        <div className="flex items-center gap-2">
+                          {formData.tracksInventory && (
+                            <label className="flex items-center gap-1.5 text-[11px] font-semibold text-slate-700">
+                              <span>Stock inicial c/u:</span>
+                              <input
+                                type="number"
+                                min={0}
+                                step="any"
+                                value={variantMatrixDefaultStock}
+                                onChange={(e) =>
+                                  setVariantMatrixDefaultStock(
+                                    Math.max(0, Number(e.target.value) || 0)
+                                  )
+                                }
+                                className="w-16 px-2 py-1 rounded border border-slate-300 bg-white font-mono text-xs font-bold text-center"
+                              />
+                            </label>
+                          )}
+                        </div>
+
+                        <div className="flex flex-wrap items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setFormData((prev) => ({
+                                ...prev,
+                                variants: [
+                                  ...prev.variants,
+                                  {
+                                    id: createVariantId(
+                                      undefined,
+                                      undefined,
+                                      undefined,
+                                      String(prev.variants.length + 1)
+                                    ),
+                                    size: '',
+                                    color: '',
+                                    customLabel: '',
+                                    stock: prev.tracksInventory ? variantMatrixDefaultStock : 0,
+                                  },
+                                ],
+                              }));
+                            }}
+                            className="px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-100 text-slate-800 text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer"
+                          >
+                            <Plus className="w-3.5 h-3.5" />
+                            <span>Fila manual</span>
+                          </button>
+
+                          <button
+                            type="button"
+                            disabled={
+                              variantDraftSizes.length === 0 && variantDraftColors.length === 0
+                            }
+                            onClick={() => {
+                              const sizesList =
+                                variantDraftSizes.length > 0 ? variantDraftSizes : [''];
+                              const colorsList =
+                                variantDraftColors.length > 0
+                                  ? variantDraftColors
+                                  : [{ name: '', hex: '' }];
+                              setFormData((prev) => {
+                                const cleanedPrev = prev.variants.filter(
+                                  (v) =>
+                                    (v.size || '').trim() ||
+                                    (v.color || '').trim() ||
+                                    (v.customLabel || '').trim() ||
+                                    (v.sku || '').trim()
+                                );
+                                const existingKeys = new Set(
+                                  cleanedPrev.map(
+                                    (v) =>
+                                      `${(v.size || '').trim().toLowerCase()}__${(v.color || '').trim().toLowerCase()}__${(v.customLabel || '').trim().toLowerCase()}`
+                                  )
+                                );
+                                const additions: ProductVariant[] = [];
+                                sizesList.forEach((sz) => {
+                                  colorsList.forEach((col) => {
+                                    const comboKey = `${sz.trim().toLowerCase()}__${col.name.trim().toLowerCase()}__`;
+                                    if (existingKeys.has(comboKey)) return;
+                                    existingKeys.add(comboKey);
+                                    additions.push({
+                                      id: createVariantId(sz, col.name),
+                                      ...(sz ? { size: sz } : {}),
+                                      ...(col.name
+                                        ? {
+                                            color: col.name,
+                                            colorHex: col.hex || guessColorHex(col.name) || '#64748B',
+                                          }
+                                        : {}),
+                                      stock: prev.tracksInventory ? variantMatrixDefaultStock : 0,
+                                    });
+                                  });
+                                });
+                                const nextVariants = [...cleanedPrev, ...additions];
+                                return {
+                                  ...prev,
+                                  variants: nextVariants,
+                                  stock: prev.tracksInventory
+                                    ? computeTotalVariantStock(nextVariants)
+                                    : 0,
+                                };
+                              });
+                            }}
+                            className="px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-amber-500 hover:text-slate-950 text-white text-[11px] font-bold inline-flex items-center gap-1.5 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer transition-colors"
+                          >
+                            <Sparkles className="w-3.5 h-3.5 text-amber-400" />
+                            <span>
+                              Generar combinaciones (
+                              {Math.max(1, variantDraftSizes.length) *
+                                Math.max(1, variantDraftColors.length)}
+                              )
+                            </span>
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* Lista / Tabla editable de Variantes */}
+                    {formData.variants.length === 0 ? (
+                      <div className="p-4 rounded-xl border border-dashed border-slate-300 text-center text-xs text-slate-500">
+                        Usa el generador rápido arriba o haz clic en <strong>+ Fila manual</strong> para agregar tallas o colores.
+                      </div>
+                    ) : (
+                      <div className="space-y-2">
+                        <div className="flex items-center justify-between text-[11px] text-slate-600 px-1">
+                          <span className="font-bold text-slate-800">
+                            Variantes configuradas ({formData.variants.length})
+                          </span>
+                          {formData.tracksInventory && (
+                            <span className="font-mono font-bold text-emerald-700 tabular-nums">
+                              Stock total: {computeTotalVariantStock(formData.variants)}{' '}
+                              {getProductUnitInfo(
+                                formData.unitOfMeasure === 'CUSTOM'
+                                  ? formData.customUnitOfMeasure || 'UNIDAD'
+                                  : formData.unitOfMeasure
+                              ).pluralShort}
+                            </span>
+                          )}
+                        </div>
+
+                        <div className="space-y-2 max-h-72 overflow-y-auto pr-1">
+                          {formData.variants.map((variant, vIdx) => {
+                            const galleryImages = Array.isArray(formData.imageUrls)
+                              ? formData.imageUrls
+                              : [];
+                            return (
+                              <div
+                                key={variant.id || vIdx}
+                                className="rounded-xl border border-slate-200 bg-slate-50/70 p-2.5 space-y-2"
+                              >
+                                <div className="grid grid-cols-12 gap-2 items-end">
+                                  <div className="col-span-4 sm:col-span-3">
+                                    <label className="block text-[9px] font-bold uppercase text-slate-500 mb-0.5">
+                                      Talla / Medida
+                                    </label>
+                                    <input
+                                      type="text"
+                                      value={variant.size || ''}
+                                      onChange={(e) => {
+                                        const val = e.target.value;
+                                        setFormData((prev) => ({
+                                          ...prev,
+                                          variants: prev.variants.map((it, i) =>
+                                            i === vIdx ? { ...it, size: val } : it
+                                          ),
+                                        }));
+                                      }}
+                                      placeholder="Ej. M, L, 40"
+                                      className="w-full px-2 py-1.5 rounded-lg border border-slate-200 bg-white text-xs font-mono font-semibold text-slate-900"
+                                    />
+                                  </div>
+
+                                  <div className="col-span-5 sm:col-span-4">
+                                    <label className="block text-[9px] font-bold uppercase text-slate-500 mb-0.5">
+                                      Color
+                                    </label>
+                                    <div className="flex items-center gap-1">
+                                      <input
+                                        type="color"
+                                        value={
+                                          variant.colorHex ||
+                                          guessColorHex(variant.color) ||
+                                          '#64748B'
+                                        }
+                                        onChange={(e) => {
+                                          const hex = e.target.value;
+                                          setFormData((prev) => ({
+                                            ...prev,
+                                            variants: prev.variants.map((it, i) =>
+                                              i === vIdx ? { ...it, colorHex: hex } : it
+                                            ),
+                                          }));
+                                        }}
+                                        className="w-7 h-7 rounded border border-slate-200 bg-white p-0.5 cursor-pointer shrink-0"
+                                        title="Color visual"
+                                      />
+                                      <input
+                                        type="text"
+                                        value={variant.color || ''}
+                                        onChange={(e) => {
+                                          const val = e.target.value;
+                                          const guessed = guessColorHex(val);
+                                          setFormData((prev) => ({
+                                            ...prev,
+                                            variants: prev.variants.map((it, i) =>
+                                              i === vIdx
+                                                ? {
+                                                    ...it,
+                                                    color: val,
+                                                    ...(guessed ? { colorHex: guessed } : {}),
+                                                  }
+                                                : it
+                                            ),
+                                          }));
+                                        }}
+                                        placeholder="Ej. Negro, Rojo"
+                                        className="w-full px-2 py-1.5 rounded-lg border border-slate-200 bg-white text-xs text-slate-900"
+                                      />
+                                    </div>
+                                  </div>
+
+                                  {formData.tracksInventory && (
+                                    <div className="col-span-3 sm:col-span-2">
+                                      <label className="block text-[9px] font-bold uppercase text-slate-500 mb-0.5">
+                                        Stock
+                                      </label>
+                                      <input
+                                        type="number"
+                                        min={0}
+                                        step="any"
+                                        value={variant.stock}
+                                        onChange={(e) => {
+                                          const nextQty = Math.max(0, Number(e.target.value) || 0);
+                                          setFormData((prev) => {
+                                            const nextVariants = prev.variants.map((it, i) =>
+                                              i === vIdx ? { ...it, stock: nextQty } : it
+                                            );
+                                            return {
+                                              ...prev,
+                                              variants: nextVariants,
+                                              stock: computeTotalVariantStock(nextVariants),
+                                            };
+                                          });
+                                        }}
+                                        className="w-full px-2 py-1.5 rounded-lg border border-slate-200 bg-white text-xs font-mono font-bold text-slate-900 text-center tabular-nums"
+                                      />
+                                    </div>
+                                  )}
+
+                                  <div
+                                    className={
+                                      formData.tracksInventory
+                                        ? 'col-span-10 sm:col-span-2'
+                                        : 'col-span-10 sm:col-span-4'
+                                    }
+                                  >
+                                    <label className="block text-[9px] font-bold uppercase text-slate-500 mb-0.5">
+                                      Precio $ (opc.)
+                                    </label>
+                                    <input
+                                      type="number"
+                                      min={0}
+                                      step="any"
+                                      value={variant.salePrice ?? ''}
+                                      onChange={(e) => {
+                                        const raw = e.target.value;
+                                        const parsed = raw === '' ? undefined : Number(raw);
+                                        setFormData((prev) => ({
+                                          ...prev,
+                                          variants: prev.variants.map((it, i) =>
+                                            i === vIdx ? { ...it, salePrice: parsed } : it
+                                          ),
+                                        }));
+                                      }}
+                                      placeholder={
+                                        formData.salePrice > 0 ? String(formData.salePrice) : 'Base'
+                                      }
+                                      title="Opcional: deja vacío para usar el precio BCV general del artículo"
+                                      className="w-full px-2 py-1.5 rounded-lg border border-slate-200 bg-white text-xs font-mono text-slate-900 tabular-nums"
+                                    />
+                                  </div>
+
+                                  <div className="col-span-2 sm:col-span-1 flex justify-end">
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        setFormData((prev) => {
+                                          const nextVariants = prev.variants.filter(
+                                            (_, i) => i !== vIdx
+                                          );
+                                          return {
+                                            ...prev,
+                                            variants: nextVariants,
+                                            stock: prev.tracksInventory
+                                              ? computeTotalVariantStock(nextVariants)
+                                              : 0,
+                                          };
+                                        });
+                                      }}
+                                      className="p-1.5 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-lg cursor-pointer"
+                                      title="Eliminar esta variante"
+                                    >
+                                      <Trash2 className="w-3.5 h-3.5" />
+                                    </button>
+                                  </div>
+                                </div>
+
+                                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                                  <input
+                                    type="text"
+                                    value={variant.customLabel || ''}
+                                    onChange={(e) => {
+                                      const val = e.target.value;
+                                      setFormData((prev) => ({
+                                        ...prev,
+                                        variants: prev.variants.map((it, i) =>
+                                          i === vIdx ? { ...it, customLabel: val } : it
+                                        ),
+                                      }));
+                                    }}
+                                    placeholder="Detalle opcional (ej. Mate, Doble Visor)"
+                                    className="px-2 py-1 rounded border border-slate-200 bg-white text-[11px] text-slate-700"
+                                  />
+                                  <input
+                                    type="text"
+                                    value={variant.sku || ''}
+                                    onChange={(e) => {
+                                      const val = e.target.value;
+                                      setFormData((prev) => ({
+                                        ...prev,
+                                        variants: prev.variants.map((it, i) =>
+                                          i === vIdx ? { ...it, sku: val } : it
+                                        ),
+                                      }));
+                                    }}
+                                    placeholder="SKU variante (opcional)"
+                                    className="px-2 py-1 rounded border border-slate-200 bg-white text-[11px] font-mono text-slate-700"
+                                  />
+                                  {galleryImages.length > 1 && (
+                                    <select
+                                      value={variant.imageUrl || ''}
+                                      onChange={(e) => {
+                                        const val = e.target.value;
+                                        setFormData((prev) => ({
+                                          ...prev,
+                                          variants: prev.variants.map((it, i) =>
+                                            i === vIdx
+                                              ? { ...it, imageUrl: val || undefined }
+                                              : it
+                                          ),
+                                        }));
+                                      }}
+                                      className="px-2 py-1 rounded border border-slate-200 bg-white text-[11px] text-slate-700"
+                                    >
+                                      <option value="">Foto principal del producto</option>
+                                      {galleryImages.map((imgUrl, gIdx) => (
+                                        <option key={`${imgUrl}-${gIdx}`} value={imgUrl}>
+                                          Foto #{gIdx + 1} de la galería
+                                        </option>
+                                      ))}
+                                    </select>
+                                  )}
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    )}
                   </div>
                 )}
               </div>

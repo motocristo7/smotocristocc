@@ -1,0 +1,373 @@
+import { Product, ProductVariant, productTracksInventory } from '../types';
+
+const round2 = (value: number): number => Math.round((Number(value) || 0) * 100) / 100;
+const round3 = (value: number): number => Math.round((Number(value) || 0) * 1000) / 1000;
+
+export const VARIANT_SIZE_PRESETS: Array<{ group: string; sizes: string[] }> = [
+  { group: 'Ropa y Cascos', sizes: ['XS', 'S', 'M', 'L', 'XL', 'XXL', 'Única'] },
+  { group: 'Botas / Calzado', sizes: ['38', '39', '40', '41', '42', '43', '44'] },
+];
+
+export const VARIANT_COLOR_PRESETS: Array<{ name: string; hex: string }> = [
+  { name: 'Negro', hex: '#111827' },
+  { name: 'Blanco', hex: '#F8FAFC' },
+  { name: 'Rojo', hex: '#DC2626' },
+  { name: 'Azul', hex: '#2563EB' },
+  { name: 'Azul Marino', hex: '#1E3A8A' },
+  { name: 'Amarillo', hex: '#EAB308' },
+  { name: 'Gris', hex: '#64748B' },
+  { name: 'Verde', hex: '#16A34A' },
+  { name: 'Naranja', hex: '#EA580C' },
+  { name: 'Vinotinto', hex: '#7F1D1D' },
+  { name: 'Dorado', hex: '#CA8A04' },
+  { name: 'Plateado', hex: '#CBD5E1' },
+  { name: 'Carbono', hex: '#27272A' },
+];
+
+export function guessColorHex(colorName?: string, explicitHex?: string): string | undefined {
+  const cleanExplicit = (explicitHex || '').trim();
+  if (/^#[0-9a-fA-F]{6}$/.test(cleanExplicit)) {
+    return cleanExplicit.toUpperCase();
+  }
+  const cleanColor = (colorName || '').trim().toLowerCase();
+  if (!cleanColor) return undefined;
+
+  const exact = VARIANT_COLOR_PRESETS.find((p) => p.name.toLowerCase() === cleanColor);
+  if (exact) return exact.hex;
+
+  const partial = VARIANT_COLOR_PRESETS.find(
+    (p) =>
+      cleanColor.includes(p.name.toLowerCase()) || p.name.toLowerCase().includes(cleanColor)
+  );
+  return partial?.hex;
+}
+
+export function createVariantId(
+  size?: string,
+  color?: string,
+  customLabel?: string,
+  uniqueSeed?: string
+): string {
+  const slug = [size, color, customLabel]
+    .map((part) =>
+      (part || '')
+        .trim()
+        .toLowerCase()
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .replace(/[^a-z0-9]+/g, '-')
+        .replace(/^-+|-+$/g, '')
+    )
+    .filter(Boolean)
+    .join('_');
+  const seed = uniqueSeed || Math.random().toString(36).slice(2, 6);
+  return `var-${slug || 'item'}-${seed}`;
+}
+
+export function normalizeProductVariants(
+  variants: ProductVariant[] | undefined | null
+): ProductVariant[] {
+  if (!Array.isArray(variants)) return [];
+  const usedIds = new Set<string>();
+  const normalized: ProductVariant[] = [];
+
+  variants.forEach((raw, idx) => {
+    if (!raw || typeof raw !== 'object') return;
+    const size = (raw.size || '').trim();
+    const color = (raw.color || '').trim();
+    const customLabel = (raw.customLabel || '').trim();
+    const sku = (raw.sku || '').trim();
+    const imageUrl = (raw.imageUrl || '').trim();
+    const rawStock = Number(raw.stock);
+    const stock = Number.isFinite(rawStock) && rawStock > 0 ? round3(rawStock) : 0;
+    const rawSalePrice = Number(raw.salePrice);
+    const salePrice =
+      Number.isFinite(rawSalePrice) && rawSalePrice > 0 ? round2(rawSalePrice) : undefined;
+
+    if (!size && !color && !customLabel && !sku) {
+      return;
+    }
+
+    let id = (raw.id || '').trim();
+    if (!id || usedIds.has(id)) {
+      id = createVariantId(size, color, customLabel, `${idx + 1}-${Date.now().toString(36).slice(-3)}`);
+      while (usedIds.has(id)) {
+        id = `${id}-${Math.random().toString(36).slice(2, 4)}`;
+      }
+    }
+    usedIds.add(id);
+
+    const colorHex = color ? guessColorHex(color, raw.colorHex) || '#64748B' : undefined;
+
+    normalized.push({
+      id,
+      ...(size ? { size } : {}),
+      ...(color ? { color, colorHex } : {}),
+      ...(customLabel ? { customLabel } : {}),
+      ...(sku ? { sku } : {}),
+      stock,
+      ...(salePrice !== undefined ? { salePrice } : {}),
+      ...(imageUrl ? { imageUrl } : {}),
+    });
+  });
+
+  return normalized;
+}
+
+export function productHasVariants(
+  product?: Pick<Product, 'hasVariants' | 'variants'> | null
+): boolean {
+  return Boolean(
+    product?.hasVariants && Array.isArray(product.variants) && product.variants.length > 0
+  );
+}
+
+export function computeTotalVariantStock(
+  variants: ProductVariant[] | undefined | null
+): number {
+  if (!Array.isArray(variants) || variants.length === 0) return 0;
+  return round3(
+    variants.reduce((sum, v) => sum + Math.max(0, Number(v?.stock) || 0), 0)
+  );
+}
+
+export function getVariantById(
+  product?: Pick<Product, 'hasVariants' | 'variants'> | null,
+  variantId?: string
+): ProductVariant | undefined {
+  if (!variantId || !productHasVariants(product)) return undefined;
+  return product!.variants!.find((v) => v.id === variantId);
+}
+
+export function getVariantOrProductStock(product: Product, variantId?: string): number {
+  if (!productTracksInventory(product)) return 9999;
+  if (productHasVariants(product)) {
+    if (variantId) {
+      const matched = getVariantById(product, variantId);
+      return matched ? Math.max(0, Number(matched.stock) || 0) : 0;
+    }
+    return computeTotalVariantStock(product.variants);
+  }
+  return Math.max(0, Number(product.stock) || 0);
+}
+
+export function getVariantEffectiveUnitPrice(
+  product: Product,
+  variant?: ProductVariant | null
+): number {
+  if (
+    variant &&
+    typeof variant.salePrice === 'number' &&
+    Number.isFinite(variant.salePrice) &&
+    variant.salePrice > 0
+  ) {
+    return variant.salePrice;
+  }
+  return Math.max(0, Number(product.salePrice) || 0);
+}
+
+export function formatProductVariantLabel(
+  variant?: Pick<ProductVariant, 'size' | 'color' | 'customLabel'> | null
+): string {
+  if (!variant) return '';
+  const parts: string[] = [];
+  const size = (variant.size || '').trim();
+  const color = (variant.color || '').trim();
+  const custom = (variant.customLabel || '').trim();
+
+  if (size) {
+    parts.push(/^talla\b/i.test(size) ? size : `Talla ${size}`);
+  }
+  if (color) {
+    parts.push(color);
+  }
+  if (custom) {
+    parts.push(custom);
+  }
+  return parts.join(' · ');
+}
+
+export function formatProductNameWithVariant(
+  baseName: string,
+  variantOrLabel?: ProductVariant | string | null
+): string {
+  const cleanName = (baseName || '').trim();
+  const label =
+    typeof variantOrLabel === 'string'
+      ? variantOrLabel.trim()
+      : formatProductVariantLabel(variantOrLabel);
+  if (!label) return cleanName;
+  if (cleanName.endsWith(`(${label})`)) return cleanName;
+  return `${cleanName} (${label})`;
+}
+
+export function getCartLineKey(productId: string, variantId?: string): string {
+  return `${productId}::${variantId || ''}`;
+}
+
+export function getProductVariantDimensions(
+  product?: Pick<Product, 'hasVariants' | 'variants' | 'tracksInventory'> | null
+): {
+  sizes: string[];
+  colors: Array<{ name: string; hex?: string }>;
+  customLabels: string[];
+  inStockCount: number;
+  totalCount: number;
+  summaryText: string;
+} {
+  if (!productHasVariants(product)) {
+    return {
+      sizes: [],
+      colors: [],
+      customLabels: [],
+      inStockCount: 0,
+      totalCount: 0,
+      summaryText: '',
+    };
+  }
+  const variants = product!.variants!;
+  const tracksInv = product?.tracksInventory !== false;
+
+  const sizes: string[] = [];
+  const sizeSeen = new Set<string>();
+  const colors: Array<{ name: string; hex?: string }> = [];
+  const colorSeen = new Set<string>();
+  const customLabels: string[] = [];
+  const customSeen = new Set<string>();
+  let inStockCount = 0;
+
+  variants.forEach((v) => {
+    if (!tracksInv || (Number(v.stock) || 0) > 0) {
+      inStockCount += 1;
+    }
+    const s = (v.size || '').trim();
+    if (s && !sizeSeen.has(s.toLowerCase())) {
+      sizeSeen.add(s.toLowerCase());
+      sizes.push(s);
+    }
+    const c = (v.color || '').trim();
+    if (c && !colorSeen.has(c.toLowerCase())) {
+      colorSeen.add(c.toLowerCase());
+      colors.push({ name: c, hex: v.colorHex || guessColorHex(c) });
+    }
+    const cl = (v.customLabel || '').trim();
+    if (cl && !customSeen.has(cl.toLowerCase())) {
+      customSeen.add(cl.toLowerCase());
+      customLabels.push(cl);
+    }
+  });
+
+  const summaryParts: string[] = [];
+  if (sizes.length > 0) {
+    summaryParts.push(
+      sizes.length <= 4 ? `Tallas: ${sizes.join(', ')}` : `${sizes.length} tallas`
+    );
+  }
+  if (colors.length > 0) {
+    summaryParts.push(
+      colors.length <= 3
+        ? `Colores: ${colors.map((c) => c.name).join(', ')}`
+        : `${colors.length} colores`
+    );
+  }
+  if (customLabels.length > 0 && summaryParts.length === 0) {
+    summaryParts.push(`${variants.length} opciones`);
+  }
+
+  return {
+    sizes,
+    colors,
+    customLabels,
+    inStockCount,
+    totalCount: variants.length,
+    summaryText: summaryParts.join(' · '),
+  };
+}
+
+export function doesProductVariantMatchQuery(product: Product, queryLower: string): boolean {
+  if (!queryLower || !productHasVariants(product)) return false;
+  return product.variants!.some(
+    (v) =>
+      (v.size && v.size.toLowerCase().includes(queryLower)) ||
+      (v.color && v.color.toLowerCase().includes(queryLower)) ||
+      (v.customLabel && v.customLabel.toLowerCase().includes(queryLower)) ||
+      (v.sku && v.sku.toLowerCase().includes(queryLower))
+  );
+}
+
+export function applyVariantItemsStockDelta(
+  product: Product,
+  itemChanges: Array<{ variantId?: string; delta: number }>
+): { updatedProduct: Product; changed: boolean } {
+  if (!productTracksInventory(product) || itemChanges.length === 0) {
+    return { updatedProduct: product, changed: false };
+  }
+
+  if (productHasVariants(product)) {
+    const variants = product.variants!;
+    const deltaByVariantId = new Map<string, number>();
+    let fallbackUnscopedDelta = 0;
+
+    itemChanges.forEach((ch) => {
+      if (!ch || !Number.isFinite(ch.delta) || ch.delta === 0) return;
+      if (ch.variantId && variants.some((v) => v.id === ch.variantId)) {
+        deltaByVariantId.set(
+          ch.variantId,
+          round3((deltaByVariantId.get(ch.variantId) || 0) + ch.delta)
+        );
+      } else {
+        fallbackUnscopedDelta = round3(fallbackUnscopedDelta + ch.delta);
+      }
+    });
+
+    if (deltaByVariantId.size === 0 && fallbackUnscopedDelta === 0) {
+      return { updatedProduct: product, changed: false };
+    }
+
+    let anyVariantModified = false;
+    const nextVariants = variants.map((v, idx) => {
+      const explicitDelta = deltaByVariantId.get(v.id) || 0;
+      const legacyDelta = idx === 0 && deltaByVariantId.size === 0 ? fallbackUnscopedDelta : 0;
+      const totalVDelta = round3(explicitDelta + legacyDelta);
+      if (totalVDelta === 0) return v;
+      const nextVarStock = Math.max(0, round3((Number(v.stock) || 0) + totalVDelta));
+      if (nextVarStock !== v.stock) {
+        anyVariantModified = true;
+      }
+      return { ...v, stock: nextVarStock };
+    });
+
+    const syncedTotalStock =
+      deltaByVariantId.size > 0 || anyVariantModified
+        ? computeTotalVariantStock(nextVariants)
+        : Math.max(0, round3((Number(product.stock) || 0) + fallbackUnscopedDelta));
+
+    if (!anyVariantModified && syncedTotalStock === product.stock) {
+      return { updatedProduct: product, changed: false };
+    }
+
+    return {
+      updatedProduct: {
+        ...product,
+        variants: nextVariants,
+        stock: syncedTotalStock,
+      },
+      changed: true,
+    };
+  }
+
+  const totalDelta = round3(
+    itemChanges.reduce((sum, ch) => sum + (Number.isFinite(ch.delta) ? ch.delta : 0), 0)
+  );
+  if (totalDelta === 0) {
+    return { updatedProduct: product, changed: false };
+  }
+  const nextStock = Math.max(0, round3((Number(product.stock) || 0) + totalDelta));
+  if (nextStock === product.stock) {
+    return { updatedProduct: product, changed: false };
+  }
+  return {
+    updatedProduct: { ...product, stock: nextStock },
+    changed: true,
+  };
+}

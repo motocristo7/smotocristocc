@@ -277,6 +277,18 @@ export function formatPublicStockValue(stock: number): string {
   return String(Math.max(0, num));
 }
 
+export interface ProductVariant {
+  id: string;
+  size?: string; // Talla (ej. S, M, L, XL, 38, 40, Única)
+  color?: string; // Nombre del color (ej. Negro, Rojo, Azul)
+  colorHex?: string; // Código HEX opcional para swatch visual
+  customLabel?: string; // Atributo opcional (ej. Material, Acabado, Diseño)
+  sku?: string; // SKU específico opcional de esta variante
+  stock: number; // Existencia individual de esta variante
+  salePrice?: number; // Precio USD-BCV opcional propio de esta variante
+  imageUrl?: string; // Foto opcional específica de esta variante
+}
+
 export interface Product {
   id: string;
   sku: string;
@@ -308,6 +320,8 @@ export interface Product {
   weightUnit?: ProductWeightUnit; // Unidad de peso ('kg' | 'g')
   featured?: boolean;
   wholesaleTiers?: WholesaleDiscountTier[]; // Escalas de precio al mayor específicas de este repuesto (cantidad -> % descuento)
+  hasVariants?: boolean; // true cuando el artículo usa variantes (tallas, colores, etc.)
+  variants?: ProductVariant[]; // Variantes específicas de este artículo
 }
 
 export function productTracksInventory(
@@ -381,6 +395,8 @@ export interface Motorcycle {
 
 export interface SaleItem {
   productId?: string;
+  variantId?: string;
+  variantLabel?: string;
   sku?: string;
   name: string;
   category?: string;

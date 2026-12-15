@@ -2,6 +2,7 @@ import React, { useState, useMemo, useRef, useEffect } from 'react';
 import { useApp } from '../../context/AppContext';
 import {
   Product,
+  ProductVariant,
   productTracksInventory,
   DEFAULT_PRODUCTION_TIME_LABEL,
   getProductUnitInfo,
@@ -22,6 +23,17 @@ import {
   isSeatCoverSaleItem,
   buildSeatCoverFabricationLabor,
 } from '../../types';
+import {
+  productHasVariants,
+  getVariantById,
+  getVariantOrProductStock,
+  getVariantEffectiveUnitPrice,
+  formatProductVariantLabel,
+  formatProductNameWithVariant,
+  getCartLineKey,
+  getProductVariantDimensions,
+  doesProductVariantMatchQuery,
+} from '../../utils/productVariants';
 import {
   SeatCoverLaborSection,
   SeatCoverLaborDraft,
@@ -113,6 +125,8 @@ export interface PosCartItem {
   product: Product;
   quantity: number;
   customPrice?: number | string;
+  variantId?: string;
+  variantLabel?: string;
 }
 
 export const PosView: React.FC = () => {
@@ -145,6 +159,7 @@ export const PosView: React.FC = () => {
   const [selectedCategory, setSelectedCategory] = useState<string>('all');
   const [posCart, setPosCart] = useState<PosCartItem[]>([]);
   const [qtyDrafts, setQtyDrafts] = useState<Record<string, string>>({});
+  const [variantPickerProduct, setVariantPickerProduct] = useState<Product | null>(null);
   const [posCoverLabor, setPosCoverLabor] = useState<SeatCoverLaborDraft>(
     EMPTY_SEAT_COVER_LABOR_DRAFT
   );
@@ -188,13 +203,14 @@ export const PosView: React.FC = () => {
       const val = Number(item.customPrice);
       return isNaN(val) || val < 0 ? 0 : val;
     }
-    return item.product.salePrice;
+    const variant = getVariantById(item.product, item.variantId);
+    return getVariantEffectiveUnitPrice(item.product, variant);
   };
 
-  const handleUpdateUnitPrice = (productId: string, val: string) => {
+  const handleUpdateUnitPrice = (lineKey: string, val: string) => {
     setPosCart((prev) =>
       prev.map((item) => {
-        if (item.product.id === productId) {
+        if (getCartLineKey(item.product.id, item.variantId) === lineKey) {
           return { ...item, customPrice: val };
         }
         return item;
@@ -202,10 +218,10 @@ export const PosView: React.FC = () => {
     );
   };
 
-  const handleResetUnitPrice = (productId: string) => {
+  const handleResetUnitPrice = (lineKey: string) => {
     setPosCart((prev) =>
       prev.map((item) => {
-        if (item.product.id === productId) {
+        if (getCartLineKey(item.product.id, item.variantId) === lineKey) {
           return { ...item, customPrice: undefined };
         }
         return item;
@@ -605,7 +621,7 @@ export const PosView: React.FC = () => {
               ...item.product,
               ...updates,
             },
-            customPrice: newPrice,
+            customPrice: productHasVariants(item.product) ? item.customPrice : newPrice,
           };
         }
         return item;
@@ -631,7 +647,8 @@ export const PosView: React.FC = () => {
         (prod.barcode && prod.barcode.toLowerCase().includes(q)) ||
         (prod.warehouseLocation && prod.warehouseLocation.toLowerCase().includes(q)) ||
         prod.brand.toLowerCase().includes(q) ||
-        prod.compatibility.toLowerCase().includes(q)
+        prod.compatibility.toLowerCase().includes(q) ||
+        doesProductVariantMatchQuery(prod, q)
       );
     });
 
@@ -783,51 +800,79 @@ export const PosView: React.FC = () => {
     setActiveSuggestionSource(null);
   };
 
-  const clearQtyDraft = (productId: string) => {
+  const clearQtyDraft = (lineKey: string) => {
     setQtyDrafts((prev) => {
-      if (!(productId in prev)) return prev;
+      if (!(lineKey in prev)) return prev;
       const next = { ...prev };
-      delete next[productId];
+      delete next[lineKey];
       return next;
     });
   };
 
-  const handleAddToCart = (product: Product) => {
+  const handleAddToCart = (product: Product, chosenVariantId?: string) => {
     setPosFormError(null);
+    const hasVariants = productHasVariants(product);
+
+    if (hasVariants && !chosenVariantId) {
+      if ((product.variants?.length || 0) > 1) {
+        setVariantPickerProduct(product);
+        return;
+      }
+      chosenVariantId = product.variants?.[0]?.id;
+    }
+
+    const selectedVariant: ProductVariant | undefined = chosenVariantId
+      ? getVariantById(product, chosenVariantId)
+      : undefined;
+    const variantLabel = selectedVariant ? formatProductVariantLabel(selectedVariant) : undefined;
     const tracksInv = productTracksInventory(product);
-    if (tracksInv && product.stock <= 0) {
-      showToast(`El repuesto ${product.name} no cuenta con stock disponible.`, 'error');
+    const maxStock = getVariantOrProductStock(product, selectedVariant?.id);
+
+    if (tracksInv && maxStock <= 0) {
+      const displayLabel = variantLabel ? `${product.name} (${variantLabel})` : product.name;
+      showToast(`El artículo ${displayLabel} no cuenta con stock disponible.`, 'error');
       return;
     }
 
-    clearQtyDraft(product.id);
+    const lineKey = getCartLineKey(product.id, selectedVariant?.id);
+    clearQtyDraft(lineKey);
     setPosCart((prev) => {
-      const existing = prev.find((item) => item.product.id === product.id);
+      const existing = prev.find(
+        (item) => getCartLineKey(item.product.id, item.variantId) === lineKey
+      );
       if (existing) {
-        if (tracksInv && existing.quantity >= product.stock) {
-          showToast(`Stock máximo disponible alcanzado: ${product.stock}`, 'error');
+        if (tracksInv && existing.quantity >= maxStock) {
+          showToast(`Stock máximo disponible alcanzado: ${maxStock}`, 'error');
           return prev;
         }
         return prev.map((item) =>
-          item.product.id === product.id
+          getCartLineKey(item.product.id, item.variantId) === lineKey
             ? { ...item, quantity: Math.round((item.quantity + 1) * 1000) / 1000 }
             : item
         );
       }
-      return [...prev, { product, quantity: 1 }];
+      return [
+        ...prev,
+        {
+          product,
+          quantity: 1,
+          ...(selectedVariant ? { variantId: selectedVariant.id, variantLabel } : {}),
+        },
+      ];
     });
   };
 
-  const handleUpdateQty = (productId: string, delta: number) => {
-    clearQtyDraft(productId);
+  const handleUpdateQty = (lineKey: string, delta: number) => {
+    clearQtyDraft(lineKey);
     setPosCart((prev) => {
       return prev
         .map((item) => {
-          if (item.product.id === productId) {
+          if (getCartLineKey(item.product.id, item.variantId) === lineKey) {
             const newQty = Math.round((item.quantity + delta) * 1000) / 1000;
             if (newQty <= 0) return null;
-            if (productTracksInventory(item.product) && newQty > item.product.stock) {
-              showToast(`Stock máximo disponible alcanzado: ${item.product.stock}`, 'error');
+            const maxStock = getVariantOrProductStock(item.product, item.variantId);
+            if (productTracksInventory(item.product) && newQty > maxStock) {
+              showToast(`Stock máximo disponible alcanzado: ${maxStock}`, 'error');
               return item;
             }
             return { ...item, quantity: newQty };
@@ -838,8 +883,8 @@ export const PosView: React.FC = () => {
     });
   };
 
-  const handleQtyInputChange = (productId: string, rawValue: string) => {
-    setQtyDrafts((prev) => ({ ...prev, [productId]: rawValue }));
+  const handleQtyInputChange = (lineKey: string, rawValue: string) => {
+    setQtyDrafts((prev) => ({ ...prev, [lineKey]: rawValue }));
 
     const normalized = rawValue.trim().replace(',', '.');
     if (normalized === '') return;
@@ -848,15 +893,20 @@ export const PosView: React.FC = () => {
     if (Number.isNaN(parsed) || parsed <= 0) return;
 
     const cleanQty = Math.round(parsed * 1000) / 1000;
-    const targetItem = posCart.find((item) => item.product.id === productId);
+    const targetItem = posCart.find(
+      (item) => getCartLineKey(item.product.id, item.variantId) === lineKey
+    );
     if (!targetItem) return;
 
-    if (productTracksInventory(targetItem.product) && cleanQty > targetItem.product.stock) {
-      showToast(`Stock máximo disponible alcanzado: ${targetItem.product.stock}`, 'error');
-      setQtyDrafts((prev) => ({ ...prev, [productId]: String(targetItem.product.stock) }));
+    const maxStock = getVariantOrProductStock(targetItem.product, targetItem.variantId);
+    if (productTracksInventory(targetItem.product) && cleanQty > maxStock) {
+      showToast(`Stock máximo disponible alcanzado: ${maxStock}`, 'error');
+      setQtyDrafts((prev) => ({ ...prev, [lineKey]: String(maxStock) }));
       setPosCart((prev) =>
         prev.map((item) =>
-          item.product.id === productId ? { ...item, quantity: targetItem.product.stock } : item
+          getCartLineKey(item.product.id, item.variantId) === lineKey
+            ? { ...item, quantity: maxStock }
+            : item
         )
       );
       return;
@@ -864,18 +914,22 @@ export const PosView: React.FC = () => {
 
     setPosCart((prev) =>
       prev.map((item) =>
-        item.product.id === productId ? { ...item, quantity: cleanQty } : item
+        getCartLineKey(item.product.id, item.variantId) === lineKey
+          ? { ...item, quantity: cleanQty }
+          : item
       )
     );
   };
 
-  const handleQtyInputCommit = (productId: string) => {
-    clearQtyDraft(productId);
+  const handleQtyInputCommit = (lineKey: string) => {
+    clearQtyDraft(lineKey);
   };
 
-  const handleRemoveFromCart = (productId: string) => {
-    clearQtyDraft(productId);
-    setPosCart((prev) => prev.filter((item) => item.product.id !== productId));
+  const handleRemoveFromCart = (lineKey: string) => {
+    clearQtyDraft(lineKey);
+    setPosCart((prev) =>
+      prev.filter((item) => getCartLineKey(item.product.id, item.variantId) !== lineKey)
+    );
   };
 
   const handleAddCustomService = (e: React.FormEvent) => {
@@ -1269,16 +1323,20 @@ export const PosView: React.FC = () => {
     try {
       const saleItems: SaleItem[] = posCart.map((item) => {
         const price = getItemEffectivePrice(item);
+        const variant = getVariantById(item.product, item.variantId);
+        const variantLabel = item.variantLabel || formatProductVariantLabel(variant) || undefined;
         return {
           productId: item.product.id,
-          sku: item.product.sku,
-          name: item.product.name,
+          ...(item.variantId ? { variantId: item.variantId } : {}),
+          ...(variantLabel ? { variantLabel } : {}),
+          sku: variant?.sku || item.product.sku,
+          name: formatProductNameWithVariant(item.product.name, variantLabel),
           category: item.product.category,
           quantity: item.quantity,
           unitPrice: price,
           total: price * item.quantity,
           isService: item.product.sku === 'MAN-OBRA',
-          imageUrl: item.product.imageUrl || undefined,
+          imageUrl: variant?.imageUrl || item.product.imageUrl || undefined,
         };
       });
 
@@ -1506,16 +1564,20 @@ export const PosView: React.FC = () => {
 
     const cartSaleItems: SaleItem[] = posCart.map((item) => {
       const price = getItemEffectivePrice(item);
+      const variant = getVariantById(item.product, item.variantId);
+      const variantLabel = item.variantLabel || formatProductVariantLabel(variant) || undefined;
       return {
         productId: item.product.id,
-        sku: item.product.sku,
-        name: item.product.name,
+        ...(item.variantId ? { variantId: item.variantId } : {}),
+        ...(variantLabel ? { variantLabel } : {}),
+        sku: variant?.sku || item.product.sku,
+        name: formatProductNameWithVariant(item.product.name, variantLabel),
         category: item.product.category,
         quantity: item.quantity,
         unitPrice: price,
         total: Math.round(price * item.quantity * 100) / 100,
         isService: item.product.sku === 'MAN-OBRA',
-        imageUrl: item.product.imageUrl || undefined,
+        imageUrl: variant?.imageUrl || item.product.imageUrl || undefined,
       };
     });
 
@@ -1818,26 +1880,43 @@ export const PosView: React.FC = () => {
             ) : (
               <div className="max-h-32 overflow-y-auto divide-y divide-slate-800/80 pr-1">
                 {posCart.map((item) => {
+                  const lineKey = getCartLineKey(item.product.id, item.variantId);
+                  const variant = getVariantById(item.product, item.variantId);
+                  const variantLabel = item.variantLabel || formatProductVariantLabel(variant);
+                  const maxStock = getVariantOrProductStock(item.product, item.variantId);
                   const effectivePrice = getItemEffectivePrice(item);
                   return (
                     <div
-                      key={item.product.id}
+                      key={lineKey}
                       className="py-1.5 flex items-start justify-between gap-2 text-xs"
                     >
                       <div className="min-w-0 flex-1 flex items-start gap-1.5">
                         <span className="font-mono font-extrabold text-amber-400 shrink-0 tabular-nums">
                           {item.quantity}x
                         </span>
-                        <span className="font-semibold text-white whitespace-normal break-words leading-snug">
-                          {item.product.name}
-                        </span>
+                        <div className="min-w-0">
+                          <span className="font-semibold text-white whitespace-normal break-words leading-snug block">
+                            {item.product.name}
+                          </span>
+                          {variantLabel && (
+                            <span className="inline-flex items-center gap-1.5 text-[10px] text-amber-300/90 mt-0.5">
+                              {variant?.colorHex && (
+                                <span
+                                  className="w-2 h-2 rounded-full border border-white/40 shrink-0"
+                                  style={{ backgroundColor: variant.colorHex }}
+                                />
+                              )}
+                              <span>{variantLabel}</span>
+                            </span>
+                          )}
+                        </div>
                       </div>
 
                       <div className="flex items-center gap-1.5 shrink-0">
                         <div className="flex items-center border border-slate-700 rounded bg-slate-900 focus-within:border-amber-400">
                           <button
                             type="button"
-                            onClick={() => handleUpdateQty(item.product.id, -1)}
+                            onClick={() => handleUpdateQty(lineKey, -1)}
                             className="px-1.5 py-0.5 text-slate-300 hover:text-white hover:bg-slate-800 cursor-pointer"
                             title="Restar 1"
                           >
@@ -1847,27 +1926,27 @@ export const PosView: React.FC = () => {
                             type="number"
                             inputMode="decimal"
                             min="1"
-                            max={productTracksInventory(item.product) ? item.product.stock : undefined}
+                            max={productTracksInventory(item.product) ? maxStock : undefined}
                             step="1"
-                            value={qtyDrafts[item.product.id] ?? String(item.quantity)}
-                            onChange={(e) => handleQtyInputChange(item.product.id, e.target.value)}
-                            onBlur={() => handleQtyInputCommit(item.product.id)}
+                            value={qtyDrafts[lineKey] ?? String(item.quantity)}
+                            onChange={(e) => handleQtyInputChange(lineKey, e.target.value)}
+                            onBlur={() => handleQtyInputCommit(lineKey)}
                             onFocus={(e) => e.currentTarget.select()}
                             onKeyDown={(e) => {
                               if (e.key === 'Enter') {
                                 e.currentTarget.blur();
                               } else if (e.key === 'Escape') {
-                                clearQtyDraft(item.product.id);
+                                clearQtyDraft(lineKey);
                                 e.currentTarget.blur();
                               }
                             }}
-                            aria-label={`Cantidad rápida de ${item.product.name}`}
+                            aria-label={`Cantidad rápida de ${formatProductNameWithVariant(item.product.name, variantLabel)}`}
                             title="Usa las flechas o escribe la cantidad con el teclado"
                             className="w-12 px-1 py-0.5 font-mono font-bold text-xs text-center text-amber-300 bg-slate-950/70 border-x border-slate-700 outline-none tabular-nums"
                           />
                           <button
                             type="button"
-                            onClick={() => handleUpdateQty(item.product.id, 1)}
+                            onClick={() => handleUpdateQty(lineKey, 1)}
                             className="px-1.5 py-0.5 text-slate-300 hover:text-white hover:bg-slate-800 cursor-pointer"
                             title="Sumar 1"
                           >
@@ -1879,7 +1958,7 @@ export const PosView: React.FC = () => {
                         </span>
                         <button
                           type="button"
-                          onClick={() => handleRemoveFromCart(item.product.id)}
+                          onClick={() => handleRemoveFromCart(lineKey)}
                           className="text-slate-500 hover:text-rose-400 p-0.5 cursor-pointer"
                           title="Quitar repuesto"
                         >
@@ -2155,8 +2234,14 @@ export const PosView: React.FC = () => {
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 max-h-[620px] overflow-y-auto pr-1">
             {filteredProducts.map((product) => {
               const tracksInv = productTracksInventory(product);
-              const inStock = !tracksInv || product.stock > 0;
-              const cartItem = posCart.find((i) => i.product.id === product.id);
+              const hasVariants = productHasVariants(product);
+              const variantDims = getProductVariantDimensions(product);
+              const inStock = !tracksInv || (hasVariants ? variantDims.inStockCount > 0 : product.stock > 0);
+              const cartQtySum = Math.round(
+                posCart
+                  .filter((i) => i.product.id === product.id)
+                  .reduce((sum, i) => sum + i.quantity, 0) * 1000
+              ) / 1000;
               const priceBs = product.salePrice * rate;
 
               return (
@@ -2214,6 +2299,28 @@ export const PosView: React.FC = () => {
                       </p>
                     )}
                     <p className="text-[11px] text-slate-500 whitespace-normal break-words leading-snug mt-0.5">{product.compatibility}</p>
+                    {hasVariants && (
+                      <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[10px] text-slate-700">
+                        <span className="font-semibold text-amber-800">
+                          {variantDims.totalCount} {variantDims.totalCount === 1 ? 'variante' : 'variantes'}
+                        </span>
+                        {variantDims.summaryText && (
+                          <span className="text-slate-500">· {variantDims.summaryText}</span>
+                        )}
+                        {variantDims.colors.length > 0 && (
+                          <span className="inline-flex items-center gap-1">
+                            {variantDims.colors.slice(0, 5).map((c) => (
+                              <span
+                                key={c.name}
+                                className="w-2.5 h-2.5 rounded-full border border-slate-300 shrink-0"
+                                style={{ backgroundColor: c.hex || '#64748B' }}
+                                title={c.name}
+                              />
+                            ))}
+                          </span>
+                        )}
+                      </div>
+                    )}
                     {(product.warehouseLocation || formatProductWeight(product)) && (
                       <div className="mt-1 flex flex-wrap items-center gap-1">
                         {product.warehouseLocation && (
@@ -2256,9 +2363,13 @@ export const PosView: React.FC = () => {
                     <button
                       type="button"
                       disabled={!inStock}
-                      className="px-2.5 py-1 bg-slate-900 hover:bg-amber-600 hover:text-slate-950 text-white rounded text-[11px] font-semibold transition-colors disabled:opacity-40"
+                      className="px-2.5 py-1 bg-slate-900 hover:bg-amber-600 hover:text-slate-950 text-white rounded text-[11px] font-semibold transition-colors disabled:opacity-40 cursor-pointer"
                     >
-                      {cartItem ? `En lista (${cartItem.quantity})` : '+ Agregar'}
+                      {cartQtySum > 0
+                        ? `En lista (${cartQtySum})`
+                        : hasVariants
+                        ? 'Elegir variante'
+                        : '+ Agregar'}
                     </button>
                   </div>
                 </div>
@@ -2572,15 +2683,20 @@ export const PosView: React.FC = () => {
               ) : (
                 <div className="space-y-2.5 max-h-[300px] overflow-y-auto pr-1">
                   {posCart.map((item) => {
+                    const lineKey = getCartLineKey(item.product.id, item.variantId);
+                    const variant = getVariantById(item.product, item.variantId);
+                    const variantLabel = item.variantLabel || formatProductVariantLabel(variant);
+                    const baseCatalogPrice = getVariantEffectiveUnitPrice(item.product, variant);
+                    const maxStock = getVariantOrProductStock(item.product, item.variantId);
                     const effectivePrice = getItemEffectivePrice(item);
                     const isPriceModified =
                       item.customPrice !== undefined &&
                       item.customPrice !== '' &&
-                      Number(item.customPrice) !== item.product.salePrice;
+                      Number(item.customPrice) !== baseCatalogPrice;
 
                     return (
                       <div
-                        key={item.product.id}
+                        key={lineKey}
                         className={`p-2.5 rounded-xl border text-xs space-y-2 transition-colors ${
                           isPriceModified ? 'bg-amber-50/40 border-amber-300' : 'bg-slate-50/60 border-slate-200'
                         }`}
@@ -2597,8 +2713,22 @@ export const PosView: React.FC = () => {
                                 </span>
                               )}
                             </div>
+                            {variantLabel && (
+                              <div className="flex items-center gap-1.5 text-[11px] font-semibold text-amber-800 mt-0.5">
+                                {variant?.colorHex && (
+                                  <span
+                                    className="w-2.5 h-2.5 rounded-full border border-slate-300 shrink-0"
+                                    style={{ backgroundColor: variant.colorHex }}
+                                  />
+                                )}
+                                <span>{variantLabel}</span>
+                              </div>
+                            )}
                             <span className="text-[10px] text-slate-400 font-mono">
-                              SKU: {item.product.sku}
+                              SKU: {variant?.sku || item.product.sku}
+                              {variant && productTracksInventory(item.product)
+                                ? ` · Stock var: ${maxStock}`
+                                : ''}
                             </span>
                           </div>
 
@@ -2613,7 +2743,7 @@ export const PosView: React.FC = () => {
                             </button>
                             <button
                               type="button"
-                              onClick={() => handleRemoveFromCart(item.product.id)}
+                              onClick={() => handleRemoveFromCart(lineKey)}
                               className="text-slate-400 hover:text-rose-600 p-1 rounded hover:bg-white cursor-pointer"
                               title="Eliminar este repuesto del ticket"
                             >
@@ -2628,7 +2758,7 @@ export const PosView: React.FC = () => {
                           <div className="flex items-center border border-slate-200 rounded-lg bg-white shrink-0 focus-within:border-amber-500 focus-within:ring-1 focus-within:ring-amber-400/40">
                             <button
                               type="button"
-                              onClick={() => handleUpdateQty(item.product.id, -1)}
+                              onClick={() => handleUpdateQty(lineKey, -1)}
                               className="p-1.5 hover:bg-slate-100 text-slate-700 cursor-pointer rounded-l-lg"
                               title="Restar cantidad"
                             >
@@ -2638,27 +2768,27 @@ export const PosView: React.FC = () => {
                               type="number"
                               inputMode="decimal"
                               min="1"
-                              max={productTracksInventory(item.product) ? item.product.stock : undefined}
+                              max={productTracksInventory(item.product) ? maxStock : undefined}
                               step="1"
-                              value={qtyDrafts[item.product.id] ?? String(item.quantity)}
-                              onChange={(e) => handleQtyInputChange(item.product.id, e.target.value)}
-                              onBlur={() => handleQtyInputCommit(item.product.id)}
+                              value={qtyDrafts[lineKey] ?? String(item.quantity)}
+                              onChange={(e) => handleQtyInputChange(lineKey, e.target.value)}
+                              onBlur={() => handleQtyInputCommit(lineKey)}
                               onFocus={(e) => e.currentTarget.select()}
                               onKeyDown={(e) => {
                                 if (e.key === 'Enter') {
                                   e.currentTarget.blur();
                                 } else if (e.key === 'Escape') {
-                                  clearQtyDraft(item.product.id);
+                                  clearQtyDraft(lineKey);
                                   e.currentTarget.blur();
                                 }
                               }}
-                              aria-label={`Cantidad de ${item.product.name}`}
+                              aria-label={`Cantidad de ${formatProductNameWithVariant(item.product.name, variantLabel)}`}
                               title="Usa las flechas o escribe la cantidad con el teclado"
                               className="w-16 px-1 py-0.5 font-mono font-bold text-xs text-center text-slate-900 bg-transparent border-x border-slate-100 outline-none tabular-nums"
                             />
                             <button
                               type="button"
-                              onClick={() => handleUpdateQty(item.product.id, 1)}
+                              onClick={() => handleUpdateQty(lineKey, 1)}
                               className="p-1.5 hover:bg-slate-100 text-slate-700 cursor-pointer rounded-r-lg"
                               title="Sumar cantidad"
                             >
@@ -2678,8 +2808,8 @@ export const PosView: React.FC = () => {
                                 type="number"
                                 step="any"
                                 min="0"
-                                value={item.customPrice !== undefined ? item.customPrice : item.product.salePrice}
-                                onChange={(e) => handleUpdateUnitPrice(item.product.id, e.target.value)}
+                                value={item.customPrice !== undefined ? item.customPrice : baseCatalogPrice}
+                                onChange={(e) => handleUpdateUnitPrice(lineKey, e.target.value)}
                                 className={`w-16 font-mono font-bold text-xs outline-none text-right ${
                                   isPriceModified ? 'text-amber-950 bg-amber-100/60 rounded px-1' : 'text-slate-900'
                                 }`}
@@ -2689,9 +2819,9 @@ export const PosView: React.FC = () => {
                             {isPriceModified && (
                               <button
                                 type="button"
-                                onClick={() => handleResetUnitPrice(item.product.id)}
+                                onClick={() => handleResetUnitPrice(lineKey)}
                                 className="text-slate-400 hover:text-amber-800 p-0.5 rounded cursor-pointer"
-                                title={`Restaurar precio original de catálogo: ${formatUSD(item.product.salePrice)}`}
+                                title={`Restaurar precio original de catálogo: ${formatUSD(baseCatalogPrice)}`}
                               >
                                 <RotateCcw className="w-3 h-3" />
                               </button>
@@ -6022,6 +6152,130 @@ export const PosView: React.FC = () => {
               >
                 Cerrar
               </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Modal Selector Rápido de Variante (Talla / Color) para Caja */}
+      {variantPickerProduct && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-[1px] flex items-center justify-center p-4"
+          onClick={() => setVariantPickerProduct(null)}
+        >
+          <div
+            className="bg-white rounded-2xl border border-slate-200 shadow-2xl w-full max-w-lg max-h-[85vh] flex flex-col overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="px-5 py-4 bg-slate-950 text-white flex items-start justify-between gap-3 shrink-0">
+              <div className="min-w-0">
+                <span className="text-[10px] font-bold uppercase tracking-wider text-amber-400 block">
+                  Seleccionar Variante (Talla / Color)
+                </span>
+                <h3 className="text-sm sm:text-base font-bold text-white leading-snug break-words mt-0.5">
+                  {variantPickerProduct.name}
+                </h3>
+                <p className="text-[11px] text-slate-400 font-mono mt-0.5">
+                  SKU base: {variantPickerProduct.sku} · Tasa BCV: Bs. {rate.toFixed(2)}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setVariantPickerProduct(null)}
+                className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 transition-colors cursor-pointer"
+                title="Cerrar selector"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="flex-1 overflow-y-auto p-4 space-y-2 bg-slate-50/70">
+              {(variantPickerProduct.variants || []).map((v) => {
+                const tracksInv = productTracksInventory(variantPickerProduct);
+                const variantStock = tracksInv ? Math.max(0, Number(v.stock) || 0) : 9999;
+                const isAvailable = !tracksInv || variantStock > 0;
+                const variantPrice = getVariantEffectiveUnitPrice(variantPickerProduct, v);
+                const variantLabel = formatProductVariantLabel(v) || v.sku || 'Variante';
+                const lineKey = getCartLineKey(variantPickerProduct.id, v.id);
+                const existingInCart = posCart.find(
+                  (item) => getCartLineKey(item.product.id, item.variantId) === lineKey
+                );
+
+                return (
+                  <button
+                    key={v.id}
+                    type="button"
+                    disabled={!isAvailable}
+                    onClick={() => {
+                      handleAddToCart(variantPickerProduct, v.id);
+                      setVariantPickerProduct(null);
+                    }}
+                    className={`w-full text-left p-3 rounded-xl border bg-white flex items-center justify-between gap-3 transition-all ${
+                      isAvailable
+                        ? 'border-slate-200 hover:border-amber-500 hover:shadow-xs cursor-pointer'
+                        : 'border-slate-200 opacity-55 cursor-not-allowed bg-slate-100'
+                    }`}
+                  >
+                    <div className="min-w-0 flex items-center gap-2.5">
+                      {v.colorHex && (
+                        <span
+                          className="w-5 h-5 rounded-full border border-slate-300 shrink-0 shadow-2xs"
+                          style={{ backgroundColor: v.colorHex }}
+                          title={v.color}
+                        />
+                      )}
+                      <div className="min-w-0">
+                        <p className="text-xs sm:text-sm font-bold text-slate-900 leading-snug break-words">
+                          {variantLabel}
+                        </p>
+                        <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-[11px] text-slate-500 mt-0.5">
+                          {v.sku && <span className="font-mono">SKU: {v.sku}</span>}
+                          <span
+                            className={`font-semibold ${
+                              !tracksInv
+                                ? 'text-indigo-700'
+                                : isAvailable
+                                ? 'text-emerald-700'
+                                : 'text-rose-600'
+                            }`}
+                          >
+                            {!tracksInv
+                              ? 'Bajo pedido'
+                              : isAvailable
+                              ? `${variantStock} en stock`
+                              : 'Agotada'}
+                          </span>
+                          {existingInCart && (
+                            <span className="font-bold text-amber-700 font-mono">
+                              · En lista: {existingInCart.quantity}
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="flex items-center gap-3 shrink-0">
+                      <div className="text-right tabular-nums">
+                        <span className="text-sm font-extrabold font-mono text-slate-950 block">
+                          {formatUSD(variantPrice)}
+                        </span>
+                        <span className="text-[10px] font-semibold font-mono text-emerald-700 block">
+                          {formatBs(variantPrice * rate)}
+                        </span>
+                      </div>
+                      <span
+                        className={`px-2.5 py-1 rounded-lg text-[11px] font-bold ${
+                          isAvailable
+                            ? 'bg-slate-900 text-white'
+                            : 'bg-slate-200 text-slate-500'
+                        }`}
+                      >
+                        {isAvailable ? '+ Agregar' : 'Agotada'}
+                      </span>
+                    </div>
+                  </button>
+                );
+              })}
             </div>
           </div>
         </div>

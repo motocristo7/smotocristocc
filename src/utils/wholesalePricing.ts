@@ -1,4 +1,5 @@
-import { Product, WholesaleDiscountTier } from '../types';
+import { Product, ProductVariant, WholesaleDiscountTier } from '../types';
+import { getVariantById, getVariantEffectiveUnitPrice } from './productVariants';
 
 const round2 = (value: number): number => Math.round((Number(value) || 0) * 100) / 100;
 
@@ -80,6 +81,8 @@ export function getProductWholesaleDisplayTiers(product: Product): {
 
 export interface CartWholesaleItemSummary {
   product: Product;
+  variantId?: string;
+  variant?: ProductVariant;
   quantity: number;
   regularUnitPriceUSD: number;
   effectiveUnitPriceUSD: number;
@@ -105,14 +108,17 @@ export interface CartWholesaleSummary {
 }
 
 export function calculateCartWholesaleSummary(
-  cart: Array<{ product: Product; quantity: number }>,
+  cart: Array<{ product: Product; variantId?: string; quantity: number }>,
   bcvRate: number
 ): CartWholesaleSummary {
   const safeRate = Number(bcvRate) > 0 ? Number(bcvRate) : 1;
 
   const itemSummaries: CartWholesaleItemSummary[] = cart.map((item) => {
     const qty = Math.max(1, Number(item.quantity) || 1);
-    const regularUnitPriceUSD = round2(Math.max(0, Number(item.product.salePrice) || 0));
+    const variant = getVariantById(item.product, item.variantId);
+    const regularUnitPriceUSD = round2(
+      Math.max(0, getVariantEffectiveUnitPrice(item.product, variant))
+    );
     const regularSubtotalUSD = round2(regularUnitPriceUSD * qty);
 
     const tiers = normalizeWholesaleTiers(item.product.wholesaleTiers);
@@ -131,6 +137,7 @@ export function calculateCartWholesaleSummary(
 
     return {
       product: item.product,
+      ...(variant ? { variantId: variant.id, variant } : item.variantId ? { variantId: item.variantId } : {}),
       quantity: qty,
       regularUnitPriceUSD,
       effectiveUnitPriceUSD,

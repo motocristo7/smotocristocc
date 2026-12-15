@@ -32,7 +32,9 @@
         "barcode": { "type": "string", "description": "Código de barras o EAN" },
         "warehouseLocation": { "type": "string", "description": "Ubicación física del repuesto en el almacén (ej. Estante A-3, Gaveta 2)" },
         "featured": { "type": "boolean", "description": "Indica si se destaca en la tienda online" },
-        "wholesaleTiers": { "type": "array", "description": "Escalas de descuento al mayor específicas de este repuesto según cantidad (minQty -> discountPct)" }
+        "wholesaleTiers": { "type": "array", "description": "Escalas de descuento al mayor específicas de este repuesto según cantidad (minQty -> discountPct)" },
+        "hasVariants": { "type": "boolean", "description": "Indica si el artículo maneja variantes específicas (tallas, colores, etc.)" },
+        "variants": { "type": "array", "description": "Variantes del artículo con talla, color, código HEX, stock individual, SKU y precio opcional" }
       },
       "required": ["id", "sku", "name", "category", "salePrice", "stock"]
     },

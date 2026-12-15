@@ -123,6 +123,15 @@ import {
   calculateCartWholesaleSummary,
   CartWholesaleSummary,
 } from '../utils/wholesalePricing';
+import {
+  applyVariantItemsStockDelta,
+  computeTotalVariantStock,
+  getCartLineKey,
+  getVariantById,
+  getVariantOrProductStock,
+  normalizeProductVariants,
+  productHasVariants,
+} from '../utils/productVariants';
 import { getPublicAppOrigin, PUBLIC_APP_ORIGIN } from '../utils/whatsapp';
 import { activeFirestoreConfig as firebaseConfig } from '../firebase';
 import {
@@ -338,6 +347,7 @@ export type AppView =
 
 export interface CartItem {
   product: Product;
+  variantId?: string;
   quantity: number;
 }
 
@@ -573,9 +583,9 @@ interface AppContextType {
 
   // Cart (USD)
   cart: CartItem[];
-  addToCart: (product: Product, quantity?: number) => void;
-  removeFromCart: (productId: string) => void;
-  updateCartQuantity: (productId: string, quantity: number) => void;
+  addToCart: (product: Product, quantity?: number, variantId?: string) => void;
+  removeFromCart: (productId: string, variantId?: string) => void;
+  updateCartQuantity: (productId: string, quantity: number, variantId?: string) => void;
   clearCart: () => void;
   cartTotal: number;
   cartTotalBs: number;
@@ -6843,6 +6853,16 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
       Number.isFinite(parsedAddWeight) && parsedAddWeight > 0
         ? Math.round(parsedAddWeight * 1000) / 1000
         : undefined;
+    const normalizedVariants = productData.hasVariants
+      ? normalizeProductVariants(productData.variants)
+      : [];
+    const hasValidVariants = Boolean(productData.hasVariants && normalizedVariants.length > 0);
+    const resolvedStock = !productTracksInventory(productData)
+      ? 0
+      : hasValidVariants
+      ? computeTotalVariantStock(normalizedVariants)
+      : Math.max(0, Number(productData.stock) || 0);
+
     const newProduct: Product = {
       ...productData,
       sku: (productData.sku || '').trim(),
@@ -6850,6 +6870,9 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
       weight: cleanAddWeight,
       weightUnit: cleanAddWeight !== undefined ? (productData.weightUnit === 'g' ? 'g' : 'kg') : undefined,
       imageUrl: cleanImage || productData.imageUrl || PRESET_PRODUCT_IMAGES.brakeKit,
+      hasVariants: hasValidVariants,
+      variants: hasValidVariants ? normalizedVariants : [],
+      stock: resolvedStock,
       id: `prod-${Date.now()}`,
     };
     setProducts((prev) => {
@@ -6897,6 +6920,26 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
       weightUpdates.weightUnit = updates.weightUnit === 'g' ? 'g' : 'kg';
     }
 
+    const nextHasVariantsFlag =
+      updates.hasVariants !== undefined ? Boolean(updates.hasVariants) : Boolean(existing.hasVariants);
+    const rawNextVariants =
+      updates.variants !== undefined ? updates.variants : existing.variants;
+    const normalizedVariants = nextHasVariantsFlag
+      ? normalizeProductVariants(rawNextVariants)
+      : [];
+    const hasValidVariants = nextHasVariantsFlag && normalizedVariants.length > 0;
+    const nextTracksInv =
+      (updates.tracksInventory !== undefined
+        ? updates.tracksInventory
+        : existing.tracksInventory) !== false;
+    const resolvedStock = !nextTracksInv
+      ? 0
+      : hasValidVariants
+      ? computeTotalVariantStock(normalizedVariants)
+      : updates.stock !== undefined
+      ? Math.max(0, Number(updates.stock) || 0)
+      : existing.stock;
+
     const updated: Product = {
       ...existing,
       ...updates,
@@ -6904,6 +6947,9 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
         ? { warehouseLocation: updates.warehouseLocation.trim() || undefined }
         : {}),
       ...weightUpdates,
+      hasVariants: hasValidVariants,
+      variants: hasValidVariants ? normalizedVariants : [],
+      stock: resolvedStock,
       imageUrl: img,
     };
 
@@ -7504,7 +7550,7 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
       saleData.customerId
     );
 
-    // Auto-deduct inventory & sync updated product stocks to Firestore (skipped when settling an already-deducted Open Account)
+    // Auto-deduct inventory (including per-variant stock) & sync updated product stocks to Firestore
     if (!saleData.skipInventoryDeduction) {
       setProducts((prevProducts) => {
         const touched: Product[] = [];
@@ -7525,11 +7571,15 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
             );
           });
           if (matchingItems.length > 0) {
-            const totalQty = matchingItems.reduce((s, it) => s + (Number(it.quantity) || 0), 0);
-            const updatedStock = Math.max(0, prod.stock - totalQty);
-            const updatedProd = { ...prod, stock: updatedStock };
-            touched.push(updatedProd);
-            return updatedProd;
+            const changes = matchingItems.map((it) => ({
+              variantId: it.variantId,
+              delta: -(Number(it.quantity) || 0),
+            }));
+            const { updatedProduct, changed } = applyVariantItemsStockDelta(prod, changes);
+            if (changed) {
+              touched.push(updatedProduct);
+              return updatedProduct;
+            }
           }
           return prod;
         });
@@ -7925,50 +7975,65 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
         return null;
       };
 
-      const oldQtyByProdId = new Map<string, number>();
-      const newQtyByProdId = new Map<string, number>();
+      const oldQtyByKey = new Map<string, { pid: string; variantId?: string; qty: number }>();
+      const newQtyByKey = new Map<string, { pid: string; variantId?: string; qty: number }>();
       const currentCatalog = productsRef.current;
 
       (existing.items || []).forEach((it) => {
         const pid = resolveProductIdForSaleItem(it, currentCatalog);
         if (!pid) return;
-        oldQtyByProdId.set(pid, (oldQtyByProdId.get(pid) || 0) + Math.max(0, Number(it.quantity) || 0));
+        const lineKey = getCartLineKey(pid, it.variantId);
+        const prevEntry = oldQtyByKey.get(lineKey);
+        oldQtyByKey.set(lineKey, {
+          pid,
+          variantId: it.variantId,
+          qty: (prevEntry?.qty || 0) + Math.max(0, Number(it.quantity) || 0),
+        });
       });
 
       normalizedItems.forEach((it) => {
         const pid = resolveProductIdForSaleItem(it, currentCatalog);
         if (!pid) return;
-        newQtyByProdId.set(pid, (newQtyByProdId.get(pid) || 0) + Math.max(0, Number(it.quantity) || 0));
+        const lineKey = getCartLineKey(pid, it.variantId);
+        const prevEntry = newQtyByKey.get(lineKey);
+        newQtyByKey.set(lineKey, {
+          pid,
+          variantId: it.variantId,
+          qty: (prevEntry?.qty || 0) + Math.max(0, Number(it.quantity) || 0),
+        });
       });
 
-      const affectedIds = new Set<string>([
-        ...Array.from(oldQtyByProdId.keys()),
-        ...Array.from(newQtyByProdId.keys()),
+      const affectedKeys = new Set<string>([
+        ...Array.from(oldQtyByKey.keys()),
+        ...Array.from(newQtyByKey.keys()),
       ]);
 
-      const deltaByProdId = new Map<string, number>();
-      affectedIds.forEach((pid) => {
-        const oldQty = oldQtyByProdId.get(pid) || 0;
-        const newQty = newQtyByProdId.get(pid) || 0;
-        const stockDelta = oldQty - newQty; // positivo = reponer al inventario, negativo = descontar del inventario
+      const changesByProdId = new Map<string, Array<{ variantId?: string; delta: number }>>();
+      affectedKeys.forEach((lineKey) => {
+        const oldEntry = oldQtyByKey.get(lineKey);
+        const newEntry = newQtyByKey.get(lineKey);
+        const pid = oldEntry?.pid || newEntry?.pid;
+        if (!pid) return;
+        const variantId = oldEntry?.variantId || newEntry?.variantId;
+        const stockDelta = (oldEntry?.qty || 0) - (newEntry?.qty || 0);
         if (stockDelta !== 0) {
-          deltaByProdId.set(pid, stockDelta);
+          const list = changesByProdId.get(pid) || [];
+          list.push({ variantId, delta: stockDelta });
+          changesByProdId.set(pid, list);
         }
       });
 
-      if (deltaByProdId.size > 0) {
+      if (changesByProdId.size > 0) {
         setProducts((prev) => {
           const touched: Product[] = [];
           const next = prev.map((prod) => {
             if (!productTracksInventory(prod)) return prod;
-            const delta = deltaByProdId.get(prod.id);
-            if (!delta) return prod;
-            const updatedProd: Product = {
-              ...prod,
-              stock: Math.max(0, prod.stock + delta),
-            };
-            touched.push(updatedProd);
-            return updatedProd;
+            const changes = changesByProdId.get(prod.id);
+            if (!changes || changes.length === 0) return prod;
+            const { updatedProduct, changed } = applyVariantItemsStockDelta(prod, changes);
+            if (!changed) return prod;
+            touched.push(updatedProduct);
+            return updatedProduct;
           });
           productsRef.current = next;
           queueMicrotask(() => {
@@ -9079,7 +9144,9 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
     direction: 'RESTORE' | 'DEDUCT'
   ): Promise<{ restoredUnits: number; touchedProducts: number }> => {
     const currentCatalog = productsRef.current;
-    const qtyByProdId = new Map<string, number>();
+    const changesByProdId = new Map<string, Array<{ variantId?: string; delta: number }>>();
+    const sign = direction === 'RESTORE' ? 1 : -1;
+    let totalUnits = 0;
 
     salesList.forEach((sale) => {
       (sale.items || []).forEach((item) => {
@@ -9088,30 +9155,27 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
         if (!pid) return;
         const qty = Math.max(0, Number(item.quantity) || 0);
         if (qty <= 0) return;
-        qtyByProdId.set(pid, (qtyByProdId.get(pid) || 0) + qty);
+        const list = changesByProdId.get(pid) || [];
+        list.push({ variantId: item.variantId, delta: sign * qty });
+        changesByProdId.set(pid, list);
       });
     });
 
-    if (qtyByProdId.size === 0) {
+    if (changesByProdId.size === 0) {
       return { restoredUnits: 0, touchedProducts: 0 };
     }
 
     const touched: Product[] = [];
-    let totalUnits = 0;
 
     const nextProducts = currentCatalog.map((prod) => {
       if (!productTracksInventory(prod)) return prod;
-      const qty = qtyByProdId.get(prod.id);
-      if (!qty || qty <= 0) return prod;
-      const currentStock = Number(prod.stock) || 0;
-      const nextStock =
-        direction === 'RESTORE'
-          ? currentStock + qty
-          : Math.max(0, currentStock - qty);
-      totalUnits += qty;
-      const updatedProd: Product = { ...prod, stock: nextStock };
-      touched.push(updatedProd);
-      return updatedProd;
+      const changes = changesByProdId.get(prod.id);
+      if (!changes || changes.length === 0) return prod;
+      const { updatedProduct, changed } = applyVariantItemsStockDelta(prod, changes);
+      if (!changed) return prod;
+      totalUnits += changes.reduce((sum, ch) => sum + Math.abs(ch.delta), 0);
+      touched.push(updatedProduct);
+      return updatedProduct;
     });
 
     if (touched.length === 0) {
@@ -18963,6 +19027,7 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
   // =========================================================================
   const adjustInventoryForOpenAccountItems = (items: SaleItem[], direction: 'DEDUCT' | 'RESTORE') => {
     if (!Array.isArray(items) || items.length === 0) return;
+    const sign = direction === 'DEDUCT' ? -1 : 1;
     setProducts((prevProducts) => {
       const touched: Product[] = [];
       const prevProdIdSet = new Set(prevProducts.map((p) => p.id));
@@ -18982,13 +19047,17 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
           );
         });
         if (matchingItems.length === 0) return prod;
-        const qtySum = matchingItems.reduce((s, it) => s + (Number(it.quantity) || 0), 0);
-        if (qtySum <= 0) return prod;
-        const nextStock =
-          direction === 'DEDUCT' ? Math.max(0, prod.stock - qtySum) : prod.stock + qtySum;
-        const updatedProd = { ...prod, stock: nextStock };
-        touched.push(updatedProd);
-        return updatedProd;
+        const changes = matchingItems
+          .filter((it) => (Number(it.quantity) || 0) > 0)
+          .map((it) => ({
+            variantId: it.variantId,
+            delta: sign * (Number(it.quantity) || 0),
+          }));
+        if (changes.length === 0) return prod;
+        const { updatedProduct, changed } = applyVariantItemsStockDelta(prod, changes);
+        if (!changed) return prod;
+        touched.push(updatedProduct);
+        return updatedProduct;
       });
       productsRef.current = next;
       if (touched.length > 0) {
@@ -19313,10 +19382,10 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
       return null;
     }
 
-    // Consolidate identical productId + unitPrice lines cleanly for the official invoice
+    // Consolidate identical productId + variantId + unitPrice lines cleanly for the official invoice
     const consolidatedMap = new Map<string, SaleItem>();
     for (const item of existing.items) {
-      const key = `${item.productId || item.sku || item.name}__${item.unitPrice}__${item.isService ? 'S' : 'P'}`;
+      const key = `${item.productId || item.sku || item.name}__${item.variantId || ''}__${item.unitPrice}__${item.isService ? 'S' : 'P'}`;
       const prev = consolidatedMap.get(key);
       if (prev) {
         const nextQty = prev.quantity + item.quantity;
@@ -19328,6 +19397,8 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
       } else {
         consolidatedMap.set(key, {
           productId: item.productId,
+          ...(item.variantId ? { variantId: item.variantId } : {}),
+          ...(item.variantLabel ? { variantLabel: item.variantLabel } : {}),
           sku: item.sku,
           name: item.name,
           category: item.category,
@@ -20170,19 +20241,33 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
 
     setProducts((prevProducts) => {
       const touched: Product[] = [];
+      const prevProdIdSet = new Set(prevProducts.map((p) => p.id));
       const next = prevProducts.map((prod) => {
         if (!productTracksInventory(prod)) return prod;
-        const itemOrdered = orderData.items.find(
-          (item) => item.productId === prod.id || item.sku === prod.sku
-        );
-        if (itemOrdered) {
-          const updatedStock = Math.max(0, prod.stock - itemOrdered.quantity);
-          const updatedProd = { ...prod, stock: updatedStock };
-          touched.push(updatedProd);
-          return updatedProd;
+        const orderedItems = orderData.items.filter((item) => {
+          if (item.productId && prevProdIdSet.has(item.productId)) {
+            return item.productId === prod.id;
+          }
+          return (
+            Boolean(item.sku) &&
+            Boolean(prod.sku) &&
+            item.sku!.trim().toLowerCase() === prod.sku.trim().toLowerCase()
+          );
+        });
+        if (orderedItems.length > 0) {
+          const changes = orderedItems.map((it) => ({
+            variantId: it.variantId,
+            delta: -(Number(it.quantity) || 0),
+          }));
+          const { updatedProduct, changed } = applyVariantItemsStockDelta(prod, changes);
+          if (changed) {
+            touched.push(updatedProduct);
+            return updatedProduct;
+          }
         }
         return prod;
       });
+      productsRef.current = next;
       queueMicrotask(() => {
         touched.forEach((p) => syncProductToFirestore(p).catch(() => {}));
       });
@@ -20219,16 +20304,29 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
     if (status === 'CANCELADO' && order.status !== 'CANCELADO') {
       setProducts((prev) => {
         const touched: Product[] = [];
+        const prevProdIdSet = new Set(prev.map((p) => p.id));
         const next = prev.map((prod) => {
           if (!productTracksInventory(prod)) return prod;
-          const item = order.items.find((i) => i.productId === prod.id || i.sku === prod.sku);
-          if (item) {
-            const updatedProd = { ...prod, stock: prod.stock + item.quantity };
-            touched.push(updatedProd);
-            return updatedProd;
+          const matchingItems = order.items.filter((i) => {
+            if (i.productId && prevProdIdSet.has(i.productId)) {
+              return i.productId === prod.id;
+            }
+            return Boolean(i.sku) && Boolean(prod.sku) && i.sku!.trim().toLowerCase() === prod.sku.trim().toLowerCase();
+          });
+          if (matchingItems.length > 0) {
+            const changes = matchingItems.map((it) => ({
+              variantId: it.variantId,
+              delta: Number(it.quantity) || 0,
+            }));
+            const { updatedProduct, changed } = applyVariantItemsStockDelta(prod, changes);
+            if (changed) {
+              touched.push(updatedProduct);
+              return updatedProduct;
+            }
           }
           return prod;
         });
+        productsRef.current = next;
         queueMicrotask(() => {
           touched.forEach((p) => syncProductToFirestore(p).catch(() => {}));
         });
@@ -20276,40 +20374,79 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
     });
   };
 
-  // Cart operations
-  const addToCart = (product: Product, quantity = 1) => {
+  // Cart operations (composite key: productId + optional variantId)
+  const addToCart = (product: Product, quantity = 1, variantId?: string) => {
     const tracksInv = productTracksInventory(product);
-    if (tracksInv && product.stock <= 0) return;
+    let resolvedVariantId = variantId;
+    if (productHasVariants(product)) {
+      if (!resolvedVariantId || !getVariantById(product, resolvedVariantId)) {
+        const firstAvailable = tracksInv
+          ? product.variants!.find((v) => (Number(v.stock) || 0) > 0) || product.variants![0]
+          : product.variants![0];
+        resolvedVariantId = firstAvailable?.id;
+      }
+    } else {
+      resolvedVariantId = undefined;
+    }
+
+    const availableStock = getVariantOrProductStock(product, resolvedVariantId);
+    if (tracksInv && availableStock <= 0) return;
+
+    const targetKey = getCartLineKey(product.id, resolvedVariantId);
 
     setCart((prevCart) => {
-      const existing = prevCart.find((item) => item.product.id === product.id);
+      const existing = prevCart.find(
+        (item) => getCartLineKey(item.product.id, item.variantId) === targetKey
+      );
       if (existing) {
         const nextQty = tracksInv
-          ? Math.min(product.stock, existing.quantity + quantity)
+          ? Math.min(availableStock, existing.quantity + quantity)
           : Math.max(1, existing.quantity + quantity);
         return prevCart.map((item) =>
-          item.product.id === product.id ? { ...item, product, quantity: nextQty } : item
+          getCartLineKey(item.product.id, item.variantId) === targetKey
+            ? { ...item, product, variantId: resolvedVariantId, quantity: nextQty }
+            : item
         );
       }
-      const initialQty = tracksInv ? Math.min(product.stock, quantity) : Math.max(1, quantity);
-      return [...prevCart, { product, quantity: initialQty }];
+      const initialQty = tracksInv ? Math.min(availableStock, quantity) : Math.max(1, quantity);
+      return [
+        ...prevCart,
+        {
+          product,
+          ...(resolvedVariantId ? { variantId: resolvedVariantId } : {}),
+          quantity: initialQty,
+        },
+      ];
     });
   };
 
-  const removeFromCart = (productId: string) => {
+  const removeFromCart = (productId: string, variantId?: string) => {
+    if (variantId !== undefined) {
+      const targetKey = getCartLineKey(productId, variantId);
+      setCart((prev) =>
+        prev.filter((item) => getCartLineKey(item.product.id, item.variantId) !== targetKey)
+      );
+      return;
+    }
     setCart((prev) => prev.filter((item) => item.product.id !== productId));
   };
 
-  const updateCartQuantity = (productId: string, quantity: number) => {
+  const updateCartQuantity = (productId: string, quantity: number, variantId?: string) => {
     if (quantity <= 0) {
-      removeFromCart(productId);
+      removeFromCart(productId, variantId);
       return;
     }
+    const targetKey = getCartLineKey(productId, variantId);
     setCart((prev) =>
       prev.map((item) => {
-        if (item.product.id === productId) {
+        const matches =
+          variantId !== undefined
+            ? getCartLineKey(item.product.id, item.variantId) === targetKey
+            : item.product.id === productId;
+        if (matches) {
+          const maxStock = getVariantOrProductStock(item.product, item.variantId);
           const validQty = productTracksInventory(item.product)
-            ? Math.min(item.product.stock, quantity)
+            ? Math.min(maxStock, quantity)
             : Math.max(1, quantity);
           return { ...item, quantity: validQty };
         }

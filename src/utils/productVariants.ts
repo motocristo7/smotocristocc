@@ -1,7 +1,12 @@
 import { Product, ProductVariant, productTracksInventory } from '../types';
 import { getProductImages, normalizeImageUrl } from './imageUrl';
+import {
+  calculateProductPricing,
+  ProductPricingAnalysis,
+  round2 as round2Pricing,
+} from './pricing';
 
-const round2 = (value: number): number => Math.round((Number(value) || 0) * 100) / 100;
+const round2 = round2Pricing;
 const round3 = (value: number): number => Math.round((Number(value) || 0) * 1000) / 1000;
 
 export const VARIANT_SIZE_PRESETS: Array<{ group: string; sizes: string[] }> = [
@@ -85,9 +90,17 @@ export function normalizeProductVariants(
     const imageUrl = normalizeImageUrl((raw.imageUrl || '').trim());
     const rawStock = Number(raw.stock);
     const stock = Number.isFinite(rawStock) && rawStock > 0 ? round3(rawStock) : 0;
+    const rawCostPrice = Number(raw.costPrice);
+    const costPrice =
+      Number.isFinite(rawCostPrice) && rawCostPrice > 0 ? round2(rawCostPrice) : undefined;
     const rawSalePrice = Number(raw.salePrice);
     const salePrice =
       Number.isFinite(rawSalePrice) && rawSalePrice > 0 ? round2(rawSalePrice) : undefined;
+    const rawSalePriceRefUSD = Number(raw.salePriceRefUSD);
+    const salePriceRefUSD =
+      Number.isFinite(rawSalePriceRefUSD) && rawSalePriceRefUSD > 0
+        ? round2(rawSalePriceRefUSD)
+        : undefined;
 
     if (!size && !color && !customLabel && !sku) {
       return;
@@ -111,7 +124,9 @@ export function normalizeProductVariants(
       ...(customLabel ? { customLabel } : {}),
       ...(sku ? { sku } : {}),
       stock,
+      ...(costPrice !== undefined ? { costPrice } : {}),
       ...(salePrice !== undefined ? { salePrice } : {}),
+      ...(salePriceRefUSD !== undefined ? { salePriceRefUSD } : {}),
       ...(imageUrl ? { imageUrl } : {}),
     });
   });
@@ -157,7 +172,7 @@ export function getVariantOrProductStock(product: Product, variantId?: string): 
 }
 
 export function getVariantEffectiveUnitPrice(
-  product: Product,
+  product: Pick<Product, 'salePrice'>,
   variant?: ProductVariant | null
 ): number {
   if (
@@ -169,6 +184,166 @@ export function getVariantEffectiveUnitPrice(
     return variant.salePrice;
   }
   return Math.max(0, Number(product.salePrice) || 0);
+}
+
+export function getVariantEffectiveCostPrice(
+  product: Pick<Product, 'costPrice'>,
+  variant?: ProductVariant | null
+): number {
+  if (
+    variant &&
+    typeof variant.costPrice === 'number' &&
+    Number.isFinite(variant.costPrice) &&
+    variant.costPrice > 0
+  ) {
+    return variant.costPrice;
+  }
+  return Math.max(0, Number(product.costPrice) || 0);
+}
+
+export function getVariantEffectiveSalePriceRefUSD(
+  product: Pick<Product, 'salePrice' | 'salePriceRefUSD'>,
+  variant?: ProductVariant | null
+): number {
+  if (
+    variant &&
+    typeof variant.salePriceRefUSD === 'number' &&
+    Number.isFinite(variant.salePriceRefUSD) &&
+    variant.salePriceRefUSD > 0
+  ) {
+    return variant.salePriceRefUSD;
+  }
+  if (
+    variant &&
+    typeof variant.salePrice === 'number' &&
+    Number.isFinite(variant.salePrice) &&
+    variant.salePrice > 0
+  ) {
+    return variant.salePrice;
+  }
+  return Math.max(0, Number(product.salePriceRefUSD) || Number(product.salePrice) || 0);
+}
+
+export function getVariantPricingAnalysis(
+  product: Pick<
+    Product,
+    | 'costPrice'
+    | 'costCurrencyOrigin'
+    | 'costPriceBs'
+    | 'referenceCostUSD'
+    | 'salePrice'
+    | 'salePriceRefUSD'
+    | 'salePriceBsBcv'
+  >,
+  variant: ProductVariant | null | undefined,
+  bcvRate: number,
+  usdtRate?: number
+): ProductPricingAnalysis {
+  if (!variant) {
+    return calculateProductPricing(product, bcvRate, usdtRate);
+  }
+  const hasOwnCost =
+    typeof variant.costPrice === 'number' &&
+    Number.isFinite(variant.costPrice) &&
+    variant.costPrice > 0;
+  const effectiveCost = hasOwnCost ? variant.costPrice! : Math.max(0, Number(product.costPrice) || 0);
+  const effectiveSale =
+    typeof variant.salePrice === 'number' &&
+    Number.isFinite(variant.salePrice) &&
+    variant.salePrice > 0
+      ? variant.salePrice
+      : Math.max(0, Number(product.salePrice) || 0);
+  const effectiveRefUSD =
+    typeof variant.salePriceRefUSD === 'number' &&
+    Number.isFinite(variant.salePriceRefUSD) &&
+    variant.salePriceRefUSD > 0
+      ? variant.salePriceRefUSD
+      : typeof variant.salePrice === 'number' && variant.salePrice > 0
+      ? undefined
+      : product.salePriceRefUSD;
+
+  return calculateProductPricing(
+    {
+      costPrice: effectiveCost,
+      costCurrencyOrigin: hasOwnCost ? 'DIVISAS' : product.costCurrencyOrigin,
+      costPriceBs: hasOwnCost ? undefined : product.costPriceBs,
+      referenceCostUSD: hasOwnCost ? effectiveCost : product.referenceCostUSD,
+      salePrice: effectiveSale,
+      salePriceRefUSD: effectiveRefUSD,
+      salePriceBsBcv: round2(effectiveSale * (Number(bcvRate) > 0 ? Number(bcvRate) : 1)),
+    },
+    bcvRate,
+    usdtRate
+  );
+}
+
+export function getProductVariantPriceRange(
+  product?: Pick<
+    Product,
+    'hasVariants' | 'variants' | 'salePrice' | 'costPrice' | 'salePriceRefUSD'
+  > | null
+): {
+  minSaleUSD: number;
+  maxSaleUSD: number;
+  minCostUSD: number;
+  maxCostUSD: number;
+  minRefUSD: number;
+  maxRefUSD: number;
+  hasSalePriceRange: boolean;
+  hasCostPriceRange: boolean;
+} {
+  const baseSale = Math.max(0, Number(product?.salePrice) || 0);
+  const baseCost = Math.max(0, Number(product?.costPrice) || 0);
+  const baseRef = Math.max(0, Number(product?.salePriceRefUSD) || baseSale);
+
+  if (!product || !productHasVariants(product)) {
+    return {
+      minSaleUSD: baseSale,
+      maxSaleUSD: baseSale,
+      minCostUSD: baseCost,
+      maxCostUSD: baseCost,
+      minRefUSD: baseRef,
+      maxRefUSD: baseRef,
+      hasSalePriceRange: false,
+      hasCostPriceRange: false,
+    };
+  }
+
+  const salePrices = product.variants!.map((v) =>
+    typeof v.salePrice === 'number' && Number.isFinite(v.salePrice) && v.salePrice > 0
+      ? v.salePrice
+      : baseSale
+  );
+  const costPrices = product.variants!.map((v) =>
+    typeof v.costPrice === 'number' && Number.isFinite(v.costPrice) && v.costPrice > 0
+      ? v.costPrice
+      : baseCost
+  );
+  const refPrices = product.variants!.map((v, idx) =>
+    typeof v.salePriceRefUSD === 'number' &&
+    Number.isFinite(v.salePriceRefUSD) &&
+    v.salePriceRefUSD > 0
+      ? v.salePriceRefUSD
+      : salePrices[idx]
+  );
+
+  const minSaleUSD = round2(Math.min(...salePrices));
+  const maxSaleUSD = round2(Math.max(...salePrices));
+  const minCostUSD = round2(Math.min(...costPrices));
+  const maxCostUSD = round2(Math.max(...costPrices));
+  const minRefUSD = round2(Math.min(...refPrices));
+  const maxRefUSD = round2(Math.max(...refPrices));
+
+  return {
+    minSaleUSD,
+    maxSaleUSD,
+    minCostUSD,
+    maxCostUSD,
+    minRefUSD,
+    maxRefUSD,
+    hasSalePriceRange: maxSaleUSD - minSaleUSD > 0.005,
+    hasCostPriceRange: maxCostUSD - minCostUSD > 0.005,
+  };
 }
 
 export function formatProductVariantLabel(

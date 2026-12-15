@@ -23,6 +23,7 @@ import {
   doesProductVariantMatchQuery,
   getProductDisplaySkuSummary,
   getProductAllImages,
+  getProductVariantPriceRange,
 } from '../../utils/productVariants';
 import { formatUSD, formatBs, sanitizePhone } from '../../utils/whatsapp';
 import {
@@ -1053,7 +1054,6 @@ export const Storefront: React.FC<StorefrontProps> = ({ onOpenCart }) => {
           <>
           <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 gap-2.5 sm:gap-3.5">
             {filteredProducts.map((product) => {
-              const priceBs = product.salePrice * settings.bcvRate;
               const unitInfo = getProductUnitInfo(product);
               const productImages = getProductImages(product, true);
               const rawIdx = cardImageIndices[product.id] ?? 0;
@@ -1071,6 +1071,9 @@ export const Storefront: React.FC<StorefrontProps> = ({ onOpenCart }) => {
               const hasVariants = productHasVariants(product);
               const hasMultipleVariants = hasVariants && (product.variants?.length || 0) > 1;
               const variantDims = getProductVariantDimensions(product);
+              const variantPriceRange = hasVariants ? getProductVariantPriceRange(product) : null;
+              const displayMinUSD = variantPriceRange ? variantPriceRange.minSaleUSD : product.salePrice;
+              const cardPriceBs = displayMinUSD * settings.bcvRate;
 
               return (
                 <article
@@ -1247,13 +1250,15 @@ export const Storefront: React.FC<StorefrontProps> = ({ onOpenCart }) => {
                             <>
                               <div className="flex items-baseline gap-1 flex-wrap">
                                 <span className="text-sm sm:text-base font-extrabold text-emerald-800 font-mono tabular-nums leading-none">
-                                  {formatUSD(firstWholesaleTier.unitPriceUSD)}
+                                  {variantPriceRange?.hasSalePriceRange
+                                    ? `Desde ${formatUSD(firstWholesaleTier.unitPriceUSD)}`
+                                    : formatUSD(firstWholesaleTier.unitPriceUSD)}
                                 </span>
                                 <span className="text-[10px] sm:text-[11px] font-semibold text-slate-600 leading-none">
                                   {unitInfo.priceSuffix}
                                 </span>
                                 <span className="text-[10px] font-mono text-slate-400 line-through tabular-nums leading-none">
-                                  {formatUSD(product.salePrice)}
+                                  {formatUSD(displayMinUSD)}
                                 </span>
                               </div>
                               <span className="text-[10px] sm:text-[11px] font-bold text-emerald-700 font-mono tabular-nums block leading-tight mt-0.5 truncate">
@@ -1267,14 +1272,16 @@ export const Storefront: React.FC<StorefrontProps> = ({ onOpenCart }) => {
                             <>
                               <div className="flex items-baseline gap-1 flex-wrap">
                                 <span className="text-sm sm:text-base font-extrabold text-slate-950 font-mono tabular-nums leading-none">
-                                  {formatUSD(product.salePrice)}
+                                  {variantPriceRange?.hasSalePriceRange
+                                    ? `Desde ${formatUSD(displayMinUSD)}`
+                                    : formatUSD(displayMinUSD)}
                                 </span>
                                 <span className="text-[10px] sm:text-[11px] font-semibold text-slate-600 leading-none">
                                   {unitInfo.priceSuffix}
                                 </span>
                               </div>
                               <span className="text-[10px] sm:text-[11px] font-bold text-emerald-700 font-mono tabular-nums block leading-tight mt-0.5 truncate">
-                                {formatBs(priceBs)}{' '}
+                                {formatBs(cardPriceBs)}{' '}
                                 <span className="font-normal text-slate-500 text-[9px]">
                                   {unitInfo.priceSuffix} · BCV
                                 </span>
@@ -1961,137 +1968,189 @@ export const Storefront: React.FC<StorefrontProps> = ({ onOpenCart }) => {
                           </span>
                         </div>
 
-                        {hasVariants && (
-                          <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3 space-y-3">
-                            <div className="flex items-center justify-between gap-2">
-                              <span className="text-[11px] font-bold uppercase tracking-wider text-slate-600">
-                                Elige tu Variante
-                              </span>
-                              <span className="text-xs font-bold text-slate-900">
-                                {activeVariantLabel || activeVariant?.sku}
-                              </span>
-                            </div>
-
-                            {variantDims.sizes.length > 0 && (
-                              <div className="space-y-1.5">
-                                <span className="text-[11px] font-semibold text-slate-500 block">
-                                  Talla:{' '}
-                                  <strong className="text-slate-900">
-                                    {activeVariant?.size || '—'}
-                                  </strong>
+                        {hasVariants && (() => {
+                          const modalPriceRange = getProductVariantPriceRange(selectedProduct);
+                          return (
+                            <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3 space-y-3">
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="text-[11px] font-bold uppercase tracking-wider text-slate-600">
+                                  Elige tu Variante
                                 </span>
-                                <div className="flex flex-wrap gap-1.5">
-                                  {variantDims.sizes.map((sz) => {
-                                    const isSelected =
-                                      (activeVariant?.size || '').trim().toLowerCase() ===
-                                      sz.trim().toLowerCase();
-                                    const sizeHasStock =
-                                      !tracksInv ||
-                                      variants.some(
+                                <span className="text-xs font-bold text-slate-900">
+                                  {activeVariantLabel || activeVariant?.sku}
+                                </span>
+                              </div>
+
+                              {variantDims.sizes.length > 0 && (
+                                <div className="space-y-1.5">
+                                  <span className="text-[11px] font-semibold text-slate-500 block">
+                                    Medida / Talla:{' '}
+                                    <strong className="text-slate-900">
+                                      {activeVariant?.size || '—'}
+                                    </strong>
+                                  </span>
+                                  <div className="flex flex-wrap gap-1.5">
+                                    {variantDims.sizes.map((sz) => {
+                                      const isSelected =
+                                        (activeVariant?.size || '').trim().toLowerCase() ===
+                                        sz.trim().toLowerCase();
+                                      const matchingSzVariants = variants.filter(
                                         (v) =>
                                           (v.size || '').trim().toLowerCase() ===
-                                            sz.trim().toLowerCase() && (Number(v.stock) || 0) > 0
+                                          sz.trim().toLowerCase()
                                       );
+                                      const sizeHasStock =
+                                        !tracksInv ||
+                                        matchingSzVariants.some((v) => (Number(v.stock) || 0) > 0);
+                                      const activeColor = (activeVariant?.color || '').trim().toLowerCase();
+                                      const matchedForPrice =
+                                        (activeColor
+                                          ? matchingSzVariants.find(
+                                              (v) =>
+                                                (v.color || '').trim().toLowerCase() === activeColor
+                                            )
+                                          : undefined) || matchingSzVariants[0];
+                                      const szPrice = matchedForPrice
+                                        ? getVariantEffectiveUnitPrice(selectedProduct, matchedForPrice)
+                                        : 0;
+                                      return (
+                                        <button
+                                          key={sz}
+                                          type="button"
+                                          onClick={() => handleSelectVariantSize(sz)}
+                                          className={`px-3 py-1.5 rounded-lg text-xs font-bold border transition-all cursor-pointer inline-flex items-center gap-1.5 ${
+                                            isSelected
+                                              ? 'bg-slate-900 text-white border-slate-900 ring-2 ring-amber-400/70'
+                                              : sizeHasStock
+                                              ? 'bg-white text-slate-800 border-slate-300 hover:border-amber-500'
+                                              : 'bg-slate-100 text-slate-400 border-slate-200 line-through'
+                                          }`}
+                                        >
+                                          <span>{sz}</span>
+                                          {modalPriceRange.hasSalePriceRange && szPrice > 0 && (
+                                            <span
+                                              className={`font-mono text-[10px] ${
+                                                isSelected ? 'text-amber-300' : 'text-emerald-700'
+                                              }`}
+                                            >
+                                              {formatUSD(szPrice)}
+                                            </span>
+                                          )}
+                                        </button>
+                                      );
+                                    })}
+                                  </div>
+                                </div>
+                              )}
+
+                              {variantDims.colors.length > 0 && (
+                                <div className="space-y-1.5">
+                                  <span className="text-[11px] font-semibold text-slate-500 block">
+                                    Color:{' '}
+                                    <strong className="text-slate-900">
+                                      {activeVariant?.color || '—'}
+                                    </strong>
+                                  </span>
+                                  <div className="flex flex-wrap gap-1.5">
+                                    {variantDims.colors.map((c) => {
+                                      const isSelected =
+                                        (activeVariant?.color || '').trim().toLowerCase() ===
+                                        c.name.trim().toLowerCase();
+                                      const activeSize = (activeVariant?.size || '').trim().toLowerCase();
+                                      const matchingColVariants = variants.filter(
+                                        (v) =>
+                                          (v.color || '').trim().toLowerCase() ===
+                                          c.name.trim().toLowerCase()
+                                      );
+                                      const colorHasStock =
+                                        !tracksInv ||
+                                        matchingColVariants.some(
+                                          (v) =>
+                                            (!activeSize ||
+                                              (v.size || '').trim().toLowerCase() === activeSize) &&
+                                            (Number(v.stock) || 0) > 0
+                                        ) ||
+                                        matchingColVariants.some((v) => (Number(v.stock) || 0) > 0);
+                                      const matchedForPrice =
+                                        (activeSize
+                                          ? matchingColVariants.find(
+                                              (v) =>
+                                                (v.size || '').trim().toLowerCase() === activeSize
+                                            )
+                                          : undefined) || matchingColVariants[0];
+                                      const colPrice = matchedForPrice
+                                        ? getVariantEffectiveUnitPrice(selectedProduct, matchedForPrice)
+                                        : 0;
+                                      return (
+                                        <button
+                                          key={c.name}
+                                          type="button"
+                                          onClick={() => handleSelectVariantColor(c.name)}
+                                          className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-semibold border transition-all cursor-pointer ${
+                                            isSelected
+                                              ? 'bg-slate-900 text-white border-slate-900 ring-2 ring-amber-400/70'
+                                              : colorHasStock
+                                              ? 'bg-white text-slate-800 border-slate-300 hover:border-amber-500'
+                                              : 'bg-slate-100 text-slate-400 border-slate-200 opacity-75'
+                                          }`}
+                                        >
+                                          <span
+                                            className="w-3.5 h-3.5 rounded-full border border-slate-300 shrink-0"
+                                            style={{ backgroundColor: c.hex || '#64748B' }}
+                                          />
+                                          <span>{c.name}</span>
+                                          {modalPriceRange.hasSalePriceRange &&
+                                            variantDims.sizes.length === 0 &&
+                                            colPrice > 0 && (
+                                              <span
+                                                className={`font-mono text-[10px] ${
+                                                  isSelected ? 'text-amber-300' : 'text-emerald-700'
+                                                }`}
+                                              >
+                                                {formatUSD(colPrice)}
+                                              </span>
+                                            )}
+                                        </button>
+                                      );
+                                    })}
+                                  </div>
+                                </div>
+                              )}
+
+                              {variantDims.sizes.length === 0 && variantDims.colors.length === 0 && (
+                                <div className="flex flex-wrap gap-1.5">
+                                  {variants.map((v) => {
+                                    const isSelected = activeVariant?.id === v.id;
+                                    const vAvail = !tracksInv || (Number(v.stock) || 0) > 0;
+                                    const vPrice = getVariantEffectiveUnitPrice(selectedProduct, v);
                                     return (
                                       <button
-                                        key={sz}
+                                        key={v.id}
                                         type="button"
-                                        onClick={() => handleSelectVariantSize(sz)}
-                                        className={`px-3 py-1.5 rounded-lg text-xs font-bold border transition-all cursor-pointer ${
+                                        onClick={() => syncModalVariantSelection(v)}
+                                        className={`px-3 py-1.5 rounded-lg text-xs font-semibold border transition-all cursor-pointer inline-flex items-center gap-1.5 ${
                                           isSelected
                                             ? 'bg-slate-900 text-white border-slate-900 ring-2 ring-amber-400/70'
-                                            : sizeHasStock
+                                            : vAvail
                                             ? 'bg-white text-slate-800 border-slate-300 hover:border-amber-500'
                                             : 'bg-slate-100 text-slate-400 border-slate-200 line-through'
                                         }`}
                                       >
-                                        {sz}
+                                        <span>{formatProductVariantLabel(v) || v.sku || 'Opción'}</span>
+                                        {modalPriceRange.hasSalePriceRange && vPrice > 0 && (
+                                          <span
+                                            className={`font-mono text-[10px] ${
+                                              isSelected ? 'text-amber-300' : 'text-emerald-700'
+                                            }`}
+                                          >
+                                            {formatUSD(vPrice)}
+                                          </span>
+                                        )}
                                       </button>
                                     );
                                   })}
                                 </div>
-                              </div>
-                            )}
-
-                            {variantDims.colors.length > 0 && (
-                              <div className="space-y-1.5">
-                                <span className="text-[11px] font-semibold text-slate-500 block">
-                                  Color:{' '}
-                                  <strong className="text-slate-900">
-                                    {activeVariant?.color || '—'}
-                                  </strong>
-                                </span>
-                                <div className="flex flex-wrap gap-1.5">
-                                  {variantDims.colors.map((c) => {
-                                    const isSelected =
-                                      (activeVariant?.color || '').trim().toLowerCase() ===
-                                      c.name.trim().toLowerCase();
-                                    const activeSize = (activeVariant?.size || '').trim().toLowerCase();
-                                    const colorHasStock =
-                                      !tracksInv ||
-                                      variants.some(
-                                        (v) =>
-                                          (v.color || '').trim().toLowerCase() ===
-                                            c.name.trim().toLowerCase() &&
-                                          (!activeSize ||
-                                            (v.size || '').trim().toLowerCase() === activeSize) &&
-                                          (Number(v.stock) || 0) > 0
-                                      ) ||
-                                      variants.some(
-                                        (v) =>
-                                          (v.color || '').trim().toLowerCase() ===
-                                            c.name.trim().toLowerCase() &&
-                                          (Number(v.stock) || 0) > 0
-                                      );
-                                    return (
-                                      <button
-                                        key={c.name}
-                                        type="button"
-                                        onClick={() => handleSelectVariantColor(c.name)}
-                                        className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-semibold border transition-all cursor-pointer ${
-                                          isSelected
-                                            ? 'bg-slate-900 text-white border-slate-900 ring-2 ring-amber-400/70'
-                                            : colorHasStock
-                                            ? 'bg-white text-slate-800 border-slate-300 hover:border-amber-500'
-                                            : 'bg-slate-100 text-slate-400 border-slate-200 opacity-75'
-                                        }`}
-                                      >
-                                        <span
-                                          className="w-3.5 h-3.5 rounded-full border border-slate-300 shrink-0"
-                                          style={{ backgroundColor: c.hex || '#64748B' }}
-                                        />
-                                        <span>{c.name}</span>
-                                      </button>
-                                    );
-                                  })}
-                                </div>
-                              </div>
-                            )}
-
-                            {variantDims.sizes.length === 0 && variantDims.colors.length === 0 && (
-                              <div className="flex flex-wrap gap-1.5">
-                                {variants.map((v) => {
-                                  const isSelected = activeVariant?.id === v.id;
-                                  const vAvail = !tracksInv || (Number(v.stock) || 0) > 0;
-                                  return (
-                                    <button
-                                      key={v.id}
-                                      type="button"
-                                      onClick={() => syncModalVariantSelection(v)}
-                                      className={`px-3 py-1.5 rounded-lg text-xs font-semibold border transition-all cursor-pointer ${
-                                        isSelected
-                                          ? 'bg-slate-900 text-white border-slate-900 ring-2 ring-amber-400/70'
-                                          : vAvail
-                                          ? 'bg-white text-slate-800 border-slate-300 hover:border-amber-500'
-                                          : 'bg-slate-100 text-slate-400 border-slate-200 line-through'
-                                      }`}
-                                    >
-                                      {formatProductVariantLabel(v) || v.sku || 'Opción'}
-                                    </button>
-                                  );
-                                })}
-                              </div>
-                            )}
+                              )}
 
                             {activeVariant?.sku && (
                               <p className="text-[11px] font-mono text-slate-500">
@@ -2099,7 +2158,8 @@ export const Storefront: React.FC<StorefrontProps> = ({ onOpenCart }) => {
                               </p>
                             )}
                           </div>
-                        )}
+                          );
+                        })()}
 
                         {modalWholesale.hasWholesale && (
                           <div className="rounded-xl border border-emerald-200 bg-emerald-50/60 p-3 space-y-2">

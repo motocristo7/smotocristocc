@@ -22,6 +22,11 @@ import {
   round2,
   suggestPriceFromTargetProfit,
 } from './pricing';
+import {
+  getVariantById,
+  getVariantPricingAnalysis,
+  productHasVariants,
+} from './productVariants';
 
 export type ProfitabilityPeriodPreset =
   | 'HOY'
@@ -682,7 +687,10 @@ export function buildProfitabilityReport(
         (item.sku ? productBySku.get(item.sku.trim().toLowerCase()) : undefined);
 
       if (prod) {
-        const pricing = productPricingMap.get(prod.id) || calculateProductPricing(prod, bcvRate, usdtRate);
+        const matchedVariant = item.variantId ? getVariantById(prod, item.variantId) : undefined;
+        const pricing = matchedVariant
+          ? getVariantPricingAnalysis(prod, matchedVariant, bcvRate, usdtRate)
+          : productPricingMap.get(prod.id) || calculateProductPricing(prod, bcvRate, usdtRate);
         const itemNomCost = pricing.costUsdAtBcv * qty;
         const itemRealCost = pricing.referenceCostUSD * qty;
         saleCogsNominal += itemNomCost;
@@ -1114,6 +1122,16 @@ export function buildProfitabilityReport(
   let inventoryValueAtSaleUSD = 0;
   input.products.forEach((p) => {
     if (!productTracksInventory(p)) return;
+    if (productHasVariants(p)) {
+      p.variants!.forEach((v) => {
+        const vStock = Math.max(0, Number(v.stock) || 0);
+        if (vStock <= 0) return;
+        const vPricing = getVariantPricingAnalysis(p, v, bcvRate, usdtRate);
+        inventoryValueAtCostUSD += vStock * vPricing.referenceCostUSD;
+        inventoryValueAtSaleUSD += vStock * vPricing.realRevenueDivisasUSD;
+      });
+      return;
+    }
     const stock = Math.max(0, Number(p.stock) || 0);
     if (stock <= 0) return;
     const pricing = productPricingMap.get(p.id) || calculateProductPricing(p, bcvRate, usdtRate);
@@ -1220,7 +1238,15 @@ export function buildProfitabilityReport(
       suggestedPriceRefUSD: targetRefUSD,
       estimatedMonthlyRecoveryUSD,
       capitalTiedUSD: productTracksInventory(p)
-        ? round2(Math.max(0, Number(p.stock) || 0) * pricing.referenceCostUSD)
+        ? productHasVariants(p)
+          ? round2(
+              p.variants!.reduce((sum, v) => {
+                const vStock = Math.max(0, Number(v.stock) || 0);
+                if (vStock <= 0) return sum;
+                return sum + vStock * getVariantPricingAnalysis(p, v, bcvRate, usdtRate).referenceCostUSD;
+              }, 0)
+            )
+          : round2(Math.max(0, Number(p.stock) || 0) * pricing.referenceCostUSD)
         : 0,
     };
   });

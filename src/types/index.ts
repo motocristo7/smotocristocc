@@ -279,13 +279,15 @@ export function formatPublicStockValue(stock: number): string {
 
 export interface ProductVariant {
   id: string;
-  size?: string; // Talla (ej. S, M, L, XL, 38, 40, Única)
+  size?: string; // Talla / Medida (ej. STD, 0.25, S, M, L, XL, 38, 40)
   color?: string; // Nombre del color (ej. Negro, Rojo, Azul)
   colorHex?: string; // Código HEX opcional para swatch visual
   customLabel?: string; // Atributo opcional (ej. Material, Acabado, Diseño)
-  sku?: string; // SKU específico opcional de esta variante
+  sku?: string; // SKU específico de esta variante
   stock: number; // Existencia individual de esta variante
-  salePrice?: number; // Precio USD-BCV opcional propio de esta variante
+  costPrice?: number; // Costo en Divisas ($ USD) propio de esta variante
+  salePrice?: number; // Precio de venta comercial USD-BCV propio de esta variante
+  salePriceRefUSD?: number; // SOLO ADMIN: Precio de venta de referencia en Divisas de esta variante
   imageUrl?: string; // Foto opcional específica de esta variante
 }
 

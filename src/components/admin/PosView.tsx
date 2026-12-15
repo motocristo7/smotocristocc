@@ -34,6 +34,8 @@ import {
   getProductVariantDimensions,
   doesProductVariantMatchQuery,
   getProductDisplaySkuSummary,
+  getVariantEffectiveCostPrice,
+  getProductVariantPriceRange,
 } from '../../utils/productVariants';
 import {
   SeatCoverLaborSection,
@@ -569,12 +571,12 @@ export const PosView: React.FC = () => {
       setEditFormError('Ingresa el nombre del repuesto.');
       return;
     }
-    const newPrice = Number(editPriceUSD);
-    if (isNaN(newPrice) || newPrice < 0) {
+    const hasVars = productHasVariants(editingProduct);
+    const newPrice = hasVars ? editingProduct.salePrice : Number(editPriceUSD);
+    if (!hasVars && (isNaN(newPrice) || newPrice < 0)) {
       setEditFormError('Ingresa un precio de venta válido.');
       return;
     }
-    const hasVars = productHasVariants(editingProduct);
     const finalSku = hasVars ? editingProduct.sku : editSku.trim() || editingProduct.sku;
     if (!hasVars) {
       const existingDup = products.find(
@@ -599,11 +601,11 @@ export const PosView: React.FC = () => {
     const updates: Partial<Product> = {
       name: editName.trim(),
       category: finalEditCategory,
-      salePrice: newPrice,
-      costPrice: editCostUSD !== '' ? Number(editCostUSD) : 0,
       ...(hasVars
         ? {}
         : {
+            salePrice: newPrice,
+            costPrice: editCostUSD !== '' ? Number(editCostUSD) : 0,
             stock: editStock !== '' ? Number(editStock) : editingProduct.stock,
             sku: finalSku,
           }),
@@ -2244,13 +2246,14 @@ export const PosView: React.FC = () => {
               const tracksInv = productTracksInventory(product);
               const hasVariants = productHasVariants(product);
               const variantDims = getProductVariantDimensions(product);
+              const variantPriceRange = hasVariants ? getProductVariantPriceRange(product) : null;
               const inStock = !tracksInv || (hasVariants ? variantDims.inStockCount > 0 : product.stock > 0);
               const cartQtySum = Math.round(
                 posCart
                   .filter((i) => i.product.id === product.id)
                   .reduce((sum, i) => sum + i.quantity, 0) * 1000
               ) / 1000;
-              const priceBs = product.salePrice * rate;
+              const priceBs = (variantPriceRange ? variantPriceRange.minSaleUSD : product.salePrice) * rate;
 
               return (
                 <div
@@ -2353,18 +2356,22 @@ export const PosView: React.FC = () => {
                     )}
                   </div>
 
-                  <div className="mt-3 pt-2 border-t border-slate-100 flex items-center justify-between">
-                    <div>
+                  <div className="mt-3 pt-2 border-t border-slate-100 flex items-center justify-between gap-2">
+                    <div className="min-w-0">
                       <div className="flex items-baseline gap-1 flex-wrap">
                         <span className="text-sm font-bold font-mono text-slate-950 tabular-nums">
-                          {formatUSD(product.salePrice)}
+                          {hasVariants && variantPriceRange?.hasSalePriceRange
+                            ? `Desde ${formatUSD(variantPriceRange.minSaleUSD)} – ${formatUSD(variantPriceRange.maxSaleUSD)}`
+                            : formatUSD(variantPriceRange ? variantPriceRange.minSaleUSD : product.salePrice)}
                         </span>
                         <span className="text-[10px] font-semibold text-slate-500">
                           {getProductUnitInfo(product).priceSuffix}
                         </span>
                       </div>
-                      <span className="text-[10px] font-semibold text-emerald-700 font-mono tabular-nums block">
-                        {formatBs(priceBs)}
+                      <span className="text-[10px] font-semibold text-emerald-700 font-mono tabular-nums block truncate">
+                        {hasVariants && variantPriceRange?.hasSalePriceRange
+                          ? `${formatBs(variantPriceRange.minSaleUSD * rate)} – ${formatBs(variantPriceRange.maxSaleUSD * rate)}`
+                          : formatBs(priceBs)}
                       </span>
                     </div>
 
@@ -4865,7 +4872,13 @@ export const PosView: React.FC = () => {
                     0
                   );
                   const suggestedMatCost = coverCartItems.reduce(
-                    (sum, item) => sum + (Number(item.product.costPrice) || 0) * item.quantity,
+                    (sum, item) =>
+                      sum +
+                      getVariantEffectiveCostPrice(
+                        item.product,
+                        getVariantById(item.product, item.variantId)
+                      ) *
+                        item.quantity,
                     0
                   );
                   return (
@@ -5751,57 +5764,98 @@ export const PosView: React.FC = () => {
               </div>
 
               {/* Pricing */}
-              <div className="p-3 bg-slate-50 border border-slate-200 rounded-xl space-y-2">
-                <div className="grid grid-cols-2 gap-3">
-                  <div>
-                    <label className="block text-xs font-bold text-slate-900 mb-1">
-                      Precio de Venta ($ USD) *
-                    </label>
-                    <div className="relative">
-                      <span className="absolute left-3 top-1/2 -translate-y-1/2 text-xs font-bold text-slate-400">$</span>
-                      <input
-                        type="number"
-                        step="any"
-                        min="0"
-                        required
-                        value={editPriceUSD}
-                        onChange={(e) => setEditPriceUSD(e.target.value === '' ? '' : Number(e.target.value))}
-                        className="w-full pl-7 pr-3 py-2 text-xs rounded-lg border border-slate-300 bg-white font-mono font-bold text-slate-900"
-                      />
-                    </div>
-                  </div>
-
-                  <div>
-                    <label className="block text-xs font-semibold text-slate-600 mb-1">
-                      Precio de Costo ($ USD)
-                    </label>
-                    <div className="relative">
-                      <span className="absolute left-3 top-1/2 -translate-y-1/2 text-xs font-bold text-slate-400">$</span>
-                      <input
-                        type="number"
-                        step="any"
-                        min="0"
-                        value={editCostUSD}
-                        onChange={(e) => setEditCostUSD(e.target.value === '' ? '' : Number(e.target.value))}
-                        className="w-full pl-7 pr-3 py-2 text-xs rounded-lg border border-slate-300 bg-white font-mono text-slate-700"
-                      />
-                    </div>
-                  </div>
-                </div>
-
-                <div className="flex items-center justify-between text-[11px] pt-1 border-t border-slate-200 text-slate-600">
-                  <span>Equivalente en Bolívares (Tasa BCV):</span>
-                  <span className="font-mono font-bold text-emerald-700">
-                    {editPriceUSD !== '' ? formatBs(Number(editPriceUSD) * rate) : 'Bs. 0,00'}
-                  </span>
-                </div>
-              </div>
-
               {productHasVariants(editingProduct) ? (
-                <div className="p-2.5 rounded-lg border border-amber-200 bg-amber-50/70 text-[11px] text-amber-950">
-                  <strong>Artículo con variantes:</strong> El stock y los SKUs individuales ({getProductDisplaySkuSummary(editingProduct)}) se administran desde el módulo de <strong>Inventario</strong>.
-                </div>
+                (() => {
+                  const eRange = getProductVariantPriceRange(editingProduct);
+                  return (
+                    <div className="p-3 bg-slate-100 border border-slate-200 rounded-xl space-y-2">
+                      <div className="grid grid-cols-2 gap-3 opacity-75">
+                        <div>
+                          <label className="block text-xs font-bold text-slate-600 mb-1">
+                            Precio de Venta ($ USD)
+                          </label>
+                          <input
+                            type="text"
+                            disabled
+                            readOnly
+                            value={
+                              eRange.hasSalePriceRange
+                                ? `Desde ${formatUSD(eRange.minSaleUSD)} – ${formatUSD(eRange.maxSaleUSD)}`
+                                : formatUSD(eRange.minSaleUSD)
+                            }
+                            className="w-full px-3 py-2 text-xs rounded-lg border border-slate-300 bg-slate-200/70 font-mono font-bold text-slate-600 cursor-not-allowed"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-xs font-semibold text-slate-600 mb-1">
+                            Precio de Costo ($ USD)
+                          </label>
+                          <input
+                            type="text"
+                            disabled
+                            readOnly
+                            value={
+                              eRange.hasCostPriceRange
+                                ? `${formatUSD(eRange.minCostUSD)} – ${formatUSD(eRange.maxCostUSD)}`
+                                : formatUSD(eRange.minCostUSD)
+                            }
+                            className="w-full px-3 py-2 text-xs rounded-lg border border-slate-300 bg-slate-200/70 font-mono text-slate-600 cursor-not-allowed"
+                          />
+                        </div>
+                      </div>
+                      <div className="p-2.5 rounded-lg border border-amber-200 bg-amber-50/70 text-[11px] text-amber-950">
+                        <strong>Artículo con variantes:</strong> El precio, costo, stock y SKUs individuales ({getProductDisplaySkuSummary(editingProduct)}) se administran por variante desde el módulo de <strong>Inventario</strong>.
+                      </div>
+                    </div>
+                  );
+                })()
               ) : (
+                <>
+                  <div className="p-3 bg-slate-50 border border-slate-200 rounded-xl space-y-2">
+                    <div className="grid grid-cols-2 gap-3">
+                      <div>
+                        <label className="block text-xs font-bold text-slate-900 mb-1">
+                          Precio de Venta ($ USD) *
+                        </label>
+                        <div className="relative">
+                          <span className="absolute left-3 top-1/2 -translate-y-1/2 text-xs font-bold text-slate-400">$</span>
+                          <input
+                            type="number"
+                            step="any"
+                            min="0"
+                            required
+                            value={editPriceUSD}
+                            onChange={(e) => setEditPriceUSD(e.target.value === '' ? '' : Number(e.target.value))}
+                            className="w-full pl-7 pr-3 py-2 text-xs rounded-lg border border-slate-300 bg-white font-mono font-bold text-slate-900"
+                          />
+                        </div>
+                      </div>
+
+                      <div>
+                        <label className="block text-xs font-semibold text-slate-600 mb-1">
+                          Precio de Costo ($ USD)
+                        </label>
+                        <div className="relative">
+                          <span className="absolute left-3 top-1/2 -translate-y-1/2 text-xs font-bold text-slate-400">$</span>
+                          <input
+                            type="number"
+                            step="any"
+                            min="0"
+                            value={editCostUSD}
+                            onChange={(e) => setEditCostUSD(e.target.value === '' ? '' : Number(e.target.value))}
+                            className="w-full pl-7 pr-3 py-2 text-xs rounded-lg border border-slate-300 bg-white font-mono text-slate-700"
+                          />
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="flex items-center justify-between text-[11px] pt-1 border-t border-slate-200 text-slate-600">
+                      <span>Equivalente en Bolívares (Tasa BCV):</span>
+                      <span className="font-mono font-bold text-emerald-700">
+                        {editPriceUSD !== '' ? formatBs(Number(editPriceUSD) * rate) : 'Bs. 0,00'}
+                      </span>
+                    </div>
+                  </div>
                 <div className="grid grid-cols-2 gap-3">
                   <div>
                     <label className="block text-xs font-bold text-slate-700 mb-1">
@@ -5841,6 +5895,7 @@ export const PosView: React.FC = () => {
                     )}
                   </div>
                 </div>
+                </>
               )}
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">

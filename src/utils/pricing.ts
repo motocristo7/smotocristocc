@@ -340,7 +340,20 @@ export function sanitizeProductForPublic(product: Product): Product {
       ? { wholesaleTiers: product.wholesaleTiers }
       : {}),
     ...(product.hasVariants && Array.isArray(product.variants) && product.variants.length > 0
-      ? { hasVariants: true, variants: product.variants }
+      ? {
+          hasVariants: true,
+          variants: product.variants.map((v) => ({
+            id: v.id,
+            ...(v.size ? { size: v.size } : {}),
+            ...(v.color ? { color: v.color } : {}),
+            ...(v.colorHex ? { colorHex: v.colorHex } : {}),
+            ...(v.customLabel ? { customLabel: v.customLabel } : {}),
+            ...(v.sku ? { sku: v.sku } : {}),
+            stock: Number(v.stock) || 0,
+            ...(typeof v.salePrice === 'number' && v.salePrice > 0 ? { salePrice: v.salePrice } : {}),
+            ...(v.imageUrl ? { imageUrl: v.imageUrl } : {}),
+          })),
+        }
       : {}),
   };
 }
@@ -387,7 +400,20 @@ export function serializePublicProductForApi(product: Record<string, any>, bcvRa
       ? { wholesaleTiers: product.wholesaleTiers }
       : {}),
     ...(product.hasVariants && Array.isArray(product.variants) && product.variants.length > 0
-      ? { hasVariants: true, variants: product.variants }
+      ? {
+          hasVariants: true,
+          variants: product.variants.map((v: Record<string, any>) => ({
+            id: v.id,
+            ...(v.size ? { size: v.size } : {}),
+            ...(v.color ? { color: v.color } : {}),
+            ...(v.colorHex ? { colorHex: v.colorHex } : {}),
+            ...(v.customLabel ? { customLabel: v.customLabel } : {}),
+            ...(v.sku ? { sku: v.sku } : {}),
+            stock: Number(v.stock) || 0,
+            ...(typeof v.salePrice === 'number' && v.salePrice > 0 ? { salePrice: v.salePrice } : {}),
+            ...(v.imageUrl ? { imageUrl: v.imageUrl } : {}),
+          })),
+        }
       : {}),
   };
 }

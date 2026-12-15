@@ -99,6 +99,9 @@ import {
   getProductVariantDimensions,
   doesProductVariantMatchQuery,
   getProductDisplaySkuSummary,
+  getVariantEffectiveUnitPrice,
+  getVariantPricingAnalysis,
+  getProductVariantPriceRange,
 } from '../../utils/productVariants';
 
 export const InventoryView: React.FC = () => {
@@ -446,7 +449,27 @@ export const InventoryView: React.FC = () => {
     const rawUnit = (product.unitOfMeasure || '').trim();
     const isPresetUnit = isPresetUnitOfMeasure(rawUnit);
     const normalizedExistingVariants = productHasVariants(product)
-      ? normalizeProductVariants(product.variants)
+      ? normalizeProductVariants(product.variants).map((v) => ({
+          ...v,
+          costPrice:
+            typeof v.costPrice === 'number' && v.costPrice > 0
+              ? v.costPrice
+              : normalizedDivisasCost > 0
+              ? normalizedDivisasCost
+              : undefined,
+          salePrice:
+            typeof v.salePrice === 'number' && v.salePrice > 0
+              ? v.salePrice
+              : product.salePrice > 0
+              ? product.salePrice
+              : undefined,
+          salePriceRefUSD:
+            typeof v.salePriceRefUSD === 'number' && v.salePriceRefUSD > 0
+              ? v.salePriceRefUSD
+              : pricing.salePriceRefUSD > 0
+              ? pricing.salePriceRefUSD
+              : undefined,
+        }))
       : [];
     setFormData({
       sku: product.sku,
@@ -505,6 +528,60 @@ export const InventoryView: React.FC = () => {
     );
     return { costUSD, saleBsBcv, analysis };
   }, [formData.costPrice, formData.salePrice, formData.salePriceRefUSD, rate, usdtRate]);
+
+  const formVariantSummary = useMemo(() => {
+    if (!formData.hasVariants || formData.variants.length === 0) {
+      return null;
+    }
+    const analyses = formData.variants.map((v) => {
+      const costUSD = Math.max(0, Number(v.costPrice) || 0);
+      const saleUsdBcv = Math.max(0, Number(v.salePrice) || 0);
+      const refUSD = Math.max(0, Number(v.salePriceRefUSD) || 0);
+      return {
+        costUSD,
+        saleUsdBcv,
+        saleBsBcv: round2(saleUsdBcv * rate),
+        analysis: calculateProductPricing(
+          {
+            costPrice: costUSD,
+            costCurrencyOrigin: 'DIVISAS',
+            costPriceBs: round2(costUSD * usdtRate),
+            referenceCostUSD: costUSD,
+            salePrice: saleUsdBcv,
+            salePriceRefUSD: refUSD,
+            salePriceBsBcv: round2(saleUsdBcv * rate),
+          },
+          rate,
+          usdtRate
+        ),
+      };
+    });
+    const salePrices = analyses.map((a) => a.saleUsdBcv).filter((n) => n > 0);
+    const costPrices = analyses.map((a) => a.costUSD).filter((n) => n > 0);
+    const refPrices = analyses.map((a) => a.analysis.salePriceRefUSD).filter((n) => n > 0);
+
+    const minSale = salePrices.length > 0 ? Math.min(...salePrices) : 0;
+    const maxSale = salePrices.length > 0 ? Math.max(...salePrices) : 0;
+    const minCost = costPrices.length > 0 ? Math.min(...costPrices) : 0;
+    const maxCost = costPrices.length > 0 ? Math.max(...costPrices) : 0;
+    const minRef = refPrices.length > 0 ? Math.min(...refPrices) : 0;
+    const maxRef = refPrices.length > 0 ? Math.max(...refPrices) : 0;
+
+    return {
+      minSale,
+      maxSale,
+      minSaleBs: round2(minSale * rate),
+      maxSaleBs: round2(maxSale * rate),
+      minCost,
+      maxCost,
+      minRef,
+      maxRef,
+      hasSaleRange: minSale !== maxSale,
+      hasCostRange: minCost !== maxCost,
+      hasRefRange: minRef !== maxRef,
+      missingPriceCount: formData.variants.filter((v) => !(Number(v.salePrice) > 0)).length,
+    };
+  }, [formData.hasVariants, formData.variants, rate, usdtRate]);
 
   const handleSalePriceRefUsdChange = (raw: string) => {
     const val = Math.max(0, parseFloat(raw) || 0);
@@ -977,6 +1054,20 @@ export const InventoryView: React.FC = () => {
         return;
       }
 
+      const missingPriceVariant = normalizedVariants.find((v) => !(Number(v.salePrice) > 0));
+      if (missingPriceVariant) {
+        const vName =
+          [missingPriceVariant.size, missingPriceVariant.color, missingPriceVariant.customLabel]
+            .filter(Boolean)
+            .join(' ') ||
+          missingPriceVariant.sku ||
+          'Sin etiqueta';
+        setFormError(
+          `⚠️ Cada variante debe tener su propio Precio de Venta BCV mayor a $0. Completa el precio de "${vName}".`
+        );
+        return;
+      }
+
       const seenVariantSkus = new Set<string>();
       for (const variant of normalizedVariants) {
         const vSkuLower = (variant.sku || '').trim().toLowerCase();
@@ -1051,12 +1142,26 @@ export const InventoryView: React.FC = () => {
           : 'kg'
         : undefined;
 
-    const finalCostDivisas = round2(Math.max(0, Number(formData.costPrice) || 0));
-    const finalSalePriceUsdBcv = round4(Math.max(0, Number(formData.salePrice) || 0));
+    const hasValidVariants = Boolean(formData.hasVariants && normalizedVariants.length > 0);
+    const anchorVariant = hasValidVariants
+      ? normalizedVariants
+          .slice()
+          .sort((a, b) => (Number(a.salePrice) || 0) - (Number(b.salePrice) || 0))[0]
+      : undefined;
+
+    const finalCostDivisas = hasValidVariants
+      ? round2(Math.max(0, Number(anchorVariant?.costPrice) || 0))
+      : round2(Math.max(0, Number(formData.costPrice) || 0));
+    const finalSalePriceUsdBcv = hasValidVariants
+      ? round4(Math.max(0, Number(anchorVariant?.salePrice) || 0))
+      : round4(Math.max(0, Number(formData.salePrice) || 0));
     const finalSalePriceBsBcv = round2(finalSalePriceUsdBcv * rate);
+    const rawRefUsd = hasValidVariants
+      ? Number(anchorVariant?.salePriceRefUSD) || 0
+      : Number(formData.salePriceRefUSD) || 0;
     const finalSalePriceRefUSD =
-      formData.salePriceRefUSD > 0
-        ? round2(formData.salePriceRefUSD)
+      rawRefUsd > 0
+        ? round2(rawRefUsd)
         : usdtRate > 0
         ? round2(finalSalePriceBsBcv / usdtRate)
         : round2(finalSalePriceUsdBcv);
@@ -1066,7 +1171,6 @@ export const InventoryView: React.FC = () => {
         ? formData.customUnitOfMeasure.trim() || 'UNIDAD'
         : formData.unitOfMeasure || 'UNIDAD';
 
-    const hasValidVariants = Boolean(formData.hasVariants && normalizedVariants.length > 0);
     const resolvedStock = !formData.tracksInventory
       ? 0
       : hasValidVariants
@@ -1145,6 +1249,26 @@ export const InventoryView: React.FC = () => {
     let lowOrNegMarginCount = 0;
 
     products.forEach((p) => {
+      if (productHasVariants(p)) {
+        let hasLowOrNeg = false;
+        p.variants!.forEach((v) => {
+          const vPricing = getVariantPricingAnalysis(p, v, rate, usdtRate);
+          if (productTracksInventory(p)) {
+            const qty = Math.max(0, Number(v.stock) || 0);
+            totalSaleBcvUSD += vPricing.salePriceUsdBcv * qty;
+            totalRefCostUSD += vPricing.referenceCostUSD * qty;
+            totalSaleRefUSD += vPricing.salePriceRefUSD * qty;
+          }
+          if (vPricing.status === 'negative' || vPricing.status === 'low') {
+            hasLowOrNeg = true;
+          }
+        });
+        if (hasLowOrNeg) {
+          lowOrNegMarginCount += 1;
+        }
+        return;
+      }
+
       const pricing = calculateProductPricing(p, rate, usdtRate);
       if (productTracksInventory(p)) {
         totalSaleBcvUSD += p.salePrice * p.stock;
@@ -1810,6 +1934,7 @@ export const InventoryView: React.FC = () => {
                               <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-[10px] text-slate-500">
                                 {previewVariants.map((v) => {
                                   const vLabel = [v.size, v.color, v.customLabel].filter(Boolean).join(' ') || 'Variante';
+                                  const vUnitPrice = getVariantEffectiveUnitPrice(product, v);
                                   return (
                                     <span key={v.id} className="inline-flex items-center gap-1 font-mono tabular-nums">
                                       {v.colorHex && (
@@ -1820,6 +1945,9 @@ export const InventoryView: React.FC = () => {
                                       )}
                                       <span className="font-sans font-semibold text-slate-700">{vLabel}</span>
                                       {v.sku && <span className="text-slate-500">({v.sku})</span>}
+                                      {vUnitPrice > 0 && (
+                                        <span className="text-emerald-700 font-semibold">· {formatUSD(vUnitPrice)}</span>
+                                      )}
                                       {tracksInv && (
                                         <span className={Number(v.stock) > 0 ? 'text-emerald-700 font-semibold' : 'text-rose-600 font-semibold'}>
                                           · {v.stock}
@@ -1883,97 +2011,201 @@ export const InventoryView: React.FC = () => {
                     </div>
 
                     {/* ZONE 2 (4 cols): Costo Divisas + Precio Venta BCV (Tienda) + % Utilidad Admin */}
-                    <div className="lg:col-span-4 grid grid-cols-3 gap-2 items-start pt-2 lg:pt-0 border-t lg:border-t-0 border-slate-100">
-                      {/* Costo Divisas */}
-                      <div className="text-left lg:text-right min-w-0">
-                        <span className="lg:hidden block text-[10px] font-bold uppercase text-slate-400 mb-0.5">
-                          Costo
-                        </span>
-                        <span
-                          className="font-mono font-bold text-slate-800 text-xs tabular-nums block"
-                          title="Costo único del repuesto en divisas ($ USD)"
-                        >
-                          {formatUSD(pricing.referenceCostUSD)}
-                        </span>
-                        <span className="text-[10px] text-slate-400 font-medium block">
-                          Divisas
-                        </span>
-                      </div>
+                    {(() => {
+                      const hasVars = productHasVariants(product);
+                      const vRange = hasVars ? getProductVariantPriceRange(product) : null;
+                      const vAnalyses = hasVars
+                        ? product.variants!.map((v) =>
+                            getVariantPricingAnalysis(product, v, rate, usdtRate)
+                          )
+                        : [];
+                      const validMargins = vAnalyses
+                        .map((a) => a.realProfitMarginPct)
+                        .filter((m): m is number => m !== null);
+                      const minMargin = validMargins.length > 0 ? Math.min(...validMargins) : null;
+                      const maxMargin = validMargins.length > 0 ? Math.max(...validMargins) : null;
+                      const worstVariantStatus = hasVars
+                        ? vAnalyses.some((a) => a.status === 'negative')
+                          ? 'negative'
+                          : vAnalyses.some((a) => a.status === 'low')
+                          ? 'low'
+                          : validMargins.length > 0
+                          ? 'healthy'
+                          : 'unknown'
+                        : pricing.status;
 
-                      {/* Precio Venta BCV (Tienda) + Ref. Divisas Solo Admin */}
-                      <div className="text-left lg:text-right min-w-0 bg-emerald-50/50 border border-emerald-200/80 rounded-lg px-2 py-1.5">
-                        <div className="flex items-baseline lg:justify-end gap-1 flex-wrap">
-                          <span className="font-mono font-black text-emerald-800 text-sm leading-none tabular-nums">
-                            {formatUSD(pricing.salePriceUsdBcv)}
-                          </span>
-                          <span className="text-[10px] font-bold text-slate-600">
-                            {unitInfo.priceSuffix}
-                          </span>
-                          <span className="text-[9px] font-extrabold uppercase text-emerald-800">
-                            BCV
-                          </span>
-                        </div>
-                        <span className="font-mono text-[10px] font-semibold text-slate-600 block mt-0.5 tabular-nums truncate">
-                          {formatBs(pricing.salePriceBsBcv)}
-                        </span>
-                        <span
-                          className="inline-flex items-center lg:justify-end gap-0.5 text-[10px] text-amber-800 font-mono font-semibold tabular-nums mt-0.5"
-                          title="Precio de Referencia en Divisas (Solo Admin)"
-                        >
-                          <Lock className="w-2.5 h-2.5 text-amber-600 shrink-0" />
-                          <span>{formatUSD(pricing.salePriceRefUSD)}</span>
-                        </span>
-                        {pricing.isBsLaggingRef && (
-                          <span
-                            className="block text-[9px] font-bold text-amber-800 mt-0.5 tabular-nums"
-                            title={`A tasa Binance actual (${formatBs(usdtRate)}), tu precio BCV equivale a ${formatUSD(pricing.realRevenueDivisasUSD)} en divisas`}
-                          >
-                            Bin: {formatUSD(pricing.realRevenueDivisasUSD)}
-                          </span>
-                        )}
-                      </div>
-
-                      {/* % Utilidad (Solo Admin) */}
-                      <div className="text-left lg:text-right min-w-0">
-                        <span className="lg:hidden block text-[10px] font-bold uppercase text-slate-400 mb-0.5">
-                          Utilidad
-                        </span>
-                        {pricing.realProfitMarginPct !== null ? (
-                          <div className="flex flex-col items-start lg:items-end gap-0.5">
-                            <span
-                              className={`inline-block px-1.5 py-0.5 rounded font-mono font-bold text-[11px] border tabular-nums ${
-                                pricing.status === 'healthy'
-                                  ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
-                                  : pricing.status === 'low'
-                                  ? 'bg-amber-50 text-amber-900 border-amber-300'
-                                  : 'bg-rose-50 text-rose-700 border-rose-300'
-                              }`}
-                              title="Margen % sobre venta"
-                            >
-                              {pricing.realProfitMarginPct.toFixed(1)}%
+                      return (
+                        <div className="lg:col-span-4 grid grid-cols-3 gap-2 items-start pt-2 lg:pt-0 border-t lg:border-t-0 border-slate-100">
+                          {/* Costo Divisas */}
+                          <div className="text-left lg:text-right min-w-0">
+                            <span className="lg:hidden block text-[10px] font-bold uppercase text-slate-400 mb-0.5">
+                              Costo
                             </span>
-                            {pricing.realProfitMarkupPct !== null && (
-                              <span className="font-mono text-[10px] text-slate-500 tabular-nums">
-                                s/C: {pricing.realProfitMarkupPct >= 0 ? '+' : ''}
-                                {pricing.realProfitMarkupPct.toFixed(0)}%
-                              </span>
+                            {hasVars && vRange ? (
+                              <>
+                                <span
+                                  className="font-mono font-bold text-slate-800 text-xs tabular-nums block"
+                                  title="Costo por variante en divisas ($ USD)"
+                                >
+                                  {vRange.hasCostPriceRange
+                                    ? `${formatUSD(vRange.minCostUSD)} – ${formatUSD(vRange.maxCostUSD)}`
+                                    : formatUSD(vRange.minCostUSD)}
+                                </span>
+                                <span className="text-[10px] text-amber-700 font-semibold block">
+                                  Por variante
+                                </span>
+                              </>
+                            ) : (
+                              <>
+                                <span
+                                  className="font-mono font-bold text-slate-800 text-xs tabular-nums block"
+                                  title="Costo único del repuesto en divisas ($ USD)"
+                                >
+                                  {formatUSD(pricing.referenceCostUSD)}
+                                </span>
+                                <span className="text-[10px] text-slate-400 font-medium block">
+                                  Divisas
+                                </span>
+                              </>
                             )}
-                            <span
-                              className={`font-mono text-[10px] font-semibold tabular-nums ${
-                                pricing.realProfitAmountUSD >= 0
-                                  ? 'text-emerald-700'
-                                  : 'text-rose-600'
-                              }`}
-                            >
-                              {pricing.realProfitAmountUSD >= 0 ? '+' : ''}
-                              {formatUSD(pricing.realProfitAmountUSD)}/{unitInfo.shortLabel}
-                            </span>
                           </div>
-                        ) : (
-                          <span className="text-[10px] text-slate-400 italic">Sin costo</span>
-                        )}
-                      </div>
-                    </div>
+
+                          {/* Precio Venta BCV (Tienda) + Ref. Divisas Solo Admin */}
+                          <div className="text-left lg:text-right min-w-0 bg-emerald-50/50 border border-emerald-200/80 rounded-lg px-2 py-1.5">
+                            {hasVars && vRange ? (
+                              <>
+                                <div className="flex items-baseline lg:justify-end gap-1 flex-wrap">
+                                  <span className="font-mono font-black text-emerald-800 text-xs sm:text-sm leading-none tabular-nums">
+                                    {vRange.hasSalePriceRange
+                                      ? `${formatUSD(vRange.minSaleUSD)} – ${formatUSD(vRange.maxSaleUSD)}`
+                                      : formatUSD(vRange.minSaleUSD)}
+                                  </span>
+                                  <span className="text-[10px] font-bold text-slate-600">
+                                    {unitInfo.priceSuffix}
+                                  </span>
+                                  <span className="text-[9px] font-extrabold uppercase text-emerald-800">
+                                    BCV
+                                  </span>
+                                </div>
+                                <span className="font-mono text-[10px] font-semibold text-slate-600 block mt-0.5 tabular-nums truncate">
+                                  {vRange.hasSalePriceRange
+                                    ? `${formatBs(vRange.minSaleUSD * rate)} – ${formatBs(vRange.maxSaleUSD * rate)}`
+                                    : formatBs(vRange.minSaleUSD * rate)}
+                                </span>
+                                <span
+                                  className="inline-flex items-center lg:justify-end gap-0.5 text-[10px] text-amber-800 font-mono font-semibold tabular-nums mt-0.5"
+                                  title="Precio de Referencia en Divisas (Solo Admin)"
+                                >
+                                  <Lock className="w-2.5 h-2.5 text-amber-600 shrink-0" />
+                                  <span>
+                                    {vRange.minRefUSD !== vRange.maxRefUSD
+                                      ? `${formatUSD(vRange.minRefUSD)} – ${formatUSD(vRange.maxRefUSD)}`
+                                      : formatUSD(vRange.minRefUSD)}
+                                  </span>
+                                </span>
+                              </>
+                            ) : (
+                              <>
+                                <div className="flex items-baseline lg:justify-end gap-1 flex-wrap">
+                                  <span className="font-mono font-black text-emerald-800 text-sm leading-none tabular-nums">
+                                    {formatUSD(pricing.salePriceUsdBcv)}
+                                  </span>
+                                  <span className="text-[10px] font-bold text-slate-600">
+                                    {unitInfo.priceSuffix}
+                                  </span>
+                                  <span className="text-[9px] font-extrabold uppercase text-emerald-800">
+                                    BCV
+                                  </span>
+                                </div>
+                                <span className="font-mono text-[10px] font-semibold text-slate-600 block mt-0.5 tabular-nums truncate">
+                                  {formatBs(pricing.salePriceBsBcv)}
+                                </span>
+                                <span
+                                  className="inline-flex items-center lg:justify-end gap-0.5 text-[10px] text-amber-800 font-mono font-semibold tabular-nums mt-0.5"
+                                  title="Precio de Referencia en Divisas (Solo Admin)"
+                                >
+                                  <Lock className="w-2.5 h-2.5 text-amber-600 shrink-0" />
+                                  <span>{formatUSD(pricing.salePriceRefUSD)}</span>
+                                </span>
+                                {pricing.isBsLaggingRef && (
+                                  <span
+                                    className="block text-[9px] font-bold text-amber-800 mt-0.5 tabular-nums"
+                                    title={`A tasa Binance actual (${formatBs(usdtRate)}), tu precio BCV equivale a ${formatUSD(pricing.realRevenueDivisasUSD)} en divisas`}
+                                  >
+                                    Bin: {formatUSD(pricing.realRevenueDivisasUSD)}
+                                  </span>
+                                )}
+                              </>
+                            )}
+                          </div>
+
+                          {/* % Utilidad (Solo Admin) */}
+                          <div className="text-left lg:text-right min-w-0">
+                            <span className="lg:hidden block text-[10px] font-bold uppercase text-slate-400 mb-0.5">
+                              Utilidad
+                            </span>
+                            {hasVars ? (
+                              minMargin !== null && maxMargin !== null ? (
+                                <div className="flex flex-col items-start lg:items-end gap-0.5">
+                                  <span
+                                    className={`inline-block px-1.5 py-0.5 rounded font-mono font-bold text-[11px] border tabular-nums ${
+                                      worstVariantStatus === 'healthy'
+                                        ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                                        : worstVariantStatus === 'low'
+                                        ? 'bg-amber-50 text-amber-900 border-amber-300'
+                                        : 'bg-rose-50 text-rose-700 border-rose-300'
+                                    }`}
+                                    title="Rango de margen % por variante"
+                                  >
+                                    {Math.abs(maxMargin - minMargin) > 0.1
+                                      ? `${minMargin.toFixed(0)}–${maxMargin.toFixed(0)}%`
+                                      : `${minMargin.toFixed(1)}%`}
+                                  </span>
+                                  <span className="text-[10px] text-slate-500 font-medium">
+                                    Por variante
+                                  </span>
+                                </div>
+                              ) : (
+                                <span className="text-[10px] text-slate-400 italic">Sin costo</span>
+                              )
+                            ) : pricing.realProfitMarginPct !== null ? (
+                              <div className="flex flex-col items-start lg:items-end gap-0.5">
+                                <span
+                                  className={`inline-block px-1.5 py-0.5 rounded font-mono font-bold text-[11px] border tabular-nums ${
+                                    pricing.status === 'healthy'
+                                      ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                                      : pricing.status === 'low'
+                                      ? 'bg-amber-50 text-amber-900 border-amber-300'
+                                      : 'bg-rose-50 text-rose-700 border-rose-300'
+                                  }`}
+                                  title="Margen % sobre venta"
+                                >
+                                  {pricing.realProfitMarginPct.toFixed(1)}%
+                                </span>
+                                {pricing.realProfitMarkupPct !== null && (
+                                  <span className="font-mono text-[10px] text-slate-500 tabular-nums">
+                                    s/C: {pricing.realProfitMarkupPct >= 0 ? '+' : ''}
+                                    {pricing.realProfitMarkupPct.toFixed(0)}%
+                                  </span>
+                                )}
+                                <span
+                                  className={`font-mono text-[10px] font-semibold tabular-nums ${
+                                    pricing.realProfitAmountUSD >= 0
+                                      ? 'text-emerald-700'
+                                      : 'text-rose-600'
+                                  }`}
+                                >
+                                  {pricing.realProfitAmountUSD >= 0 ? '+' : ''}
+                                  {formatUSD(pricing.realProfitAmountUSD)}/{unitInfo.shortLabel}
+                                </span>
+                              </div>
+                            ) : (
+                              <span className="text-[10px] text-slate-400 italic">Sin costo</span>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })()}
 
                     {/* ZONE 3 (3 cols): Stock Stepper + Visibilidad Tienda + Editar & Eliminar */}
                     <div className="lg:col-span-3 flex flex-wrap items-center justify-between lg:justify-end gap-2 pt-2 lg:pt-0 border-t lg:border-t-0 border-slate-100">
@@ -2643,7 +2875,15 @@ export const InventoryView: React.FC = () => {
                         </div>
                       </div>
                       <span className="text-[11px] font-mono font-semibold text-slate-700">
-                        Vista tienda: {formatUSD(formPricing.analysis.salePriceUsdBcv)} {activeUnitInfo.priceSuffix}
+                        Vista tienda:{' '}
+                        {formData.hasVariants && formVariantSummary
+                          ? formVariantSummary.minSale > 0
+                            ? formVariantSummary.hasSaleRange
+                              ? `Desde ${formatUSD(formVariantSummary.minSale)} – ${formatUSD(formVariantSummary.maxSale)}`
+                              : formatUSD(formVariantSummary.minSale)
+                            : 'Por variante'
+                          : formatUSD(formPricing.analysis.salePriceUsdBcv)}{' '}
+                        {activeUnitInfo.priceSuffix}
                       </span>
                     </div>
 
@@ -2727,7 +2967,15 @@ export const InventoryView: React.FC = () => {
                             El cliente verá en la tienda:{' '}
                             <strong className="text-slate-900">{activeUnitInfo.customerLabel}</strong>{' '}
                             <span className="font-mono text-emerald-700 font-bold">
-                              ({formatUSD(formPricing.analysis.salePriceUsdBcv)} {activeUnitInfo.priceSuffix})
+                              (
+                              {formData.hasVariants && formVariantSummary
+                                ? formVariantSummary.minSale > 0
+                                  ? formVariantSummary.hasSaleRange
+                                    ? `Desde ${formatUSD(formVariantSummary.minSale)} – ${formatUSD(formVariantSummary.maxSale)}`
+                                    : formatUSD(formVariantSummary.minSale)
+                                  : 'Precio por variante'
+                                : formatUSD(formPricing.analysis.salePriceUsdBcv)}{' '}
+                              {activeUnitInfo.priceSuffix})
                             </span>
                           </p>
                         </div>
@@ -2737,8 +2985,14 @@ export const InventoryView: React.FC = () => {
                 );
               })()}
 
-              {/* BLOQUE FINANCIERO SIMPLIFICADO: 1 COSTO EN DIVISAS + 2 PRECIOS DE VENTA ($ BCV TIENDA Y REF. DIVISAS ADMIN) */}
-              <div className="rounded-xl border border-slate-200 bg-slate-50/80 p-4 space-y-4">
+              {/* BLOQUE FINANCIERO: DESHABILITADO SI USA VARIANTES; 1 COSTO + 2 PRECIOS SI ES ÚNICO */}
+              <div
+                className={`rounded-xl border p-4 space-y-4 ${
+                  formData.hasVariants
+                    ? 'border-slate-200 bg-slate-100/80'
+                    : 'border-slate-200 bg-slate-50/80'
+                }`}
+              >
                 <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-slate-200">
                   <div className="flex items-center gap-2">
                     <Calculator className="w-4 h-4 text-amber-600" />
@@ -2761,217 +3015,317 @@ export const InventoryView: React.FC = () => {
                   </span>
                 </div>
 
-                {/* 1 Costo (Divisas) + 2 Precios de Venta ($ BCV Principal Tienda + $ Ref. Divisas Solo Admin) */}
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                  {/* Costo Único en Divisas */}
-                  <div className="bg-white border border-slate-300 rounded-xl p-3 flex flex-col justify-between">
-                    <label className="flex items-center justify-between font-bold text-slate-700 mb-1.5">
-                      <span>
-                        Costo Divisas ($ {
-                          getProductUnitInfo(
-                            formData.unitOfMeasure === 'CUSTOM'
-                              ? formData.customUnitOfMeasure || 'UNIDAD'
-                              : formData.unitOfMeasure
-                          ).priceSuffix
-                        }) *
-                      </span>
-                      <span className="text-[9px] uppercase bg-slate-100 text-slate-600 px-1.5 py-0.5 rounded font-bold">
-                        Único
-                      </span>
-                    </label>
-                    <input
-                      type="number"
-                      step="any"
-                      min="0"
-                      value={formData.costPrice}
-                      onChange={(e) => {
-                        const usdVal = Math.max(0, Number(e.target.value) || 0);
-                        setFormData({
-                          ...formData,
-                          costPrice: usdVal,
-                        });
-                      }}
-                      className="w-full p-2.5 rounded-lg border border-slate-300 bg-slate-50 focus:bg-white font-mono font-bold text-slate-900 text-sm"
-                    />
-                    <span className="text-[10px] text-slate-500 block mt-1.5">
-                      Costo base en dólares / divisas
-                    </span>
-                  </div>
-
-                  {/* Precio de Venta 1 (PRINCIPAL): Dólar a Tasa BCV (Tienda Online) */}
-                  <div className="bg-emerald-50 border-2 border-emerald-400 rounded-xl p-3 shadow-2xs flex flex-col justify-between">
-                    <label className="flex items-center justify-between font-extrabold text-emerald-950 mb-1.5">
-                      <span>
-                        Venta BCV ($ {
-                          getProductUnitInfo(
-                            formData.unitOfMeasure === 'CUSTOM'
-                              ? formData.customUnitOfMeasure || 'UNIDAD'
-                              : formData.unitOfMeasure
-                          ).priceSuffix
-                        }) *
-                      </span>
-                      <span className="text-[9px] uppercase bg-emerald-600 text-white px-1.5 py-0.5 rounded font-extrabold">
-                        Tienda Online
-                      </span>
-                    </label>
-                    <input
-                      type="number"
-                      step="any"
-                      min="0"
-                      required
-                      value={formData.salePrice}
-                      onChange={(e) => handleSalePriceUsdBcvChange(e.target.value)}
-                      className="w-full p-2.5 rounded-lg border border-emerald-400 bg-white font-mono font-black text-emerald-900 text-base"
-                    />
-                    <div className="flex items-center justify-between gap-1 text-[10px] font-mono text-emerald-800 font-semibold mt-1.5">
-                      <span>= {formatBs(formPricing.saleBsBcv)}</span>
-                      <span className="text-emerald-700/80">
-                        Binance: {formatUSD(formPricing.analysis.realRevenueDivisasUSD)}
-                      </span>
-                    </div>
-                  </div>
-
-                  {/* Precio de Venta 2 (SOLO ADMIN): Referencia en Divisas */}
-                  <div className="bg-amber-50/70 border border-amber-300 rounded-xl p-3 flex flex-col justify-between">
-                    <label className="flex items-center justify-between font-bold text-amber-950 mb-1.5">
-                      <span className="inline-flex items-center gap-1">
-                        <Lock className="w-3 h-3 text-amber-700" />
-                        <span>Ref. Divisas ($)</span>
-                      </span>
-                      <span className="text-[9px] uppercase bg-amber-200 text-amber-950 px-1.5 py-0.5 rounded font-extrabold">
-                        Solo Admin
-                      </span>
-                    </label>
-                    <input
-                      type="number"
-                      step="any"
-                      min="0"
-                      value={formData.salePriceRefUSD}
-                      onChange={(e) => handleSalePriceRefUsdChange(e.target.value)}
-                      className="w-full p-2.5 rounded-lg border border-amber-400 bg-white font-mono font-bold text-amber-950 text-sm"
-                    />
-                    <span className="text-[10px] text-amber-800 block mt-1.5">
-                      Solo visible en panel administrativo
-                    </span>
-                  </div>
-                </div>
-
-                {/* Calculadora rápida por % de Utilidad Objetivo + Sincronización con brecha */}
-                <div className="bg-white rounded-lg border border-slate-200 p-3 flex flex-wrap items-end justify-between gap-2.5">
-                  <div className="flex flex-wrap items-end gap-2">
-                    <div>
-                      <label className="block text-[10px] font-bold text-slate-600 mb-1">
-                        Sugerir Precios por % Utilidad
+                {formData.hasVariants ? (
+                  <div className="space-y-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-300 bg-amber-50/80 px-3.5 py-2.5 text-xs text-amber-950">
+                      <div className="flex items-start gap-2">
+                        <Layers className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
+                        <div>
+                          <p className="font-bold">
+                            Precio y costo general deshabilitados (modo Variantes activo)
+                          </p>
+                          <p className="text-[11px] text-amber-900/90 mt-0.5">
+                            Cada variante gestiona su propio Costo Divisas ($), Venta BCV ($) y Ref. Divisas ($) en el listado de variantes más abajo.
+                          </p>
+                        </div>
+                      </div>
+                      <label className="inline-flex items-center gap-1.5 text-[11px] text-amber-950 font-semibold cursor-pointer select-none">
+                        <input
+                          type="checkbox"
+                          checked={syncBsWithGap}
+                          onChange={(e) => setSyncBsWithGap(e.target.checked)}
+                          className="rounded border-amber-400 text-amber-600 focus:ring-amber-500"
+                        />
+                        <span>
+                          Sincronizar BCV ↔ Ref. ({exchangeGap.gapPct >= 0 ? '+' : ''}
+                          {exchangeGap.gapPct.toFixed(1)}%)
+                        </span>
                       </label>
-                      <div className="inline-flex rounded-lg border border-slate-200 bg-slate-50 p-0.5">
-                        <button
-                          type="button"
-                          onClick={() => setTargetProfitMode('margin')}
-                          className={`px-2 py-1 rounded text-[10px] font-bold cursor-pointer ${
-                            targetProfitMode === 'margin'
-                              ? 'bg-slate-900 text-white'
-                              : 'text-slate-600'
-                          }`}
-                        >
-                          Margen % (s/Venta)
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setTargetProfitMode('markup')}
-                          className={`px-2 py-1 rounded text-[10px] font-bold cursor-pointer ${
-                            targetProfitMode === 'markup'
-                              ? 'bg-slate-900 text-white'
-                              : 'text-slate-600'
-                          }`}
-                        >
-                          Markup % (s/Costo)
-                        </button>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 opacity-75 select-none">
+                      <div className="bg-slate-100 border border-slate-300 rounded-xl p-3">
+                        <div className="flex items-center justify-between font-bold text-slate-600 mb-1.5">
+                          <span>Costo Divisas ($)</span>
+                          <span className="text-[9px] uppercase bg-slate-200 text-slate-600 px-1.5 py-0.5 rounded font-bold">
+                            Por variante
+                          </span>
+                        </div>
+                        <input
+                          type="text"
+                          disabled
+                          readOnly
+                          value={
+                            formVariantSummary && formVariantSummary.minCost > 0
+                              ? formVariantSummary.hasCostRange
+                                ? `${formatUSD(formVariantSummary.minCost)} – ${formatUSD(formVariantSummary.maxCost)}`
+                                : formatUSD(formVariantSummary.minCost)
+                              : 'Definido por variante'
+                          }
+                          className="w-full p-2.5 rounded-lg border border-slate-300 bg-slate-200/70 font-mono font-bold text-slate-600 text-xs cursor-not-allowed"
+                        />
+                      </div>
+
+                      <div className="bg-slate-100 border border-slate-300 rounded-xl p-3">
+                        <div className="flex items-center justify-between font-bold text-slate-600 mb-1.5">
+                          <span>Venta BCV ($)</span>
+                          <span className="text-[9px] uppercase bg-slate-200 text-slate-600 px-1.5 py-0.5 rounded font-bold">
+                            Deshabilitado
+                          </span>
+                        </div>
+                        <input
+                          type="text"
+                          disabled
+                          readOnly
+                          value={
+                            formVariantSummary && formVariantSummary.minSale > 0
+                              ? formVariantSummary.hasSaleRange
+                                ? `Desde ${formatUSD(formVariantSummary.minSale)} – ${formatUSD(formVariantSummary.maxSale)}`
+                                : formatUSD(formVariantSummary.minSale)
+                              : 'Definido por variante'
+                          }
+                          className="w-full p-2.5 rounded-lg border border-slate-300 bg-slate-200/70 font-mono font-bold text-slate-600 text-xs cursor-not-allowed"
+                        />
+                      </div>
+
+                      <div className="bg-slate-100 border border-slate-300 rounded-xl p-3">
+                        <div className="flex items-center justify-between font-bold text-slate-600 mb-1.5">
+                          <span>Ref. Divisas ($)</span>
+                          <span className="text-[9px] uppercase bg-slate-200 text-slate-600 px-1.5 py-0.5 rounded font-bold">
+                            Por variante
+                          </span>
+                        </div>
+                        <input
+                          type="text"
+                          disabled
+                          readOnly
+                          value={
+                            formVariantSummary && formVariantSummary.minRef > 0
+                              ? formVariantSummary.hasRefRange
+                                ? `${formatUSD(formVariantSummary.minRef)} – ${formatUSD(formVariantSummary.maxRef)}`
+                                : formatUSD(formVariantSummary.minRef)
+                              : 'Definido por variante'
+                          }
+                          className="w-full p-2.5 rounded-lg border border-slate-300 bg-slate-200/70 font-mono font-bold text-slate-600 text-xs cursor-not-allowed"
+                        />
                       </div>
                     </div>
-                    <div className="w-20">
-                      <label className="block text-[10px] font-bold text-slate-600 mb-1">% Objetivo</label>
-                      <input
-                        type="number"
-                        step="1"
-                        min="0"
-                        max={targetProfitMode === 'margin' ? 95 : 1000}
-                        value={targetProfitInput}
-                        onChange={(e) => setTargetProfitInput(e.target.value)}
-                        className="w-full p-1.5 rounded-lg border border-slate-300 font-mono font-bold text-xs text-center"
-                      />
+                  </div>
+                ) : (
+                  <>
+                    {/* 1 Costo (Divisas) + 2 Precios de Venta ($ BCV Principal Tienda + $ Ref. Divisas Solo Admin) */}
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                      {/* Costo Único en Divisas */}
+                      <div className="bg-white border border-slate-300 rounded-xl p-3 flex flex-col justify-between">
+                        <label className="flex items-center justify-between font-bold text-slate-700 mb-1.5">
+                          <span>
+                            Costo Divisas ($ {
+                              getProductUnitInfo(
+                                formData.unitOfMeasure === 'CUSTOM'
+                                  ? formData.customUnitOfMeasure || 'UNIDAD'
+                                  : formData.unitOfMeasure
+                              ).priceSuffix
+                            }) *
+                          </span>
+                          <span className="text-[9px] uppercase bg-slate-100 text-slate-600 px-1.5 py-0.5 rounded font-bold">
+                            Único
+                          </span>
+                        </label>
+                        <input
+                          type="number"
+                          step="any"
+                          min="0"
+                          value={formData.costPrice}
+                          onChange={(e) => {
+                            const usdVal = Math.max(0, Number(e.target.value) || 0);
+                            setFormData({
+                              ...formData,
+                              costPrice: usdVal,
+                            });
+                          }}
+                          className="w-full p-2.5 rounded-lg border border-slate-300 bg-slate-50 focus:bg-white font-mono font-bold text-slate-900 text-sm"
+                        />
+                        <span className="text-[10px] text-slate-500 block mt-1.5">
+                          Costo base en dólares / divisas
+                        </span>
+                      </div>
+
+                      {/* Precio de Venta 1 (PRINCIPAL): Dólar a Tasa BCV (Tienda Online) */}
+                      <div className="bg-emerald-50 border-2 border-emerald-400 rounded-xl p-3 shadow-2xs flex flex-col justify-between">
+                        <label className="flex items-center justify-between font-extrabold text-emerald-950 mb-1.5">
+                          <span>
+                            Venta BCV ($ {
+                              getProductUnitInfo(
+                                formData.unitOfMeasure === 'CUSTOM'
+                                  ? formData.customUnitOfMeasure || 'UNIDAD'
+                                  : formData.unitOfMeasure
+                              ).priceSuffix
+                            }) *
+                          </span>
+                          <span className="text-[9px] uppercase bg-emerald-600 text-white px-1.5 py-0.5 rounded font-extrabold">
+                            Tienda Online
+                          </span>
+                        </label>
+                        <input
+                          type="number"
+                          step="any"
+                          min="0"
+                          required
+                          value={formData.salePrice}
+                          onChange={(e) => handleSalePriceUsdBcvChange(e.target.value)}
+                          className="w-full p-2.5 rounded-lg border border-emerald-400 bg-white font-mono font-black text-emerald-900 text-base"
+                        />
+                        <div className="flex items-center justify-between gap-1 text-[10px] font-mono text-emerald-800 font-semibold mt-1.5">
+                          <span>= {formatBs(formPricing.saleBsBcv)}</span>
+                          <span className="text-emerald-700/80">
+                            Binance: {formatUSD(formPricing.analysis.realRevenueDivisasUSD)}
+                          </span>
+                        </div>
+                      </div>
+
+                      {/* Precio de Venta 2 (SOLO ADMIN): Referencia en Divisas */}
+                      <div className="bg-amber-50/70 border border-amber-300 rounded-xl p-3 flex flex-col justify-between">
+                        <label className="flex items-center justify-between font-bold text-amber-950 mb-1.5">
+                          <span className="inline-flex items-center gap-1">
+                            <Lock className="w-3 h-3 text-amber-700" />
+                            <span>Ref. Divisas ($)</span>
+                          </span>
+                          <span className="text-[9px] uppercase bg-amber-200 text-amber-950 px-1.5 py-0.5 rounded font-extrabold">
+                            Solo Admin
+                          </span>
+                        </label>
+                        <input
+                          type="number"
+                          step="any"
+                          min="0"
+                          value={formData.salePriceRefUSD}
+                          onChange={(e) => handleSalePriceRefUsdChange(e.target.value)}
+                          className="w-full p-2.5 rounded-lg border border-amber-400 bg-white font-mono font-bold text-amber-950 text-sm"
+                        />
+                        <span className="text-[10px] text-amber-800 block mt-1.5">
+                          Solo visible en panel administrativo
+                        </span>
+                      </div>
                     </div>
-                    <button
-                      type="button"
-                      onClick={handleApplyTargetProfitSuggestion}
-                      disabled={formPricing.costUSD <= 0}
-                      className="px-3 py-1.5 bg-amber-500 hover:bg-amber-400 disabled:opacity-40 text-slate-950 font-bold text-[11px] rounded-lg cursor-pointer transition-colors"
+
+                    {/* Calculadora rápida por % de Utilidad Objetivo + Sincronización con brecha */}
+                    <div className="bg-white rounded-lg border border-slate-200 p-3 flex flex-wrap items-end justify-between gap-2.5">
+                      <div className="flex flex-wrap items-end gap-2">
+                        <div>
+                          <label className="block text-[10px] font-bold text-slate-600 mb-1">
+                            Sugerir Precios por % Utilidad
+                          </label>
+                          <div className="inline-flex rounded-lg border border-slate-200 bg-slate-50 p-0.5">
+                            <button
+                              type="button"
+                              onClick={() => setTargetProfitMode('margin')}
+                              className={`px-2 py-1 rounded text-[10px] font-bold cursor-pointer ${
+                                targetProfitMode === 'margin'
+                                  ? 'bg-slate-900 text-white'
+                                  : 'text-slate-600'
+                              }`}
+                            >
+                              Margen % (s/Venta)
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setTargetProfitMode('markup')}
+                              className={`px-2 py-1 rounded text-[10px] font-bold cursor-pointer ${
+                                targetProfitMode === 'markup'
+                                  ? 'bg-slate-900 text-white'
+                                  : 'text-slate-600'
+                              }`}
+                            >
+                              Markup % (s/Costo)
+                            </button>
+                          </div>
+                        </div>
+                        <div className="w-20">
+                          <label className="block text-[10px] font-bold text-slate-600 mb-1">% Objetivo</label>
+                          <input
+                            type="number"
+                            step="1"
+                            min="0"
+                            max={targetProfitMode === 'margin' ? 95 : 1000}
+                            value={targetProfitInput}
+                            onChange={(e) => setTargetProfitInput(e.target.value)}
+                            className="w-full p-1.5 rounded-lg border border-slate-300 font-mono font-bold text-xs text-center"
+                          />
+                        </div>
+                        <button
+                          type="button"
+                          onClick={handleApplyTargetProfitSuggestion}
+                          disabled={formPricing.costUSD <= 0}
+                          className="px-3 py-1.5 bg-amber-500 hover:bg-amber-400 disabled:opacity-40 text-slate-950 font-bold text-[11px] rounded-lg cursor-pointer transition-colors"
+                        >
+                          Calcular y Aplicar
+                        </button>
+                      </div>
+
+                      <label className="inline-flex items-center gap-1.5 text-[11px] text-slate-600 font-medium cursor-pointer select-none">
+                        <input
+                          type="checkbox"
+                          checked={syncBsWithGap}
+                          onChange={(e) => setSyncBsWithGap(e.target.checked)}
+                          className="rounded border-slate-300 text-amber-600 focus:ring-amber-500"
+                        />
+                        <span>
+                          Sincronizar $ BCV ↔ Ref. Divisas con brecha ({exchangeGap.gapPct >= 0 ? '+' : ''}
+                          {exchangeGap.gapPct.toFixed(1)}%)
+                        </span>
+                      </label>
+                    </div>
+
+                    {/* Indicador en Tiempo Real de % de Utilidad (Solo Admin) */}
+                    <div
+                      className={`rounded-xl p-3 border flex flex-wrap items-center justify-between gap-3 ${
+                        formPricing.analysis.status === 'healthy'
+                          ? 'bg-emerald-50 border-emerald-300 text-emerald-950'
+                          : formPricing.analysis.status === 'low'
+                          ? 'bg-amber-50 border-amber-300 text-amber-950'
+                          : formPricing.analysis.status === 'negative'
+                          ? 'bg-rose-50 border-rose-300 text-rose-950'
+                          : 'bg-slate-100 border-slate-200 text-slate-700'
+                      }`}
                     >
-                      Calcular y Aplicar
-                    </button>
-                  </div>
-
-                  <label className="inline-flex items-center gap-1.5 text-[11px] text-slate-600 font-medium cursor-pointer select-none">
-                    <input
-                      type="checkbox"
-                      checked={syncBsWithGap}
-                      onChange={(e) => setSyncBsWithGap(e.target.checked)}
-                      className="rounded border-slate-300 text-amber-600 focus:ring-amber-500"
-                    />
-                    <span>
-                      Sincronizar $ BCV ↔ Ref. Divisas con brecha ({exchangeGap.gapPct >= 0 ? '+' : ''}
-                      {exchangeGap.gapPct.toFixed(1)}%)
-                    </span>
-                  </label>
-                </div>
-
-                {/* Indicador en Tiempo Real de % de Utilidad (Solo Admin) */}
-                <div
-                  className={`rounded-xl p-3 border flex flex-wrap items-center justify-between gap-3 ${
-                    formPricing.analysis.status === 'healthy'
-                      ? 'bg-emerald-50 border-emerald-300 text-emerald-950'
-                      : formPricing.analysis.status === 'low'
-                      ? 'bg-amber-50 border-amber-300 text-amber-950'
-                      : formPricing.analysis.status === 'negative'
-                      ? 'bg-rose-50 border-rose-300 text-rose-950'
-                      : 'bg-slate-100 border-slate-200 text-slate-700'
-                  }`}
-                >
-                  <div>
-                    <span className="text-[10px] uppercase tracking-wider font-extrabold flex items-center gap-1">
-                      <Lock className="w-3 h-3" />
-                      <span>% Utilidad Real en Divisas (Solo Admin)</span>
-                    </span>
-                    <div className="flex flex-wrap items-baseline gap-3 mt-0.5 font-mono">
-                      <span className="text-base font-black">
-                        Margen:{' '}
-                        {formPricing.analysis.realProfitMarginPct !== null
-                          ? `${formPricing.analysis.realProfitMarginPct.toFixed(2)}%`
-                          : '—'}
-                      </span>
-                      <span className="text-xs font-bold opacity-85">
-                        s/Costo:{' '}
-                        {formPricing.analysis.realProfitMarkupPct !== null
-                          ? `${formPricing.analysis.realProfitMarkupPct >= 0 ? '+' : ''}${formPricing.analysis.realProfitMarkupPct.toFixed(2)}%`
-                          : '—'}
-                      </span>
-                      <span className="text-xs font-bold">
-                        Ganancia: {formPricing.analysis.realProfitAmountUSD >= 0 ? '+' : ''}
-                        {formatUSD(formPricing.analysis.realProfitAmountUSD)}/u
-                      </span>
+                      <div>
+                        <span className="text-[10px] uppercase tracking-wider font-extrabold flex items-center gap-1">
+                          <Lock className="w-3 h-3" />
+                          <span>% Utilidad Real en Divisas (Solo Admin)</span>
+                        </span>
+                        <div className="flex flex-wrap items-baseline gap-3 mt-0.5 font-mono">
+                          <span className="text-base font-black">
+                            Margen:{' '}
+                            {formPricing.analysis.realProfitMarginPct !== null
+                              ? `${formPricing.analysis.realProfitMarginPct.toFixed(2)}%`
+                              : '—'}
+                          </span>
+                          <span className="text-xs font-bold opacity-85">
+                            s/Costo:{' '}
+                            {formPricing.analysis.realProfitMarkupPct !== null
+                              ? `${formPricing.analysis.realProfitMarkupPct >= 0 ? '+' : ''}${formPricing.analysis.realProfitMarkupPct.toFixed(2)}%`
+                              : '—'}
+                          </span>
+                          <span className="text-xs font-bold">
+                            Ganancia: {formPricing.analysis.realProfitAmountUSD >= 0 ? '+' : ''}
+                            {formatUSD(formPricing.analysis.realProfitAmountUSD)}/u
+                          </span>
+                        </div>
+                      </div>
+                      <div className="text-right text-[10px] leading-tight">
+                        <span className="font-bold block">
+                          {formPricing.analysis.status === 'healthy' && '✓ Margen saludable (≥20%)'}
+                          {formPricing.analysis.status === 'low' && '⚠ Margen bajo (<20%)'}
+                          {formPricing.analysis.status === 'negative' && '⛔ Pérdida / Utilidad negativa'}
+                          {formPricing.analysis.status === 'unknown' && 'Ingresa costo y precio de venta'}
+                        </span>
+                        <span className="opacity-75 block">
+                          Margen = (Venta − Costo) ÷ Venta · s/Costo = (Venta − Costo) ÷ Costo
+                        </span>
+                      </div>
                     </div>
-                  </div>
-                  <div className="text-right text-[10px] leading-tight">
-                    <span className="font-bold block">
-                      {formPricing.analysis.status === 'healthy' && '✓ Margen saludable (≥20%)'}
-                      {formPricing.analysis.status === 'low' && '⚠ Margen bajo (<20%)'}
-                      {formPricing.analysis.status === 'negative' && '⛔ Pérdida / Utilidad negativa'}
-                      {formPricing.analysis.status === 'unknown' && 'Ingresa costo y precio de venta'}
-                    </span>
-                    <span className="opacity-75 block">
-                      Margen = (Venta − Costo) ÷ Venta · s/Costo = (Venta − Costo) ÷ Costo
-                    </span>
-                  </div>
-                </div>
+                  </>
+                )}
               </div>
 
               {/* Control de Inventario vs Fabricación bajo pedido */}
@@ -3209,6 +3563,10 @@ export const InventoryView: React.FC = () => {
                                     size: '',
                                     color: '',
                                     sku: '',
+                                    costPrice: prev.costPrice > 0 ? prev.costPrice : undefined,
+                                    salePrice: prev.salePrice > 0 ? prev.salePrice : undefined,
+                                    salePriceRefUSD:
+                                      prev.salePriceRefUSD > 0 ? prev.salePriceRefUSD : undefined,
                                     stock: prev.tracksInventory ? Math.max(0, Number(prev.stock) || 0) : 0,
                                   },
                                 ],
@@ -3605,6 +3963,14 @@ export const InventoryView: React.FC = () => {
                                               }
                                             : {}),
                                           sku: '',
+                                          costPrice:
+                                            prev.costPrice > 0 ? prev.costPrice : undefined,
+                                          salePrice:
+                                            prev.salePrice > 0 ? prev.salePrice : undefined,
+                                          salePriceRefUSD:
+                                            prev.salePriceRefUSD > 0
+                                              ? prev.salePriceRefUSD
+                                              : undefined,
                                           stock: prev.tracksInventory ? variantMatrixDefaultStock : 0,
                                         });
                                       });
@@ -3705,6 +4071,23 @@ export const InventoryView: React.FC = () => {
                             const isUploadingThisVariant = uploadingVariantId === variant.id;
                             const isEditingUrlForThis = variantUrlModalId === variant.id;
 
+                            const vCostUSD = Math.max(0, Number(variant.costPrice) || 0);
+                            const vSaleUsdBcv = Math.max(0, Number(variant.salePrice) || 0);
+                            const vSaleBsBcv = round2(vSaleUsdBcv * rate);
+                            const vPricingAnalysis = calculateProductPricing(
+                              {
+                                costPrice: vCostUSD,
+                                costCurrencyOrigin: 'DIVISAS',
+                                costPriceBs: round2(vCostUSD * usdtRate),
+                                referenceCostUSD: vCostUSD,
+                                salePrice: vSaleUsdBcv,
+                                salePriceRefUSD: Number(variant.salePriceRefUSD) || 0,
+                                salePriceBsBcv: vSaleBsBcv,
+                              },
+                              rate,
+                              usdtRate
+                            );
+
                             return (
                               <div
                                 key={variant.id || vIdx}
@@ -3763,7 +4146,7 @@ export const InventoryView: React.FC = () => {
                                     )}
                                   </div>
 
-                                  <div className="col-span-6 sm:col-span-3">
+                                  <div className={formData.tracksInventory ? 'col-span-7 sm:col-span-3' : 'col-span-10 sm:col-span-5'}>
                                     <label className="block text-[9px] font-bold uppercase text-slate-500 mb-0.5">
                                       Color (opc.)
                                     </label>
@@ -3813,7 +4196,7 @@ export const InventoryView: React.FC = () => {
                                   </div>
 
                                   {formData.tracksInventory && (
-                                    <div className="col-span-3 sm:col-span-1">
+                                    <div className="col-span-3 sm:col-span-2">
                                       <label className="block text-[9px] font-bold uppercase text-slate-500 mb-0.5">
                                         Stock
                                       </label>
@@ -3840,40 +4223,7 @@ export const InventoryView: React.FC = () => {
                                     </div>
                                   )}
 
-                                  <div
-                                    className={
-                                      formData.tracksInventory
-                                        ? 'col-span-3 sm:col-span-1'
-                                        : 'col-span-4 sm:col-span-2'
-                                    }
-                                  >
-                                    <label className="block text-[9px] font-bold uppercase text-slate-500 mb-0.5">
-                                      $ (opc.)
-                                    </label>
-                                    <input
-                                      type="number"
-                                      min={0}
-                                      step="any"
-                                      value={variant.salePrice ?? ''}
-                                      onChange={(e) => {
-                                        const raw = e.target.value;
-                                        const parsed = raw === '' ? undefined : Number(raw);
-                                        setFormData((prev) => ({
-                                          ...prev,
-                                          variants: prev.variants.map((it, i) =>
-                                            i === vIdx ? { ...it, salePrice: parsed } : it
-                                          ),
-                                        }));
-                                      }}
-                                      placeholder={
-                                        formData.salePrice > 0 ? String(formData.salePrice) : 'Base'
-                                      }
-                                      title="Opcional: deja vacío para usar el precio BCV general del artículo"
-                                      className="w-full px-1.5 py-1.5 rounded-lg border border-slate-200 bg-white text-xs font-mono text-slate-900 tabular-nums"
-                                    />
-                                  </div>
-
-                                  <div className="col-span-12 sm:col-span-1 flex items-center justify-end gap-1 sm:pt-4">
+                                  <div className="col-span-2 sm:col-span-1 flex items-center justify-end gap-1 pt-4">
                                     <button
                                       type="button"
                                       onClick={() => {
@@ -3928,6 +4278,153 @@ export const InventoryView: React.FC = () => {
                                     >
                                       <Trash2 className="w-3.5 h-3.5" />
                                     </button>
+                                  </div>
+                                </div>
+
+                                {/* Costo y Precios individuales de esta variante */}
+                                <div className="grid grid-cols-12 gap-2 items-start pt-1.5 border-t border-slate-200/80">
+                                  <div className="col-span-6 sm:col-span-3">
+                                    <label className="block text-[9px] font-bold uppercase text-slate-500 mb-0.5">
+                                      Costo Divisas ($)
+                                    </label>
+                                    <input
+                                      type="number"
+                                      min={0}
+                                      step="any"
+                                      value={variant.costPrice ?? ''}
+                                      onChange={(e) => {
+                                        const raw = e.target.value;
+                                        const parsed =
+                                          raw === '' ? undefined : Math.max(0, Number(raw) || 0);
+                                        setFormData((prev) => ({
+                                          ...prev,
+                                          variants: prev.variants.map((it, i) =>
+                                            i === vIdx ? { ...it, costPrice: parsed } : it
+                                          ),
+                                        }));
+                                      }}
+                                      placeholder="0.00"
+                                      className="w-full px-2 py-1.5 rounded-lg border border-slate-300 bg-white text-xs font-mono font-semibold text-slate-900 tabular-nums"
+                                    />
+                                  </div>
+
+                                  <div className="col-span-6 sm:col-span-3">
+                                    <label className="block text-[9px] font-extrabold uppercase text-emerald-800 mb-0.5">
+                                      Venta BCV ($) *
+                                    </label>
+                                    <input
+                                      type="number"
+                                      min={0}
+                                      step="any"
+                                      required
+                                      value={variant.salePrice ?? ''}
+                                      onChange={(e) => {
+                                        const raw = e.target.value;
+                                        const parsed =
+                                          raw === '' ? undefined : Math.max(0, Number(raw) || 0);
+                                        const nextBs = parsed !== undefined ? round2(parsed * rate) : 0;
+                                        const nextRef =
+                                          parsed !== undefined
+                                            ? usdtRate > 0
+                                              ? round2(nextBs / usdtRate)
+                                              : parsed
+                                            : undefined;
+                                        setFormData((prev) => ({
+                                          ...prev,
+                                          variants: prev.variants.map((it, i) =>
+                                            i === vIdx
+                                              ? {
+                                                  ...it,
+                                                  salePrice: parsed,
+                                                  ...(syncBsWithGap ? { salePriceRefUSD: nextRef } : {}),
+                                                }
+                                              : it
+                                          ),
+                                        }));
+                                        if (formError) setFormError(null);
+                                      }}
+                                      placeholder="0.00"
+                                      className="w-full px-2 py-1.5 rounded-lg border border-emerald-400 bg-emerald-50/40 text-xs font-mono font-black text-emerald-950 tabular-nums"
+                                    />
+                                    <span className="text-[10px] font-mono text-emerald-700 font-semibold block mt-0.5 tabular-nums">
+                                      = {formatBs(vSaleBsBcv)}
+                                    </span>
+                                  </div>
+
+                                  <div className="col-span-6 sm:col-span-3">
+                                    <label className="flex items-center gap-1 text-[9px] font-bold uppercase text-amber-900 mb-0.5">
+                                      <Lock className="w-2.5 h-2.5 text-amber-700" />
+                                      <span>Ref. Divisas ($)</span>
+                                    </label>
+                                    <input
+                                      type="number"
+                                      min={0}
+                                      step="any"
+                                      value={variant.salePriceRefUSD ?? ''}
+                                      onChange={(e) => {
+                                        const raw = e.target.value;
+                                        const parsed =
+                                          raw === '' ? undefined : Math.max(0, Number(raw) || 0);
+                                        const nextBs =
+                                          parsed !== undefined ? round2(parsed * usdtRate) : 0;
+                                        const nextUsdBcv =
+                                          parsed !== undefined
+                                            ? rate > 0
+                                              ? round2(nextBs / rate)
+                                              : parsed
+                                            : undefined;
+                                        setFormData((prev) => ({
+                                          ...prev,
+                                          variants: prev.variants.map((it, i) =>
+                                            i === vIdx
+                                              ? {
+                                                  ...it,
+                                                  salePriceRefUSD: parsed,
+                                                  ...(syncBsWithGap ? { salePrice: nextUsdBcv } : {}),
+                                                }
+                                              : it
+                                          ),
+                                        }));
+                                      }}
+                                      placeholder={
+                                        vSaleUsdBcv > 0
+                                          ? vPricingAnalysis.salePriceRefUSD.toFixed(2)
+                                          : 'Auto'
+                                      }
+                                      className="w-full px-2 py-1.5 rounded-lg border border-amber-300 bg-amber-50/50 text-xs font-mono font-semibold text-amber-950 tabular-nums"
+                                    />
+                                  </div>
+
+                                  <div className="col-span-6 sm:col-span-3 flex flex-col justify-center sm:pt-3.5">
+                                    {vPricingAnalysis.realProfitMarginPct !== null ? (
+                                      <div className="flex flex-wrap items-center gap-1.5 text-[10px] font-mono tabular-nums">
+                                        <span
+                                          className={`px-1.5 py-0.5 rounded font-bold border ${
+                                            vPricingAnalysis.status === 'healthy'
+                                              ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                                              : vPricingAnalysis.status === 'low'
+                                              ? 'bg-amber-50 text-amber-900 border-amber-300'
+                                              : 'bg-rose-50 text-rose-700 border-rose-300'
+                                          }`}
+                                        >
+                                          {vPricingAnalysis.realProfitMarginPct.toFixed(1)}%
+                                        </span>
+                                        <span
+                                          className={`font-semibold ${
+                                            vPricingAnalysis.realProfitAmountUSD >= 0
+                                              ? 'text-emerald-700'
+                                              : 'text-rose-600'
+                                          }`}
+                                        >
+                                          {vPricingAnalysis.realProfitAmountUSD >= 0 ? '+' : ''}
+                                          {formatUSD(vPricingAnalysis.realProfitAmountUSD)}
+                                        </span>
+                                      </div>
+                                    ) : (
+                                      <span className="text-[10px] text-slate-400 italic">
+                                        Sin costo asignado
+                                      </span>
+                                    )}
                                   </div>
                                 </div>
 
@@ -4705,11 +5202,25 @@ export const InventoryView: React.FC = () => {
                     return (
                       <>
                         <span className="font-semibold text-slate-900">
-                          Venta BCV: {formatUSD(formPricing.analysis.salePriceUsdBcv)} {summaryUnit.priceSuffix}
+                          Venta BCV:{' '}
+                          {formData.hasVariants && formVariantSummary
+                            ? formVariantSummary.minSale > 0
+                              ? formVariantSummary.hasSaleRange
+                                ? `Desde ${formatUSD(formVariantSummary.minSale)} – ${formatUSD(formVariantSummary.maxSale)}`
+                                : formatUSD(formVariantSummary.minSale)
+                              : 'Por variante'
+                            : formatUSD(formPricing.analysis.salePriceUsdBcv)}{' '}
+                          {summaryUnit.priceSuffix}
                         </span>
                         <span aria-hidden="true" className="text-slate-300">·</span>
                         <span className="font-mono text-emerald-700 font-semibold">
-                          {formatBs(formPricing.saleBsBcv)}
+                          {formData.hasVariants && formVariantSummary
+                            ? formVariantSummary.minSale > 0
+                              ? formVariantSummary.hasSaleRange
+                                ? `${formatBs(formVariantSummary.minSaleBs)} – ${formatBs(formVariantSummary.maxSaleBs)}`
+                                : formatBs(formVariantSummary.minSaleBs)
+                              : '—'
+                            : formatBs(formPricing.saleBsBcv)}
                         </span>
                         <span aria-hidden="true" className="text-slate-300">·</span>
                         {formData.tracksInventory ? (
@@ -4813,7 +5324,15 @@ export const InventoryView: React.FC = () => {
                     SKU: {getProductDisplaySkuSummary(productToDelete)} • Stock: {productToDelete.stock} unds
                   </p>
                   <p className="text-slate-700 text-[11px] font-semibold mt-0.5">
-                    {formatUSD(productToDelete.salePrice)} USD (equiv. {formatBs(productToDelete.salePrice * rate)})
+                    {(() => {
+                      if (productHasVariants(productToDelete)) {
+                        const r = getProductVariantPriceRange(productToDelete);
+                        return r.hasSalePriceRange
+                          ? `${formatUSD(r.minSaleUSD)} – ${formatUSD(r.maxSaleUSD)} USD (equiv. ${formatBs(r.minSaleUSD * rate)} – ${formatBs(r.maxSaleUSD * rate)})`
+                          : `${formatUSD(r.minSaleUSD)} USD (equiv. ${formatBs(r.minSaleUSD * rate)})`;
+                      }
+                      return `${formatUSD(productToDelete.salePrice)} USD (equiv. ${formatBs(productToDelete.salePrice * rate)})`;
+                    })()}
                   </p>
                 </div>
               </div>

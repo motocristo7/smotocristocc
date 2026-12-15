@@ -33,6 +33,7 @@ import {
   getCartLineKey,
   getProductVariantDimensions,
   doesProductVariantMatchQuery,
+  getProductDisplaySkuSummary,
 } from '../../utils/productVariants';
 import {
   SeatCoverLaborSection,
@@ -389,7 +390,7 @@ export const PosView: React.FC = () => {
 
   const duplicateEditSkuProduct = useMemo(() => {
     const q = editSku.trim().toLowerCase();
-    if (!q || !editingProduct) return null;
+    if (!q || !editingProduct || productHasVariants(editingProduct)) return null;
     return (
       products.find((p) => p.id !== editingProduct.id && (p.sku || '').trim().toLowerCase() === q) ||
       null
@@ -573,17 +574,20 @@ export const PosView: React.FC = () => {
       setEditFormError('Ingresa un precio de venta válido.');
       return;
     }
-    const finalSku = editSku.trim() || editingProduct.sku;
-    const existingDup = products.find(
-      (p) =>
-        p.id !== editingProduct.id &&
-        (p.sku || '').trim().toLowerCase() === finalSku.toLowerCase()
-    );
-    if (existingDup) {
-      setEditFormError(
-        `⚠️ El código SKU "${finalSku}" ya está registrado en otro repuesto (${existingDup.name}). No se permiten códigos repetidos.`
+    const hasVars = productHasVariants(editingProduct);
+    const finalSku = hasVars ? editingProduct.sku : editSku.trim() || editingProduct.sku;
+    if (!hasVars) {
+      const existingDup = products.find(
+        (p) =>
+          p.id !== editingProduct.id &&
+          (p.sku || '').trim().toLowerCase() === finalSku.toLowerCase()
       );
-      return;
+      if (existingDup) {
+        setEditFormError(
+          `⚠️ El código SKU "${finalSku}" ya está registrado en otro repuesto (${existingDup.name}). No se permiten códigos repetidos.`
+        );
+        return;
+      }
     }
     setEditFormError(null);
 
@@ -597,11 +601,15 @@ export const PosView: React.FC = () => {
       category: finalEditCategory,
       salePrice: newPrice,
       costPrice: editCostUSD !== '' ? Number(editCostUSD) : 0,
-      stock: editStock !== '' ? Number(editStock) : editingProduct.stock,
+      ...(hasVars
+        ? {}
+        : {
+            stock: editStock !== '' ? Number(editStock) : editingProduct.stock,
+            sku: finalSku,
+          }),
       brand: editBrand.trim() || 'Genérico',
       compatibility: editCompatibility.trim() || 'Universal',
       warehouseLocation: editLocation.trim() || undefined,
-      sku: finalSku,
       barcode: editBarcode.trim() || undefined,
     };
 
@@ -2257,7 +2265,7 @@ export const PosView: React.FC = () => {
                   <div>
                     <div className="flex items-center justify-between text-[10px] text-slate-400 font-mono mb-1">
                       <div className="flex items-center gap-1.5 flex-wrap">
-                        <span>{product.sku}</span>
+                        <span>{getProductDisplaySkuSummary(product)}</span>
                         {product.barcode && (
                           <span className="text-indigo-700 bg-indigo-50 border border-indigo-200/50 px-1 py-0.2 rounded flex items-center gap-0.5" title="Código de barra">
                             <Barcode className="w-2.5 h-2.5 text-indigo-500" />
@@ -5615,7 +5623,9 @@ export const PosView: React.FC = () => {
                 <div>
                   <h3 className="font-bold text-sm">Editar Repuesto</h3>
                   <p className="text-[11px] text-slate-400">
-                    Modifica los datos del repuesto registrado (SKU: {editingProduct.sku})
+                    {productHasVariants(editingProduct)
+                      ? `${editingProduct.variants!.length} variantes · SKUs: ${getProductDisplaySkuSummary(editingProduct)}`
+                      : `Modifica los datos del repuesto registrado (SKU: ${editingProduct.sku})`}
                   </p>
                 </div>
               </div>
@@ -5787,45 +5797,51 @@ export const PosView: React.FC = () => {
                 </div>
               </div>
 
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-xs font-bold text-slate-700 mb-1">
-                    Stock en Inventario *
-                  </label>
-                  <input
-                    type="number"
-                    min="0"
-                    required
-                    value={editStock}
-                    onChange={(e) => setEditStock(e.target.value === '' ? '' : Number(e.target.value))}
-                    className="w-full p-2.5 text-xs rounded-lg border border-slate-300 bg-slate-50 font-mono"
-                  />
+              {productHasVariants(editingProduct) ? (
+                <div className="p-2.5 rounded-lg border border-amber-200 bg-amber-50/70 text-[11px] text-amber-950">
+                  <strong>Artículo con variantes:</strong> El stock y los SKUs individuales ({getProductDisplaySkuSummary(editingProduct)}) se administran desde el módulo de <strong>Inventario</strong>.
                 </div>
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">
-                    Código SKU
-                  </label>
-                  <input
-                    type="text"
-                    value={editSku}
-                    onChange={(e) => {
-                      setEditSku(e.target.value);
-                      if (editFormError) setEditFormError(null);
-                    }}
-                    className={`w-full text-xs p-2.5 rounded-lg border font-mono ${
-                      duplicateEditSkuProduct
-                        ? 'border-rose-400 bg-rose-50 text-rose-900 focus:outline-hidden focus:border-rose-500'
-                        : 'border-slate-300 bg-slate-50'
-                    }`}
-                  />
-                  {duplicateEditSkuProduct && (
-                    <p className="text-[10px] text-rose-600 font-semibold mt-1 flex items-center gap-1">
-                      <AlertCircle className="w-3 h-3 shrink-0" />
-                      <span>Ya registrado: {duplicateEditSkuProduct.name}</span>
-                    </p>
-                  )}
+              ) : (
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-xs font-bold text-slate-700 mb-1">
+                      Stock en Inventario *
+                    </label>
+                    <input
+                      type="number"
+                      min="0"
+                      required
+                      value={editStock}
+                      onChange={(e) => setEditStock(e.target.value === '' ? '' : Number(e.target.value))}
+                      className="w-full p-2.5 text-xs rounded-lg border border-slate-300 bg-slate-50 font-mono"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 mb-1">
+                      Código SKU
+                    </label>
+                    <input
+                      type="text"
+                      value={editSku}
+                      onChange={(e) => {
+                        setEditSku(e.target.value);
+                        if (editFormError) setEditFormError(null);
+                      }}
+                      className={`w-full text-xs p-2.5 rounded-lg border font-mono ${
+                        duplicateEditSkuProduct
+                          ? 'border-rose-400 bg-rose-50 text-rose-900 focus:outline-hidden focus:border-rose-500'
+                          : 'border-slate-300 bg-slate-50'
+                      }`}
+                    />
+                    {duplicateEditSkuProduct && (
+                      <p className="text-[10px] text-rose-600 font-semibold mt-1 flex items-center gap-1">
+                        <AlertCircle className="w-3 h-3 shrink-0" />
+                        <span>Ya registrado: {duplicateEditSkuProduct.name}</span>
+                      </p>
+                    )}
+                  </div>
                 </div>
-              </div>
+              )}
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
@@ -6176,7 +6192,7 @@ export const PosView: React.FC = () => {
                   {variantPickerProduct.name}
                 </h3>
                 <p className="text-[11px] text-slate-400 font-mono mt-0.5">
-                  SKU base: {variantPickerProduct.sku} · Tasa BCV: Bs. {rate.toFixed(2)}
+                  {variantPickerProduct.variants?.length || 0} opciones disponibles · Tasa BCV: Bs. {rate.toFixed(2)}
                 </p>
               </div>
               <button

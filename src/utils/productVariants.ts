@@ -1,9 +1,14 @@
 import { Product, ProductVariant, productTracksInventory } from '../types';
+import { getProductImages, normalizeImageUrl } from './imageUrl';
 
 const round2 = (value: number): number => Math.round((Number(value) || 0) * 100) / 100;
 const round3 = (value: number): number => Math.round((Number(value) || 0) * 1000) / 1000;
 
 export const VARIANT_SIZE_PRESETS: Array<{ group: string; sizes: string[] }> = [
+  {
+    group: 'Pistones / Anillos / Medidas',
+    sizes: ['STD', '0.25', '0.50', '0.75', '1.00', '1.25', '1.50', '2.00'],
+  },
   { group: 'Ropa y Cascos', sizes: ['XS', 'S', 'M', 'L', 'XL', 'XXL', 'Única'] },
   { group: 'Botas / Calzado', sizes: ['38', '39', '40', '41', '42', '43', '44'] },
 ];
@@ -77,7 +82,7 @@ export function normalizeProductVariants(
     const color = (raw.color || '').trim();
     const customLabel = (raw.customLabel || '').trim();
     const sku = (raw.sku || '').trim();
-    const imageUrl = (raw.imageUrl || '').trim();
+    const imageUrl = normalizeImageUrl((raw.imageUrl || '').trim());
     const rawStock = Number(raw.stock);
     const stock = Number.isFinite(rawStock) && rawStock > 0 ? round3(rawStock) : 0;
     const rawSalePrice = Number(raw.salePrice);
@@ -293,6 +298,52 @@ export function doesProductVariantMatchQuery(product: Product, queryLower: strin
       (v.customLabel && v.customLabel.toLowerCase().includes(queryLower)) ||
       (v.sku && v.sku.toLowerCase().includes(queryLower))
   );
+}
+
+export function getProductVariantSkus(
+  product?: Pick<Product, 'hasVariants' | 'variants'> | null
+): string[] {
+  if (!productHasVariants(product)) return [];
+  const skus: string[] = [];
+  const seen = new Set<string>();
+  product!.variants!.forEach((v) => {
+    const clean = (v.sku || '').trim();
+    if (!clean) return;
+    const key = clean.toLowerCase();
+    if (seen.has(key)) return;
+    seen.add(key);
+    skus.push(clean);
+  });
+  return skus;
+}
+
+export function getProductDisplaySkuSummary(
+  product?: Pick<Product, 'sku' | 'hasVariants' | 'variants'> | null
+): string {
+  if (!product) return '';
+  if (!productHasVariants(product)) return (product.sku || '').trim();
+  const skus = getProductVariantSkus(product);
+  if (skus.length === 0) return 'Por variante';
+  if (skus.length <= 3) return skus.join(', ');
+  return `${skus.slice(0, 2).join(', ')} (+${skus.length - 2})`;
+}
+
+export function getProductAllImages(
+  product?: Pick<Product, 'imageUrl' | 'imageUrls' | 'name' | 'category' | 'hasVariants' | 'variants'> | null,
+  includeFallback = true
+): string[] {
+  const baseImages = getProductImages(product, includeFallback);
+  if (!product || !productHasVariants(product)) return baseImages;
+  const seen = new Set(baseImages);
+  const combined = [...baseImages];
+  product.variants!.forEach((v) => {
+    const norm = normalizeImageUrl((v.imageUrl || '').trim());
+    if (norm && !seen.has(norm)) {
+      seen.add(norm);
+      combined.push(norm);
+    }
+  });
+  return combined;
 }
 
 export function applyVariantItemsStockDelta(

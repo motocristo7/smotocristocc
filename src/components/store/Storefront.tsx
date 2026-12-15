@@ -21,6 +21,8 @@ import {
   formatProductNameWithVariant,
   getProductVariantDimensions,
   doesProductVariantMatchQuery,
+  getProductDisplaySkuSummary,
+  getProductAllImages,
 } from '../../utils/productVariants';
 import { formatUSD, formatBs, sanitizePhone } from '../../utils/whatsapp';
 import {
@@ -175,7 +177,7 @@ export const Storefront: React.FC<StorefrontProps> = ({ onOpenCart }) => {
     const defaultVariant = defaultVariantId ? getVariantById(product, defaultVariantId) : undefined;
     let resolvedStartIdx = startIndex;
     if (defaultVariant?.imageUrl) {
-      const imgs = getProductImages(product, true);
+      const imgs = getProductAllImages(product, true);
       const matchIdx = imgs.indexOf(defaultVariant.imageUrl);
       if (matchIdx >= 0) resolvedStartIdx = matchIdx;
     }
@@ -210,7 +212,7 @@ export const Storefront: React.FC<StorefrontProps> = ({ onOpenCart }) => {
       if (e.key === 'Escape') {
         closeProductDetailModal();
       } else if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
-        const imgs = getProductImages(selectedProduct, true);
+        const imgs = getProductAllImages(selectedProduct, true);
         if (imgs.length <= 1) return;
         e.preventDefault();
         setModalImageIndex((prev) =>
@@ -1673,7 +1675,17 @@ export const Storefront: React.FC<StorefrontProps> = ({ onOpenCart }) => {
                   <span>·</span>
                   <span>{selectedProduct.category}</span>
                   <span>·</span>
-                  <span className="font-mono">{selectedProduct.sku}</span>
+                  <span className="font-mono">
+                    {(() => {
+                      if (!productHasVariants(selectedProduct)) {
+                        return selectedProduct.sku;
+                      }
+                      const activeHeaderVar =
+                        getVariantById(selectedProduct, modalSelectedVariantId || undefined) ||
+                        selectedProduct.variants?.[0];
+                      return activeHeaderVar?.sku || getProductDisplaySkuSummary(selectedProduct);
+                    })()}
+                  </span>
                 </div>
                 <h3 className="text-lg sm:text-2xl lg:text-3xl font-bold font-display text-slate-900 mt-0.5 leading-tight">
                   {selectedProduct.name}
@@ -1718,7 +1730,7 @@ export const Storefront: React.FC<StorefrontProps> = ({ onOpenCart }) => {
             <div className="p-4 sm:p-6 lg:p-8 overflow-y-auto flex-1">
               <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 lg:gap-8 h-full">
                 {(() => {
-                  const modalImages = getProductImages(selectedProduct, true);
+                  const modalImages = getProductAllImages(selectedProduct, true);
                   const safeModalIdx =
                     modalImageIndex >= 0 && modalImageIndex < modalImages.length
                       ? modalImageIndex
@@ -1868,10 +1880,14 @@ export const Storefront: React.FC<StorefrontProps> = ({ onOpenCart }) => {
                   const syncModalVariantSelection = (nextVariant: ProductVariant) => {
                     setModalSelectedVariantId(nextVariant.id);
                     if (nextVariant.imageUrl) {
-                      const imgs = getProductImages(selectedProduct, true);
+                      const imgs = getProductAllImages(selectedProduct, true);
                       const imgIdx = imgs.indexOf(nextVariant.imageUrl);
-                      if (imgIdx >= 0) setModalImageIndex(imgIdx);
+                      if (imgIdx >= 0) {
+                        setModalImageIndex(imgIdx);
+                        return;
+                      }
                     }
+                    setModalImageIndex(0);
                   };
 
                   const handleSelectVariantSize = (sizeVal: string) => {
@@ -2395,7 +2411,7 @@ export const Storefront: React.FC<StorefrontProps> = ({ onOpenCart }) => {
       {selectedProduct && isImageLightboxOpen && (
         <ProductImageLightbox
           product={selectedProduct}
-          images={getProductImages(selectedProduct, true)}
+          images={getProductAllImages(selectedProduct, true)}
           activeIndex={modalImageIndex}
           onChangeIndex={(nextIdx) => setModalImageIndex(nextIdx)}
           onClose={() => setIsImageLightboxOpen(false)}

@@ -386,5 +386,8 @@ export function serializePublicProductForApi(product: Record<string, any>, bcvRa
     ...(Array.isArray(product.wholesaleTiers) && product.wholesaleTiers.length > 0
       ? { wholesaleTiers: product.wholesaleTiers }
       : {}),
+    ...(product.hasVariants && Array.isArray(product.variants) && product.variants.length > 0
+      ? { hasVariants: true, variants: product.variants }
+      : {}),
   };
 }

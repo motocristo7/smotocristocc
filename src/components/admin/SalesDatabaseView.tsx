@@ -240,7 +240,6 @@ export const SalesDatabaseView: React.FC = () => {
     setCurrentView,
     updateSale,
     updateSaleCreditStatus,
-    deleteSale,
     voidSale,
     restoreVoidedSaleStock,
     reactivateSale,
@@ -326,10 +325,6 @@ export const SalesDatabaseView: React.FC = () => {
   const [voidRestoreStock, setVoidRestoreStock] = useState(true);
   const [isProcessingVoid, setIsProcessingVoid] = useState(false);
   const [restoringStockSaleId, setRestoringStockSaleId] = useState<string | null>(null);
-
-  const [deleteModalSale, setDeleteModalSale] = useState<Sale | null>(null);
-  const [deleteRestoreStock, setDeleteRestoreStock] = useState(true);
-  const [isProcessingDelete, setIsProcessingDelete] = useState(false);
 
   const [reactivateModalSale, setReactivateModalSale] = useState<Sale | null>(null);
   const [isProcessingReactivate, setIsProcessingReactivate] = useState(false);
@@ -2030,33 +2025,6 @@ export const SalesDatabaseView: React.FC = () => {
     }
   };
 
-  const handleDelete = (sale: Sale, e?: React.MouseEvent) => {
-    if (e) e.stopPropagation();
-    setDeleteRestoreStock(!sale.stockRestoredOnVoid);
-    setDeleteModalSale(sale);
-  };
-
-  const handleConfirmDeleteSale = async () => {
-    if (!deleteModalSale || isProcessingDelete) return;
-    const target = deleteModalSale;
-    const shouldRestore = deleteRestoreStock && !target.stockRestoredOnVoid;
-    setIsProcessingDelete(true);
-    try {
-      await deleteSale(target.id, shouldRestore);
-      showToast(
-        shouldRestore
-          ? `Factura ${target.invoiceNumber} eliminada y repuestos devueltos al inventario`
-          : `Factura ${target.invoiceNumber} eliminada definitivamente de la base de datos`
-      );
-      if (selectedSaleDetail?.id === target.id) {
-        setSelectedSaleDetail(null);
-      }
-      setDeleteModalSale(null);
-    } finally {
-      setIsProcessingDelete(false);
-    }
-  };
-
   return (
     <div className="space-y-6">
       {/* Toast Notification */}
@@ -3585,16 +3553,6 @@ export const SalesDatabaseView: React.FC = () => {
                           >
                             <Edit2 className="w-3.5 h-3.5" />
                           </button>
-
-                          {/* Eliminar Definitivamente */}
-                          <button
-                            type="button"
-                            onClick={(e) => handleDelete(sale, e)}
-                            className="p-1.5 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-lg cursor-pointer transition-colors"
-                            title="Eliminar permanentemente de la base de datos"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
                         </div>
                       </td>
                     </tr>
@@ -3948,15 +3906,6 @@ export const SalesDatabaseView: React.FC = () => {
                       <span>Anular Factura</span>
                     </button>
                   )}
-
-                  <button
-                    type="button"
-                    onClick={() => handleDelete(selectedSaleDetail)}
-                    className="px-3 py-2 bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-300 font-bold rounded-xl flex items-center gap-1.5 cursor-pointer"
-                  >
-                    <Trash2 className="w-4 h-4" />
-                    <span>Eliminar</span>
-                  </button>
                 </div>
 
                 <div className="flex items-center gap-2 flex-wrap">
@@ -5918,89 +5867,6 @@ export const SalesDatabaseView: React.FC = () => {
                 </button>
               </div>
             </form>
-          </div>
-        </div>
-      )}
-
-      {/* Modal: Eliminar Factura Definitivamente */}
-      {deleteModalSale && (
-        <div className="fixed inset-0 bg-slate-950/75 backdrop-blur-xs z-[60] flex items-center justify-center p-4 overflow-y-auto">
-          <div className="bg-white rounded-2xl max-w-md w-full border border-rose-200 shadow-2xl overflow-hidden animate-in fade-in zoom-in-95">
-            <div className="bg-rose-600 px-5 py-4 text-white flex items-center justify-between">
-              <div className="flex items-center gap-2">
-                <Trash2 className="w-5 h-5 text-rose-100" />
-                <div>
-                  <h3 className="font-bold text-sm">Eliminar Factura Permanentemente</h3>
-                  <span className="text-[11px] text-rose-100 font-mono">
-                    {deleteModalSale.invoiceNumber} · {deleteModalSale.customerName}
-                  </span>
-                </div>
-              </div>
-              <button
-                type="button"
-                onClick={() => setDeleteModalSale(null)}
-                className="text-white/80 hover:text-white p-1 rounded-lg cursor-pointer"
-              >
-                <X className="w-5 h-5" />
-              </button>
-            </div>
-
-            <div className="p-5 space-y-4 text-xs">
-              <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-950 space-y-1">
-                <p className="font-bold">
-                  ¿Eliminar definitivamente la factura {deleteModalSale.invoiceNumber}?
-                </p>
-                <p className="text-[11px] text-rose-800">
-                  Monto: <strong className="font-mono">{formatUSD(deleteModalSale.total)}</strong> · Se borrará por completo de la base de datos local y en la nube. Esta acción no se puede deshacer.
-                </p>
-              </div>
-
-              {deleteModalSale.stockRestoredOnVoid ? (
-                <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-900 text-[11px] flex items-center gap-2">
-                  <Package className="w-4 h-4 text-emerald-600 shrink-0" />
-                  <span>
-                    El inventario de esta factura <strong>ya fue repuesto al anularla</strong>, por lo que no se duplicará al eliminarla.
-                  </span>
-                </div>
-              ) : (
-                <label className="flex items-start gap-2.5 p-3 rounded-xl bg-slate-50 border border-slate-200 cursor-pointer hover:bg-slate-100 transition-colors">
-                  <input
-                    type="checkbox"
-                    checked={deleteRestoreStock}
-                    onChange={(e) => setDeleteRestoreStock(e.target.checked)}
-                    className="mt-0.5 rounded border-slate-300 text-rose-600 focus:ring-rose-500 cursor-pointer"
-                  />
-                  <div>
-                    <span className="font-bold text-slate-900 block">
-                      Restaurar repuestos al inventario físico
-                    </span>
-                    <span className="text-[11px] text-slate-500">
-                      Si la factura no fue real o no descontó mercancía tuya, déjalo desmarcado.
-                    </span>
-                  </div>
-                </label>
-              )}
-
-              <div className="pt-2 flex items-center justify-end gap-2 border-t border-slate-200">
-                <button
-                  type="button"
-                  onClick={() => setDeleteModalSale(null)}
-                  disabled={isProcessingDelete}
-                  className="px-4 py-2 font-semibold text-slate-700 hover:bg-slate-100 rounded-xl cursor-pointer"
-                >
-                  Cancelar
-                </button>
-                <button
-                  type="button"
-                  onClick={handleConfirmDeleteSale}
-                  disabled={isProcessingDelete}
-                  className="px-5 py-2.5 bg-rose-600 hover:bg-rose-700 text-white font-bold rounded-xl shadow-xs cursor-pointer flex items-center gap-1.5 disabled:opacity-60"
-                >
-                  <Trash2 className="w-4 h-4" />
-                  <span>{isProcessingDelete ? 'Eliminando...' : 'Eliminar Definitivamente'}</span>
-                </button>
-              </div>
-            </div>
           </div>
         </div>
       )}

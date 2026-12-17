@@ -219,6 +219,27 @@ export async function idbGetSalesByIds(ids: Iterable<string>): Promise<Sale[]> {
   }
 }
 
+/**
+ * Removes tombstoned sales by ID from IndexedDB. Performs zero writes when none of the IDs exist locally.
+ */
+export async function idbRemoveSalesByIds(ids: Iterable<string>): Promise<boolean> {
+  try {
+    const idSet = new Set(
+      Array.from(ids).filter((id): id is string => typeof id === 'string' && id.length > 0)
+    );
+    if (idSet.size === 0) return true;
+    const existing = await idbGet<Sale[]>(IDB_CACHE_KEYS.SALES);
+    if (!Array.isArray(existing) || existing.length === 0) return true;
+    const next = existing.filter(
+      (s) => !(s && typeof s === 'object' && typeof s.id === 'string' && idSet.has(s.id))
+    );
+    if (next.length === existing.length) return true;
+    return await idbSet(IDB_CACHE_KEYS.SALES, next);
+  } catch {
+    return false;
+  }
+}
+
 let pendingBundleQueue: Promise<unknown> = Promise.resolve();
 
 function enqueuePendingBundleOp<T>(op: () => Promise<T>, fallback: T): Promise<T> {

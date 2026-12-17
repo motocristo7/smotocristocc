@@ -775,41 +775,50 @@ export async function fetchDeletedIdsFromFirestore(): Promise<DeletedIdsMap | nu
 }
 
 // Real-time listener for deleted IDs tombstones
-export function subscribeToDeletedIds(callback: (deletedIds: DeletedIdsMap) => void) {
+export function subscribeToDeletedIds(
+  callback: (deletedIds: DeletedIdsMap, meta?: SnapshotSyncMeta) => void
+) {
   try {
     const docRef = doc(db, 'deletedIds', 'registry');
     return onSnapshot(
       docRef,
+      { includeMetadataChanges: true },
       (snapshot) => {
         if (snapshot.exists()) {
           const data = snapshot.data() as Partial<DeletedIdsMap>;
-          callback({
-            sales: Array.isArray(data.sales) ? data.sales : [],
-            products: Array.isArray(data.products) ? data.products : [],
-            customers: Array.isArray(data.customers) ? data.customers : [],
-            serviceOrders: Array.isArray(data.serviceOrders) ? data.serviceOrders : [],
-            onlineOrders: Array.isArray(data.onlineOrders) ? data.onlineOrders : [],
-            technicians: Array.isArray(data.technicians) ? data.technicians : [],
-            serviceCommissions: Array.isArray(data.serviceCommissions) ? data.serviceCommissions : [],
-            technicianPayouts: Array.isArray(data.technicianPayouts) ? data.technicianPayouts : [],
-            suppliers: Array.isArray(data.suppliers) ? data.suppliers : [],
-            purchaseOrders: Array.isArray(data.purchaseOrders) ? data.purchaseOrders : [],
-            expenses: Array.isArray(data.expenses) ? data.expenses : [],
-            treasuryAccounts: Array.isArray(data.treasuryAccounts) ? data.treasuryAccounts : [],
-            treasuryCommitments: Array.isArray(data.treasuryCommitments) ? data.treasuryCommitments : [],
-            treasuryMovements: Array.isArray(data.treasuryMovements) ? data.treasuryMovements : [],
-            treasuryDebts: Array.isArray(data.treasuryDebts) ? data.treasuryDebts : [],
-            openAccounts: Array.isArray(data.openAccounts) ? data.openAccounts : [],
-            adminTasks: Array.isArray(data.adminTasks) ? data.adminTasks : [],
-            users: Array.isArray(data.users) ? data.users : [],
-            staffAttendance: Array.isArray(data.staffAttendance) ? data.staffAttendance : [],
-            staffNotifications: Array.isArray(data.staffNotifications) ? data.staffNotifications : [],
-            insumosForros: Array.isArray(data.insumosForros) ? data.insumosForros : [],
-            fichasForros: Array.isArray(data.fichasForros) ? data.fichasForros : [],
-            ordenesFabricacionForros: Array.isArray(data.ordenesFabricacionForros)
-              ? data.ordenesFabricacionForros
-              : [],
-          });
+          callback(
+            {
+              sales: Array.isArray(data.sales) ? data.sales : [],
+              products: Array.isArray(data.products) ? data.products : [],
+              customers: Array.isArray(data.customers) ? data.customers : [],
+              serviceOrders: Array.isArray(data.serviceOrders) ? data.serviceOrders : [],
+              onlineOrders: Array.isArray(data.onlineOrders) ? data.onlineOrders : [],
+              technicians: Array.isArray(data.technicians) ? data.technicians : [],
+              serviceCommissions: Array.isArray(data.serviceCommissions) ? data.serviceCommissions : [],
+              technicianPayouts: Array.isArray(data.technicianPayouts) ? data.technicianPayouts : [],
+              suppliers: Array.isArray(data.suppliers) ? data.suppliers : [],
+              purchaseOrders: Array.isArray(data.purchaseOrders) ? data.purchaseOrders : [],
+              expenses: Array.isArray(data.expenses) ? data.expenses : [],
+              treasuryAccounts: Array.isArray(data.treasuryAccounts) ? data.treasuryAccounts : [],
+              treasuryCommitments: Array.isArray(data.treasuryCommitments) ? data.treasuryCommitments : [],
+              treasuryMovements: Array.isArray(data.treasuryMovements) ? data.treasuryMovements : [],
+              treasuryDebts: Array.isArray(data.treasuryDebts) ? data.treasuryDebts : [],
+              openAccounts: Array.isArray(data.openAccounts) ? data.openAccounts : [],
+              adminTasks: Array.isArray(data.adminTasks) ? data.adminTasks : [],
+              users: Array.isArray(data.users) ? data.users : [],
+              staffAttendance: Array.isArray(data.staffAttendance) ? data.staffAttendance : [],
+              staffNotifications: Array.isArray(data.staffNotifications) ? data.staffNotifications : [],
+              insumosForros: Array.isArray(data.insumosForros) ? data.insumosForros : [],
+              fichasForros: Array.isArray(data.fichasForros) ? data.fichasForros : [],
+              ordenesFabricacionForros: Array.isArray(data.ordenesFabricacionForros)
+                ? data.ordenesFabricacionForros
+                : [],
+            },
+            {
+              hasPendingWrites: snapshot.metadata.hasPendingWrites,
+              fromCache: snapshot.metadata.fromCache,
+            }
+          );
         }
       },
       (error) => {

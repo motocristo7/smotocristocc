@@ -249,6 +249,7 @@ import {
   idbClear,
   idbAppendSale,
   idbGetSalesByIds,
+  idbRemoveSalesByIds,
   idbUpsertPendingSaleBundle,
   idbRemovePendingSaleBundle,
   idbGetPendingSaleBundles,
@@ -2414,6 +2415,34 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
     return { ...EMPTY_DELETED_IDS, sales: ['sale-102', 'sale-103'] };
   });
   const deletedIdsRef = useRef<DeletedIdsMap>(deletedIds);
+  const deletedIdsReadyResolveRef = useRef<(() => void) | null>(null);
+  const deletedIdsReadyPromiseRef = useRef<Promise<void> | null>(null);
+  if (!deletedIdsReadyPromiseRef.current) {
+    deletedIdsReadyPromiseRef.current = new Promise<void>((resolve) => {
+      deletedIdsReadyResolveRef.current = resolve;
+    });
+  }
+  const resolveDeletedIdsReady = () => {
+    if (deletedIdsReadyResolveRef.current) {
+      const resolve = deletedIdsReadyResolveRef.current;
+      deletedIdsReadyResolveRef.current = null;
+      resolve();
+    }
+  };
+  const waitForDeletedIdsReady = (timeoutMs = 4000): Promise<void> => {
+    const ready = deletedIdsReadyPromiseRef.current;
+    if (!ready) return Promise.resolve();
+    return Promise.race([
+      ready,
+      new Promise<void>((resolve) => setTimeout(resolve, timeoutMs)),
+    ]);
+  };
+  const lastRemoteDeletedIdsRef = useRef<DeletedIdsMap | null>(null);
+  const pendingTombstonePushRef = useRef<boolean>(false);
+  const inFlightTombstoneKeysRef = useRef<Set<string>>(new Set());
+  const pendingTombstoneSaleDeletesRef = useRef<Set<string>>(new Set());
+  const pendingTombstoneMovementDeletesRef = useRef<Set<string>>(new Set());
+
   useEffect(() => {
     deletedIdsRef.current = deletedIds;
     try {
@@ -2430,9 +2459,12 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
     try {
       safeSetStorageItem(STORAGE_KEYS.DELETED_IDS, JSON.stringify(next));
     } catch {}
-    recordDeletedIdsInFirestore(category, cleanIds).catch((err) =>
-      console.warn('Firestore tombstone sync error:', err)
-    );
+    pendingTombstonePushRef.current = true;
+    recordDeletedIdsInFirestore(category, cleanIds).catch((err) => {
+      console.warn('Firestore tombstone sync error:', err);
+      pendingTombstonePushRef.current = true;
+      schedulePendingSyncRetry();
+    });
   };
 
   // Products (cached exclusively in IndexedDB, never localStorage)
@@ -2920,6 +2952,10 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
   };
 
   const syncSaleWithRetry = (sale: Sale) => {
+    if (!sale?.id || deletedIdsRef.current.sales.includes(sale.id)) {
+      if (sale?.id) clearSalePendingSync(sale.id);
+      return;
+    }
     markSalePendingSync(sale.id);
     syncInFlightSaleTimestampsRef.current.set(sale.id, Date.now());
     postSaleToLocalServer(sale);
@@ -3089,14 +3125,140 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
     }
   };
 
+  const hasUnpushedLocalTombstones = (remoteDeleted: DeletedIdsMap): boolean => {
+    const categories = Object.keys(EMPTY_DELETED_IDS) as Array<keyof DeletedIdsMap>;
+    for (const cat of categories) {
+      const localIds = Array.isArray(deletedIdsRef.current[cat]) ? deletedIdsRef.current[cat] : [];
+      if (localIds.length === 0) continue;
+      const remoteSet = new Set(Array.isArray(remoteDeleted[cat]) ? remoteDeleted[cat] : []);
+      if (
+        localIds.some(
+          (id) =>
+            typeof id === 'string' &&
+            id.length > 0 &&
+            !remoteSet.has(id) &&
+            !inFlightTombstoneKeysRef.current.has(`${cat}:${id}`)
+        )
+      ) {
+        return true;
+      }
+    }
+    return false;
+  };
+
+  const retryPendingTombstoneDocDeletes = () => {
+    if (!isStaffRef.current) return;
+    Array.from(pendingTombstoneSaleDeletesRef.current).forEach((id) => {
+      removeSaleFromFirestore(id)
+        .then(() => {
+          pendingTombstoneSaleDeletesRef.current.delete(id);
+        })
+        .catch((err) => {
+          console.warn(`Firestore tombstone sale delete error (${id}):`, err);
+          schedulePendingSyncRetry();
+        });
+      fetch(`/api/sales/${encodeURIComponent(id)}`, { method: 'DELETE' }).catch(() => {});
+    });
+    Array.from(pendingTombstoneMovementDeletesRef.current).forEach((id) => {
+      removeTreasuryMovementFromFirestore(id)
+        .then(() => {
+          pendingTombstoneMovementDeletesRef.current.delete(id);
+        })
+        .catch((err) => {
+          console.warn(`Firestore tombstone movement delete error (${id}):`, err);
+          schedulePendingSyncRetry();
+        });
+    });
+  };
+
+  // Pushes local-only tombstones that never reached Firestore (zero reads/writes when already in sync).
+  const pushMissingLocalTombstones = (remoteDeleted: DeletedIdsMap) => {
+    const categories = Object.keys(EMPTY_DELETED_IDS) as Array<keyof DeletedIdsMap>;
+    for (const cat of categories) {
+      const remoteIds = Array.isArray(remoteDeleted[cat]) ? remoteDeleted[cat] : [];
+      for (const id of remoteIds) {
+        inFlightTombstoneKeysRef.current.delete(`${cat}:${id}`);
+      }
+    }
+
+    if (!isStaffRef.current) return;
+
+    let startedAny = false;
+    for (const cat of categories) {
+      const localIds = Array.isArray(deletedIdsRef.current[cat]) ? deletedIdsRef.current[cat] : [];
+      if (localIds.length === 0) continue;
+      const remoteSet = new Set(Array.isArray(remoteDeleted[cat]) ? remoteDeleted[cat] : []);
+      const missing = localIds.filter(
+        (id) =>
+          typeof id === 'string' &&
+          id.length > 0 &&
+          !remoteSet.has(id) &&
+          !inFlightTombstoneKeysRef.current.has(`${cat}:${id}`)
+      );
+      if (missing.length === 0) continue;
+
+      startedAny = true;
+      missing.forEach((id) => inFlightTombstoneKeysRef.current.add(`${cat}:${id}`));
+      recordDeletedIdsInFirestore(cat, missing)
+        .then(() => {
+          if (cat === 'sales') {
+            missing.forEach((id) => pendingTombstoneSaleDeletesRef.current.add(id));
+            retryPendingTombstoneDocDeletes();
+          } else if (cat === 'treasuryMovements') {
+            missing.forEach((id) => pendingTombstoneMovementDeletesRef.current.add(id));
+            retryPendingTombstoneDocDeletes();
+          }
+          missing.forEach((id) => inFlightTombstoneKeysRef.current.delete(`${cat}:${id}`));
+        })
+        .catch((err) => {
+          missing.forEach((id) => inFlightTombstoneKeysRef.current.delete(`${cat}:${id}`));
+          pendingTombstonePushRef.current = true;
+          console.warn(`Firestore pending tombstone sync error (${cat}):`, err);
+          schedulePendingSyncRetry();
+        });
+    }
+
+    if (!startedAny && inFlightTombstoneKeysRef.current.size === 0) {
+      pendingTombstonePushRef.current = false;
+    }
+  };
+
   // Retries pending atomic sale bundles, legacy unsynced sales (even on POS without full history loaded),
-  // and pending treasury movements. Does zero Firestore reads/writes when nothing is pending.
+  // pending treasury movements, and any unconfirmed local tombstones. Zero Firestore reads/writes when nothing is pending.
   const flushPendingSalesAndMovements = async (): Promise<void> => {
     if (isFlushingPendingRef.current) return;
     if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
 
     isFlushingPendingRef.current = true;
     try {
+      const bundles = await idbGetPendingSaleBundles();
+      const hasMissingTombstones =
+        isStaffRef.current &&
+        lastRemoteDeletedIdsRef.current !== null &&
+        hasUnpushedLocalTombstones(lastRemoteDeletedIdsRef.current);
+      const hasQueuedWork =
+        bundles.length > 0 ||
+        pendingSyncSaleIdsRef.current.size > 0 ||
+        pendingSyncTreasuryMovementIdsRef.current.size > 0 ||
+        pendingTombstonePushRef.current ||
+        pendingTombstoneSaleDeletesRef.current.size > 0 ||
+        pendingTombstoneMovementDeletesRef.current.size > 0 ||
+        hasMissingTombstones;
+
+      if (!hasQueuedWork) return;
+
+      await waitForDeletedIdsReady(4000);
+
+      if (lastRemoteDeletedIdsRef.current) {
+        pushMissingLocalTombstones(lastRemoteDeletedIdsRef.current);
+      }
+      if (
+        pendingTombstoneSaleDeletesRef.current.size > 0 ||
+        pendingTombstoneMovementDeletesRef.current.size > 0
+      ) {
+        retryPendingTombstoneDocDeletes();
+      }
+
       const deletedSales = new Set(deletedIdsRef.current.sales);
       const deletedMovs = new Set(deletedIdsRef.current.treasuryMovements);
       const now = Date.now();
@@ -3110,7 +3272,6 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
         if (deletedMovs.has(id)) clearTreasuryMovementPendingSync(id);
       });
 
-      const bundles = await idbGetPendingSaleBundles();
       const bundledSaleIds = new Set<string>();
       const bundledMovementIds = new Set<string>();
 
@@ -3217,7 +3378,10 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
       if (
         !anyFailed &&
         pendingSyncSaleIdsRef.current.size === 0 &&
-        pendingSyncTreasuryMovementIdsRef.current.size === 0
+        pendingSyncTreasuryMovementIdsRef.current.size === 0 &&
+        !pendingTombstonePushRef.current &&
+        pendingTombstoneSaleDeletesRef.current.size === 0 &&
+        pendingTombstoneMovementDeletesRef.current.size === 0
       ) {
         clearPendingSyncRetryTimer();
       } else if (anyFailed) {
@@ -3334,7 +3498,12 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
         }
 
         const cachedSales = cached[IDB_CACHE_KEYS.SALES];
-        if (salesHistoryRequestedRef.current && Array.isArray(cachedSales) && cachedSales.length > 0) {
+        if (
+          salesHistoryRequestedRef.current &&
+          !firestoreSyncedFlags.current.sales &&
+          Array.isArray(cachedSales) &&
+          cachedSales.length > 0
+        ) {
           const cleanSales = (cachedSales as Sale[]).filter(
             (s) => s && typeof s === 'object' && typeof s.id === 'string' && !delSales.has(s.id)
           );
@@ -4466,7 +4635,16 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
       const delFichasForros = new Set(merged.fichasForros);
       const delOrdenesFabricacion = new Set(merged.ordenesFabricacionForros);
 
-      setSales((prev) => prev.filter((s) => !delSales.has(s.id)));
+      setSales((prev) => {
+        const next = prev.filter((s) => !delSales.has(s.id));
+        if (next.length === prev.length) return prev;
+        salesRef.current = next;
+        return next;
+      });
+      Array.from(pendingSyncSaleIdsRef.current).forEach((id) => {
+        if (delSales.has(id)) clearSalePendingSync(id);
+      });
+      idbRemoveSalesByIds(delSales).catch(() => {});
       setProducts((prev) => prev.filter((p) => !delProds.has(p.id)));
       setCustomers((prev) => prev.filter((c) => !delCusts.has(c.id)));
       setServiceOrders((prev) => prev.filter((o) => !delServ.has(o.id)));
@@ -4479,7 +4657,15 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
       setExpenses((prev) => prev.filter((ex) => !delExpenses.has(ex.id)));
       setTreasuryAccounts((prev) => prev.filter((acc) => !delTreasuryAccounts.has(acc.id)));
       setTreasuryCommitments((prev) => prev.filter((cm) => !delTreasuryCommitments.has(cm.id)));
-      setTreasuryMovements((prev) => prev.filter((mv) => !delTreasuryMovements.has(mv.id)));
+      setTreasuryMovements((prev) => {
+        const next = prev.filter((mv) => !delTreasuryMovements.has(mv.id));
+        if (next.length === prev.length) return prev;
+        treasuryMovementsRef.current = next;
+        return next;
+      });
+      Array.from(pendingSyncTreasuryMovementIdsRef.current).forEach((id) => {
+        if (delTreasuryMovements.has(id)) clearTreasuryMovementPendingSync(id);
+      });
       setTreasuryDebts((prev) => prev.filter((d) => !delTreasuryDebts.has(d.id)));
       setOpenAccounts((prev) => prev.filter((a) => !delOpenAccounts.has(a.id)));
       setAdminTasks((prev) => prev.filter((t) => !delAdminTasks.has(t.id)));
@@ -4498,20 +4684,26 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
         setIsFirebaseConnected(connected);
 
         // 0A. Fetch deletedIds registry FIRST before starting collection listeners so tombstones are fresh
-        const initialDeleted = await fetchDeletedIdsFromFirestore();
-        if (isCancelled) return;
-        if (initialDeleted) {
-          const mergedInit = mergeDeletedMaps(deletedIdsRef.current, initialDeleted);
-          deletedIdsRef.current = mergedInit;
-          setDeletedIds(mergedInit);
-          try {
-            safeSetStorageItem(STORAGE_KEYS.DELETED_IDS, JSON.stringify(mergedInit));
-          } catch {}
-          applyTombstonesToState(mergedInit);
+        try {
+          const initialDeleted = await fetchDeletedIdsFromFirestore();
+          if (isCancelled) return;
+          if (initialDeleted) {
+            const mergedInit = mergeDeletedMaps(deletedIdsRef.current, initialDeleted);
+            deletedIdsRef.current = mergedInit;
+            setDeletedIds(mergedInit);
+            try {
+              safeSetStorageItem(STORAGE_KEYS.DELETED_IDS, JSON.stringify(mergedInit));
+            } catch {}
+            applyTombstonesToState(mergedInit);
+          }
+        } finally {
+          if (!isCancelled) {
+            resolveDeletedIdsReady();
+          }
         }
 
         // 0B. Real-time tombstones listener (ensures deletions persist across devices/sessions)
-        const unsubDeleted = subscribeToDeletedIds((remoteDeleted) => {
+        const unsubDeleted = subscribeToDeletedIds((remoteDeleted, meta) => {
           const merged = mergeDeletedMaps(deletedIdsRef.current, remoteDeleted);
           deletedIdsRef.current = merged;
           setDeletedIds(merged);
@@ -4519,6 +4711,11 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
             safeSetStorageItem(STORAGE_KEYS.DELETED_IDS, JSON.stringify(merged));
           } catch {}
           applyTombstonesToState(merged);
+          const isServerConfirmed = !meta?.fromCache && !meta?.hasPendingWrites;
+          if (isServerConfirmed) {
+            lastRemoteDeletedIdsRef.current = remoteDeleted;
+            pushMissingLocalTombstones(remoteDeleted);
+          }
         });
 
         // 1. Real-time products listener (NON-DESTRUCTIVE merge: preserves & uploads unsynced local items)
@@ -4776,6 +4973,9 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
         ];
       } catch (err) {
         console.warn('Error starting core Firestore real-time listeners:', err);
+        if (!isCancelled) {
+          resolveDeletedIdsReady();
+        }
       }
     }
 
@@ -4823,6 +5023,10 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
 
     async function loadSalesHistoryOnDemand() {
       try {
+        // 0. Wait briefly for fresh tombstones so deleted sales are not hydrated from stale cache
+        await waitForDeletedIdsReady(4000);
+        if (isCancelled) return;
+
         // 1. Hydrate from IndexedDB first for instant display
         const cachedSales = await idbGet<Sale[]>(IDB_CACHE_KEYS.SALES);
         if (!isCancelled && Array.isArray(cachedSales) && cachedSales.length > 0) {
@@ -4861,7 +5065,6 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
           cleanRemoteSales.forEach((s) => bumpLatestInvoiceSeq(extractInvoiceSeq(s.invoiceNumber)));
           const remoteById = new Map<string, Sale>(cleanRemoteSales.map((s) => [s.id, s]));
           const remoteIdSet = new Set(cleanRemoteSales.map((s) => s.id));
-          const prevSeen = seenFirestoreIdsRef.current.sales;
           const isServerConfirmed = !meta?.fromCache && !meta?.hasPendingWrites;
 
           if (isServerConfirmed) {
@@ -4887,9 +5090,11 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
               const inRemote = remoteById.has(localSale.id);
 
               if (!inRemote) {
-                if (isPendingLocal || !isServerConfirmed || !prevSeen.has(localSale.id)) {
+                if (isPendingLocal) {
                   mergedMap.set(localSale.id, localSale);
                   toUpload.push(localSale);
+                } else if (!isServerConfirmed) {
+                  mergedMap.set(localSale.id, localSale);
                 }
               } else if (isPendingLocal) {
                 mergedMap.set(localSale.id, localSale);
@@ -4903,7 +5108,11 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
 
             if (toUpload.length > 0 && isServerConfirmed) {
               queueMicrotask(() => {
-                toUpload.forEach((s) => syncSaleWithRetry(s));
+                toUpload.forEach((s) => {
+                  if (!syncInFlightSaleTimestampsRef.current.has(s.id)) {
+                    syncSaleWithRetry(s);
+                  }
+                });
               });
             }
 
@@ -10387,19 +10596,20 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
     status: 'PENDIENTE' | 'PAGADO',
     commissionUSD?: number
   ) => {
-    setSales((prev) =>
-      prev.map((s) => {
-        if (s.id !== saleId) return s;
-        const updated: Sale = {
-          ...s,
-          mercadolibreFeeStatus: status,
-          mercadolibreCommissionUSD: commissionUSD !== undefined ? commissionUSD : s.mercadolibreCommissionUSD,
-          mercadolibreSettledAt: status === 'PAGADO' ? new Date().toISOString() : undefined,
-        };
-        syncSaleToFirestore(updated).catch(() => {});
-        return updated;
-      })
-    );
+    const target = salesRef.current.find((s) => s.id === saleId);
+    if (!target) return;
+    const updated: Sale = {
+      ...target,
+      mercadolibreFeeStatus: status,
+      mercadolibreCommissionUSD: commissionUSD !== undefined ? commissionUSD : target.mercadolibreCommissionUSD,
+      mercadolibreSettledAt: status === 'PAGADO' ? new Date().toISOString() : undefined,
+    };
+    setSales((prev) => {
+      const next = prev.map((s) => (s.id === saleId ? updated : s));
+      salesRef.current = next;
+      return next;
+    });
+    syncSaleWithRetry(updated);
   };
 
   const addMercadoLibreManualEntry = (amountUSD: number, description: string, isPayment: boolean = false): MercadoLibreEntry => {
@@ -10422,20 +10632,24 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
 
   const settleAllMercadoLibreCommissions = () => {
     const now = new Date().toISOString();
-    setSales((prev) =>
-      prev.map((s) => {
-        if (s.paymentType === 'MERCADOLIBRE' && s.mercadolibreFeeStatus !== 'PAGADO') {
-          const updated: Sale = {
-            ...s,
-            mercadolibreFeeStatus: 'PAGADO',
-            mercadolibreSettledAt: now,
-          };
-          syncSaleToFirestore(updated).catch(() => {});
-          return updated;
-        }
-        return s;
-      })
-    );
+    const updatedById = new Map<string, Sale>();
+    for (const s of salesRef.current) {
+      if (s.paymentType === 'MERCADOLIBRE' && s.mercadolibreFeeStatus !== 'PAGADO') {
+        updatedById.set(s.id, {
+          ...s,
+          mercadolibreFeeStatus: 'PAGADO',
+          mercadolibreSettledAt: now,
+        });
+      }
+    }
+    if (updatedById.size > 0) {
+      setSales((prev) => {
+        const next = prev.map((s) => updatedById.get(s.id) || s);
+        salesRef.current = next;
+        return next;
+      });
+      updatedById.forEach((updated) => syncSaleWithRetry(updated));
+    }
     setMlEntries((prev) =>
       prev.map((e) => ({
         ...e,
@@ -10767,15 +10981,6 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
       }
     } catch {}
 
-    fetch('/api/sales', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(syncedSale),
-      keepalive: true,
-    }).catch((err) => {
-      console.warn('Error sincronizando venta de taller/tapicería en servidor:', err);
-    });
-
     syncSaleWithRetry(syncedSale);
     return syncedSale;
   };
@@ -10909,12 +11114,6 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
 
     touchedSales.forEach((sale) => {
       syncSaleWithRetry(sale);
-      fetch('/api/sales', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(sale),
-        keepalive: true,
-      }).catch(() => {});
     });
   }, [isStaff, isSalesHistoryLoaded, isWorkshopOrdersLoaded, serviceOrders]);
 

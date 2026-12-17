@@ -1575,6 +1575,11 @@ export const PosView: React.FC = () => {
       } else {
         showToast(`¡Factura ${newSale.invoiceNumber} registrada con éxito (${newSale.customerName})!`, 'success');
       }
+    } catch (err) {
+      console.error('Error inesperado al finalizar la venta en POS:', err);
+      const msg = 'Ocurrió un error al registrar la venta. Verifica los datos e intenta nuevamente.';
+      setPosFormError(msg);
+      showToast(msg, 'error');
     } finally {
       isSubmittingSaleRef.current = false;
       setIsSubmittingSale(false);

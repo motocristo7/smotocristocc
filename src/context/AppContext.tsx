@@ -165,6 +165,8 @@ import {
   syncCustomerToFirestore,
   removeCustomerFromFirestore,
   syncSaleToFirestore,
+  syncSaleBundleAtomicToFirestore,
+  checkSaleExistsOnServer,
   removeSaleFromFirestore,
   syncServiceOrderToFirestore,
   removeServiceOrderFromFirestore,
@@ -246,13 +248,17 @@ import {
   idbGetMany,
   idbClear,
   idbAppendSale,
+  idbGetSalesByIds,
+  idbUpsertPendingSaleBundle,
+  idbRemovePendingSaleBundle,
+  idbGetPendingSaleBundles,
   idbGetLatestInvoiceSeq,
   idbGetRecentSales,
   extractInvoiceSeq,
   migrateLegacyLocalStorageToIdb,
   setInMemoryProductsCatalog,
 } from '../utils/indexedDbCache';
-import { setCloudinaryRuntimeConfig } from '../services/storageService';
+import { setCloudinaryRuntimeConfig, stripBase64ImagesDeep } from '../services/storageService';
 
 function normalizePhoneKey(phone?: string): string {
   if (!phone) return '';
@@ -1485,6 +1491,7 @@ const STORAGE_KEYS = {
   ML_ENTRIES: 'servimotos_ml_entries_ve_v2',
   DELETED_IDS: 'servimotos_deleted_ids_v1',
   PENDING_SYNC_SALES: 'servimotos_pending_sync_sales_v1',
+  PENDING_SYNC_TREASURY_MOVEMENTS: 'servimotos_pending_sync_treasury_movements_v1',
 };
 
 export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
@@ -2786,11 +2793,54 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
   const isInitialLoaded = useRef(false);
   const saveTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
+  const isStaffRef = useRef<boolean>(isStaff);
+  isStaffRef.current = isStaff;
+  const syncInFlightSaleTimestampsRef = useRef<Map<string, number>>(new Map());
+  const syncInFlightMovementTimestampsRef = useRef<Map<string, number>>(new Map());
+  const isFlushingPendingRef = useRef<boolean>(false);
+  const pendingRetryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const pendingRetryAttemptRef = useRef<number>(0);
+  const flushPendingSalesAndMovementsRef = useRef<(() => Promise<void>) | null>(null);
+
+  const clearPendingSyncRetryTimer = () => {
+    if (pendingRetryTimerRef.current) {
+      clearTimeout(pendingRetryTimerRef.current);
+      pendingRetryTimerRef.current = null;
+    }
+    pendingRetryAttemptRef.current = 0;
+  };
+
+  const schedulePendingSyncRetry = () => {
+    if (pendingRetryTimerRef.current) return;
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+    const delays = [5000, 15000, 30000, 60000];
+    const delay = delays[Math.min(pendingRetryAttemptRef.current, delays.length - 1)];
+    pendingRetryAttemptRef.current += 1;
+    pendingRetryTimerRef.current = setTimeout(() => {
+      pendingRetryTimerRef.current = null;
+      flushPendingSalesAndMovementsRef.current?.().catch(() => {});
+    }, delay);
+  };
+
   // Persistent pending-sync queue for sales not yet confirmed in Firestore
   const pendingSyncSaleIdsRef = useRef<Set<string>>(
     (() => {
       try {
         const stored = localStorage.getItem(STORAGE_KEYS.PENDING_SYNC_SALES);
+        if (stored) {
+          const parsed = JSON.parse(stored);
+          if (Array.isArray(parsed)) return new Set<string>(parsed);
+        }
+      } catch {}
+      return new Set<string>();
+    })()
+  );
+
+  // Persistent pending-sync queue for treasury movements not yet confirmed in Firestore
+  const pendingSyncTreasuryMovementIdsRef = useRef<Set<string>>(
+    (() => {
+      try {
+        const stored = localStorage.getItem(STORAGE_KEYS.PENDING_SYNC_TREASURY_MOVEMENTS);
         if (stored) {
           const parsed = JSON.parse(stored);
           if (Array.isArray(parsed)) return new Set<string>(parsed);
@@ -2809,6 +2859,15 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
     } catch {}
   };
 
+  const persistPendingSyncTreasuryMovementIds = () => {
+    try {
+      safeSetStorageItem(
+        STORAGE_KEYS.PENDING_SYNC_TREASURY_MOVEMENTS,
+        JSON.stringify(Array.from(pendingSyncTreasuryMovementIdsRef.current))
+      );
+    } catch {}
+  };
+
   const markSalePendingSync = (saleId: string) => {
     if (!saleId) return;
     pendingSyncSaleIdsRef.current.add(saleId);
@@ -2817,19 +2876,61 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
 
   const clearSalePendingSync = (saleId: string) => {
     if (!saleId) return;
+    syncInFlightSaleTimestampsRef.current.delete(saleId);
     if (pendingSyncSaleIdsRef.current.delete(saleId)) {
       persistPendingSyncSaleIds();
+    }
+    idbRemovePendingSaleBundle(saleId).catch(() => {});
+  };
+
+  const markTreasuryMovementPendingSync = (movementId: string) => {
+    if (!movementId) return;
+    pendingSyncTreasuryMovementIdsRef.current.add(movementId);
+    persistPendingSyncTreasuryMovementIds();
+  };
+
+  const clearTreasuryMovementPendingSync = (movementId: string) => {
+    if (!movementId) return;
+    syncInFlightMovementTimestampsRef.current.delete(movementId);
+    if (pendingSyncTreasuryMovementIdsRef.current.delete(movementId)) {
+      persistPendingSyncTreasuryMovementIds();
+    }
+  };
+
+  const postSaleToLocalServer = (sale: Sale) => {
+    try {
+      const body = JSON.stringify(stripBase64ImagesDeep(sale));
+      fetch('/api/sales', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body,
+        ...(body.length <= 60000 ? { keepalive: true } : {}),
+      })
+        .then((res) => {
+          if (!res.ok) {
+            console.warn(`Error guardando venta en servidor (${sale.invoiceNumber}): HTTP ${res.status}`);
+          }
+        })
+        .catch((err) => {
+          console.warn(`Error guardando venta en servidor (${sale.invoiceNumber}):`, err);
+        });
+    } catch (err) {
+      console.warn('Error serializando venta para servidor:', err);
     }
   };
 
   const syncSaleWithRetry = (sale: Sale) => {
     markSalePendingSync(sale.id);
+    syncInFlightSaleTimestampsRef.current.set(sale.id, Date.now());
+    postSaleToLocalServer(sale);
     syncSaleToFirestore(sale)
       .then(() => {
         clearSalePendingSync(sale.id);
       })
       .catch((err) => {
+        syncInFlightSaleTimestampsRef.current.delete(sale.id);
         console.warn(`Firestore sale sync error (${sale.invoiceNumber}, se reintentará automáticamente):`, err);
+        schedulePendingSyncRetry();
       });
   };
 
@@ -2839,7 +2940,6 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
   const pendingSyncExpenseIdsRef = useRef<Set<string>>(new Set());
   const pendingSyncTreasuryAccountIdsRef = useRef<Set<string>>(new Set());
   const pendingSyncTreasuryCommitmentIdsRef = useRef<Set<string>>(new Set());
-  const pendingSyncTreasuryMovementIdsRef = useRef<Set<string>>(new Set());
   const settlingMovementIdsRef = useRef<Set<string>>(new Set());
   const pendingSyncTreasuryDebtIdsRef = useRef<Set<string>>(new Set());
   const pendingSyncOpenAccountIdsRef = useRef<Set<string>>(new Set());
@@ -2880,6 +2980,286 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
   const settingsRef = useRef<BusinessSettings>(settings);
 
   const idbHydratedRef = useRef<boolean>(false);
+
+  const clearPendingBundleAccountIds = (accounts?: TreasuryAccount[]) => {
+    if (!Array.isArray(accounts)) return;
+    for (const acc of accounts) {
+      if (!acc?.id) continue;
+      const currentAcc = treasuryAccountsRef.current.find((a) => a.id === acc.id);
+      const hasNewerLocal =
+        currentAcc &&
+        currentAcc.updatedAt &&
+        acc.updatedAt &&
+        currentAcc.updatedAt > acc.updatedAt;
+      if (!hasNewerLocal) {
+        pendingSyncTreasuryAccountIdsRef.current.delete(acc.id);
+      }
+    }
+  };
+
+  const syncSaleBundleWithRetry = async (
+    bundle: {
+      sale: Sale;
+      customer?: Customer | null;
+      treasuryAccounts?: TreasuryAccount[];
+      treasuryMovements?: TreasuryMovement[];
+    },
+    options?: { isRetry?: boolean; postToServer?: boolean }
+  ): Promise<boolean> => {
+    const { sale } = bundle;
+    if (!sale?.id) return false;
+
+    if (options?.isRetry && deletedIdsRef.current.sales.includes(sale.id)) {
+      clearSalePendingSync(sale.id);
+      return true;
+    }
+
+    markSalePendingSync(sale.id);
+    if (bundle.customer?.id) {
+      pendingSyncCustomerIdsRef.current.add(bundle.customer.id);
+    }
+    (bundle.treasuryAccounts || []).forEach((acc) => {
+      if (acc?.id) pendingSyncTreasuryAccountIdsRef.current.add(acc.id);
+    });
+    (bundle.treasuryMovements || []).forEach((mv) => {
+      if (mv?.id) markTreasuryMovementPendingSync(mv.id);
+    });
+
+    if (!options?.isRetry) {
+      idbUpsertPendingSaleBundle(bundle).catch(() => {});
+    }
+
+    if (options?.postToServer !== false) {
+      postSaleToLocalServer(sale);
+    }
+
+    syncInFlightSaleTimestampsRef.current.set(sale.id, Date.now());
+    try {
+      if (options?.isRetry) {
+        const existsOnServer = await checkSaleExistsOnServer(sale.id);
+        if (existsOnServer === true) {
+          clearSalePendingSync(sale.id);
+          if (bundle.customer?.id) {
+            pendingSyncCustomerIdsRef.current.delete(bundle.customer.id);
+          }
+          clearPendingBundleAccountIds(bundle.treasuryAccounts);
+          (bundle.treasuryMovements || []).forEach((mv) => {
+            if (mv?.id) clearTreasuryMovementPendingSync(mv.id);
+          });
+          return true;
+        }
+      }
+
+      const effectiveAccounts = options?.isRetry && Array.isArray(bundle.treasuryAccounts)
+        ? bundle.treasuryAccounts.map((acc) => {
+            const currentAcc = treasuryAccountsRef.current.find((a) => a.id === acc.id);
+            if (
+              currentAcc &&
+              currentAcc.updatedAt &&
+              (!acc.updatedAt || currentAcc.updatedAt > acc.updatedAt)
+            ) {
+              return currentAcc;
+            }
+            return acc;
+          })
+        : bundle.treasuryAccounts;
+
+      await syncSaleBundleAtomicToFirestore({
+        ...bundle,
+        treasuryAccounts: effectiveAccounts,
+      });
+
+      clearSalePendingSync(sale.id);
+      if (bundle.customer?.id) {
+        pendingSyncCustomerIdsRef.current.delete(bundle.customer.id);
+      }
+      clearPendingBundleAccountIds(effectiveAccounts);
+      (bundle.treasuryMovements || []).forEach((mv) => {
+        if (mv?.id) clearTreasuryMovementPendingSync(mv.id);
+      });
+      return true;
+    } catch (err) {
+      syncInFlightSaleTimestampsRef.current.delete(sale.id);
+      console.warn(
+        `Firestore atomic sale sync error (${sale.invoiceNumber}, se reintentará automáticamente):`,
+        err
+      );
+      schedulePendingSyncRetry();
+      return false;
+    }
+  };
+
+  // Retries pending atomic sale bundles, legacy unsynced sales (even on POS without full history loaded),
+  // and pending treasury movements. Does zero Firestore reads/writes when nothing is pending.
+  const flushPendingSalesAndMovements = async (): Promise<void> => {
+    if (isFlushingPendingRef.current) return;
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+
+    isFlushingPendingRef.current = true;
+    try {
+      const deletedSales = new Set(deletedIdsRef.current.sales);
+      const deletedMovs = new Set(deletedIdsRef.current.treasuryMovements);
+      const now = Date.now();
+      const IN_FLIGHT_COOLDOWN_MS = 45000;
+      let anyFailed = false;
+
+      Array.from(pendingSyncSaleIdsRef.current).forEach((id) => {
+        if (deletedSales.has(id)) clearSalePendingSync(id);
+      });
+      Array.from(pendingSyncTreasuryMovementIdsRef.current).forEach((id) => {
+        if (deletedMovs.has(id)) clearTreasuryMovementPendingSync(id);
+      });
+
+      const bundles = await idbGetPendingSaleBundles();
+      const bundledSaleIds = new Set<string>();
+      const bundledMovementIds = new Set<string>();
+
+      for (const bundle of bundles) {
+        const saleId = bundle?.sale?.id;
+        if (!saleId || deletedSales.has(saleId)) {
+          if (saleId) clearSalePendingSync(saleId);
+          continue;
+        }
+        bundledSaleIds.add(saleId);
+        (bundle.treasuryMovements || []).forEach((mv) => {
+          if (mv?.id) bundledMovementIds.add(mv.id);
+        });
+        const startedAt = syncInFlightSaleTimestampsRef.current.get(saleId);
+        if (startedAt && now - startedAt < IN_FLIGHT_COOLDOWN_MS) continue;
+
+        const ok = await syncSaleBundleWithRetry(bundle, { isRetry: true, postToServer: true });
+        if (!ok) anyFailed = true;
+      }
+
+      const remainingSaleIds = Array.from(pendingSyncSaleIdsRef.current).filter(
+        (id) => !bundledSaleIds.has(id) && !deletedSales.has(id)
+      );
+      const linkedLegacyMovementIds = new Set<string>();
+
+      if (remainingSaleIds.length > 0) {
+        const foundById = new Map<string, Sale>();
+        for (const s of salesRef.current) {
+          if (pendingSyncSaleIdsRef.current.has(s.id)) {
+            foundById.set(s.id, s);
+          }
+        }
+        const missingIds = remainingSaleIds.filter((id) => !foundById.has(id));
+        if (missingIds.length > 0) {
+          const fromIdb = await idbGetSalesByIds(missingIds);
+          fromIdb.forEach((s) => foundById.set(s.id, s));
+        }
+
+        for (const saleId of remainingSaleIds) {
+          const sale = foundById.get(saleId);
+          if (!sale) {
+            if (idbHydratedRef.current) {
+              const exists = await checkSaleExistsOnServer(saleId);
+              if (exists === true) {
+                clearSalePendingSync(saleId);
+              }
+            }
+            continue;
+          }
+          if (sale.treasuryMovementId) {
+            linkedLegacyMovementIds.add(sale.treasuryMovementId);
+          }
+          if (Array.isArray(sale.paymentSplits)) {
+            sale.paymentSplits.forEach((sp) => {
+              if (sp.treasuryMovementId) linkedLegacyMovementIds.add(sp.treasuryMovementId);
+            });
+          }
+
+          const startedAt = syncInFlightSaleTimestampsRef.current.get(sale.id);
+          if (startedAt && now - startedAt < IN_FLIGHT_COOLDOWN_MS) continue;
+
+          syncInFlightSaleTimestampsRef.current.set(sale.id, now);
+          postSaleToLocalServer(sale);
+          try {
+            await syncSaleToFirestore(sale);
+            clearSalePendingSync(sale.id);
+          } catch (err) {
+            syncInFlightSaleTimestampsRef.current.delete(sale.id);
+            console.warn(
+              `Firestore pending sale retry error (${sale.invoiceNumber}, se reintentará):`,
+              err
+            );
+            anyFailed = true;
+          }
+        }
+      }
+
+      const candidateMovementIds = new Set<string>([
+        ...pendingSyncTreasuryMovementIdsRef.current,
+        ...linkedLegacyMovementIds,
+      ]);
+      for (const movId of candidateMovementIds) {
+        if (!movId || bundledMovementIds.has(movId) || deletedMovs.has(movId)) continue;
+        const startedAt = syncInFlightMovementTimestampsRef.current.get(movId);
+        if (startedAt && now - startedAt < IN_FLIGHT_COOLDOWN_MS) continue;
+
+        const mv = treasuryMovementsRef.current.find((m) => m.id === movId);
+        if (!mv) continue;
+
+        syncInFlightMovementTimestampsRef.current.set(mv.id, now);
+        try {
+          await syncTreasuryMovementToFirestore(mv);
+          clearTreasuryMovementPendingSync(mv.id);
+        } catch (err) {
+          syncInFlightMovementTimestampsRef.current.delete(mv.id);
+          console.warn(
+            `Firestore pending movement retry error (${mv.movementNumber || mv.id}):`,
+            err
+          );
+          anyFailed = true;
+        }
+      }
+
+      if (
+        !anyFailed &&
+        pendingSyncSaleIdsRef.current.size === 0 &&
+        pendingSyncTreasuryMovementIdsRef.current.size === 0
+      ) {
+        clearPendingSyncRetryTimer();
+      } else if (anyFailed) {
+        schedulePendingSyncRetry();
+      }
+    } finally {
+      isFlushingPendingRef.current = false;
+    }
+  };
+
+  flushPendingSalesAndMovementsRef.current = flushPendingSalesAndMovements;
+
+  // Automatically flush queued sales/movements when staff loads, reconnects, or returns to the tab
+  useEffect(() => {
+    if (!isStaff) return;
+
+    flushPendingSalesAndMovementsRef.current?.().catch(() => {});
+
+    const handleOnline = () => {
+      clearPendingSyncRetryTimer();
+      flushPendingSalesAndMovementsRef.current?.().catch(() => {});
+    };
+    const handleFocus = () => {
+      flushPendingSalesAndMovementsRef.current?.().catch(() => {});
+    };
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'visible') {
+        flushPendingSalesAndMovementsRef.current?.().catch(() => {});
+      }
+    };
+
+    window.addEventListener('online', handleOnline);
+    window.addEventListener('focus', handleFocus);
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+
+    return () => {
+      window.removeEventListener('online', handleOnline);
+      window.removeEventListener('focus', handleFocus);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+      clearPendingSyncRetryTimer();
+    };
+  }, [isStaff]);
 
   // Hydrate heavy collections from IndexedDB on startup (and purge any legacy localStorage copies)
   // NOTE: Full sales history is NOT loaded on POS/storefront startup — only latest invoice sequence is checked.
@@ -3045,6 +3425,9 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
         console.warn('Error hydrating local IndexedDB cache:', err);
       } finally {
         idbHydratedRef.current = true;
+        if (!cancelled && isStaffRef.current) {
+          flushPendingSalesAndMovementsRef.current?.().catch(() => {});
+        }
       }
     }
     hydrateFromIndexedDb();
@@ -5400,7 +5783,11 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
           const isServerConfirmed = !meta?.fromCache && !meta?.hasPendingWrites;
 
           if (isServerConfirmed) {
-            remoteIdSet.forEach((id) => pendingSyncTreasuryMovementIdsRef.current.delete(id));
+            remoteIdSet.forEach((id) => {
+              if (pendingSyncTreasuryMovementIdsRef.current.has(id)) {
+                clearTreasuryMovementPendingSync(id);
+              }
+            });
           }
 
           setTreasuryMovements((prev) => {
@@ -5432,10 +5819,10 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
             if (toUpload.length > 0 && isServerConfirmed) {
               queueMicrotask(() => {
                 toUpload.forEach((mv) => {
-                  pendingSyncTreasuryMovementIdsRef.current.add(mv.id);
+                  markTreasuryMovementPendingSync(mv.id);
                   syncTreasuryMovementToFirestore(mv)
-                    .then(() => pendingSyncTreasuryMovementIdsRef.current.delete(mv.id))
-                    .catch(() => {});
+                    .then(() => clearTreasuryMovementPendingSync(mv.id))
+                    .catch(() => schedulePendingSyncRetry());
                 });
               });
             }
@@ -6060,7 +6447,7 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
           settings,
           products,
           customers,
-          ...(salesHistoryLoadedRef.current ? { sales } : {}),
+          ...(salesHistoryLoadedRef.current || sales.length > 0 ? { sales } : {}),
           serviceOrders,
           onlineOrders,
           technicians,
@@ -6097,11 +6484,25 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
     if (!isStaff) return;
     const handleBeforeUnload = () => {
       if (isInitialLoaded.current && isStaff) {
+        if (navigator.sendBeacon && pendingSyncSaleIdsRef.current.size > 0) {
+          pendingSyncSaleIdsRef.current.forEach((saleId) => {
+            if (deletedIdsRef.current.sales.includes(saleId)) return;
+            const pendingSale = salesRef.current.find((s) => s.id === saleId);
+            if (!pendingSale) return;
+            try {
+              const saleBody = JSON.stringify(stripBase64ImagesDeep(pendingSale));
+              if (saleBody.length <= 60000) {
+                navigator.sendBeacon('/api/sales', new Blob([saleBody], { type: 'application/json' }));
+              }
+            } catch {}
+          });
+        }
+
         const payload = JSON.stringify({
           settings,
           products,
           customers,
-          ...(salesHistoryLoadedRef.current ? { sales } : {}),
+          ...(salesHistoryLoadedRef.current || sales.length > 0 ? { sales } : {}),
           serviceOrders,
           onlineOrders,
           technicians,
@@ -7455,18 +7856,27 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
   };
 
   // Customers actions (uses customersRef so rapid back-to-back calls see just-created customers)
-  const addCustomer = (customerData: Omit<Customer, 'id' | 'createdAt'>): Customer => {
+  const addCustomer = (
+    customerData: Omit<Customer, 'id' | 'createdAt'>,
+    options?: { deferFirestoreSync?: boolean }
+  ): Customer => {
     const newCustomer: Customer = {
       ...customerData,
       id: `cust-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
       createdAt: new Date().toISOString(),
     };
+    pendingSyncCustomerIdsRef.current.add(newCustomer.id);
     const nextCustomers = [newCustomer, ...customersRef.current];
     customersRef.current = nextCustomers;
     setCustomers((prev) => (prev.some((c) => c.id === newCustomer.id) ? prev : [newCustomer, ...prev]));
-    syncCustomerToFirestore(newCustomer).catch((err) =>
-      console.warn('Firestore customer sync error:', err)
-    );
+    try {
+      safeSetStorageItem(STORAGE_KEYS.CUSTOMERS, JSON.stringify(nextCustomers));
+    } catch {}
+    if (!options?.deferFirestoreSync) {
+      syncCustomerToFirestore(newCustomer)
+        .then(() => pendingSyncCustomerIdsRef.current.delete(newCustomer.id))
+        .catch((err) => console.warn('Firestore customer sync error:', err));
+    }
     return newCustomer;
   };
 
@@ -7698,7 +8108,8 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
     state?: string,
     city?: string,
     explicitCustomerId?: string,
-    address?: string
+    address?: string,
+    options?: { deferFirestoreSync?: boolean }
   ): Customer => {
     const currentCustomers = customersRef.current;
     const currentSettings = settingsRef.current;
@@ -7738,14 +8149,17 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
       if (existingGeneric) {
         return existingGeneric;
       }
-      return addCustomer({
-        name: 'Cliente Mostrador',
-        phone: '00000000000',
-        documentId: documentId || 'V-00000000',
-        state: state || currentSettings.state,
-        city: city || currentSettings.city,
-        notes: 'Cliente mostrador / Venta directa sin registro previo',
-      });
+      return addCustomer(
+        {
+          name: 'Cliente Mostrador',
+          phone: '00000000000',
+          documentId: documentId || 'V-00000000',
+          state: state || currentSettings.state,
+          city: city || currentSettings.city,
+          notes: 'Cliente mostrador / Venta directa sin registro previo',
+        },
+        options
+      );
     }
 
     // 3. Find existing named customer by documentId, phone, or exact name — always checking name compatibility
@@ -7796,14 +8210,17 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
       return { ...existing, ...updates };
     }
 
-    return addCustomer({
-      name: cleanName,
-      phone: cleanPhone || 'N/A',
-      documentId: documentId && documentId.trim() ? documentId.trim().toUpperCase() : '',
-      state: state || currentSettings.state,
-      city: city && city.trim() ? city.trim() : currentSettings.city,
-      ...(cleanAddress ? { address: cleanAddress } : {}),
-    });
+    return addCustomer(
+      {
+        name: cleanName,
+        phone: cleanPhone || 'N/A',
+        documentId: documentId && documentId.trim() ? documentId.trim().toUpperCase() : '',
+        state: state || currentSettings.state,
+        city: city && city.trim() ? city.trim() : currentSettings.city,
+        ...(cleanAddress ? { address: cleanAddress } : {}),
+      },
+      options
+    );
   };
 
   // Sales (POS) with BCV rate conversion (functional updaters + live salesRef + pending-sync queue)
@@ -7846,14 +8263,18 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
     skipInventoryDeduction?: boolean;
     coverFabricationLabor?: SeatCoverFabricationLabor;
   }): Sale => {
+    const prevCustomerIds = new Set(customersRef.current.map((c) => c.id));
     const customer = ensureCustomer(
       saleData.customerName,
       saleData.customerPhone,
       saleData.customerDocument,
       undefined,
       undefined,
-      saleData.customerId
+      saleData.customerId,
+      undefined,
+      { deferFirestoreSync: true }
     );
+    const createdCustomerForBundle = prevCustomerIds.has(customer.id) ? null : customer;
 
     // Auto-deduct inventory (including per-variant stock) & sync updated product stocks to Firestore
     if (!saleData.skipInventoryDeduction) {
@@ -7929,6 +8350,8 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
     let linkedTreasuryAccountName: string | undefined;
     let linkedTreasuryMovementId: string | undefined;
     let resolvedPaymentSplits: SalePaymentSplit[] | undefined;
+    const touchedAccountsById = new Map<string, TreasuryAccount>();
+    const createdMovements: TreasuryMovement[] = [];
 
     if (isMixto) {
       const recordedSplits: SalePaymentSplit[] = [];
@@ -7965,22 +8388,34 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
             leg.paymentMethod === 'Pago Móvil'
               ? leg.pagoMovilAccount || 'BANESCO_PERSONAL'
               : undefined;
-          const treasuryIncome = recordAutomaticSaleIncomeInTreasury({
-            saleId,
-            invoiceNumber: invoiceNum,
-            customerName: customer.name || saleData.customerName,
-            amountUSD: legUSD,
-            amountBs: legBs,
-            bcvRate: rate,
-            paymentMethod: leg.paymentMethod,
-            pagoMovilAccount: legPmAccount,
-            explicitAccountId: leg.treasuryAccountId,
-            category: 'Ventas POS (Pago Mixto)',
-            reference: leg.reference?.trim() || invoiceNum,
-            notes: saleData.notes
-              ? `${saleData.notes} · Pago Mixto (${i + 1}/${rawSplits.length})`
-              : `Pago Mixto (${i + 1}/${rawSplits.length})`,
-          });
+          let treasuryIncome: { account: TreasuryAccount; movement: TreasuryMovement } | null = null;
+          try {
+            treasuryIncome = recordAutomaticSaleIncomeInTreasury({
+              saleId,
+              invoiceNumber: invoiceNum,
+              customerName: customer.name || saleData.customerName,
+              amountUSD: legUSD,
+              amountBs: legBs,
+              bcvRate: rate,
+              paymentMethod: leg.paymentMethod,
+              pagoMovilAccount: legPmAccount,
+              explicitAccountId: leg.treasuryAccountId,
+              category: 'Ventas POS (Pago Mixto)',
+              reference: leg.reference?.trim() || invoiceNum,
+              notes: saleData.notes
+                ? `${saleData.notes} · Pago Mixto (${i + 1}/${rawSplits.length})`
+                : `Pago Mixto (${i + 1}/${rawSplits.length})`,
+              deferFirestoreSync: true,
+            });
+            if (treasuryIncome) {
+              if (!isPendingTreasurySettlement(treasuryIncome.movement)) {
+                touchedAccountsById.set(treasuryIncome.account.id, treasuryIncome.account);
+              }
+              createdMovements.push(treasuryIncome.movement);
+            }
+          } catch (treasuryErr) {
+            console.warn(`Error registrando ingreso en tesorería (${invoiceNum}):`, treasuryErr);
+          }
           recordedSplits.push({
             id: leg.id || `split-${Date.now()}-${i}`,
             splitType: 'CONTADO',
@@ -8034,27 +8469,36 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
         explicitCollectedBs > 0
           ? Math.round(explicitCollectedBs * 100) / 100
           : Math.round(collectedUSD * rate * 100) / 100;
-      const treasuryIncome = recordAutomaticSaleIncomeInTreasury({
-        saleId,
-        invoiceNumber: invoiceNum,
-        customerName: customer.name || saleData.customerName,
-        amountUSD: collectedUSD,
-        amountBs: collectedBs,
-        bcvRate: rate,
-        paymentMethod: saleData.paymentMethod,
-        pagoMovilAccount: resolvedPagoMovilAccount,
-        category:
-          resolvedPaymentType === 'CREDITO' || resolvedPaymentType === 'APARTADO'
-            ? 'Abono Inicial Venta'
-            : resolvedPaymentType === 'MERCADOLIBRE'
-              ? 'Venta MercadoLibre'
-              : 'Ventas POS',
-        notes: saleData.notes,
-      });
-      if (treasuryIncome) {
-        linkedTreasuryAccountId = treasuryIncome.account.id;
-        linkedTreasuryAccountName = treasuryIncome.account.name;
-        linkedTreasuryMovementId = treasuryIncome.movement.id;
+      try {
+        const treasuryIncome = recordAutomaticSaleIncomeInTreasury({
+          saleId,
+          invoiceNumber: invoiceNum,
+          customerName: customer.name || saleData.customerName,
+          amountUSD: collectedUSD,
+          amountBs: collectedBs,
+          bcvRate: rate,
+          paymentMethod: saleData.paymentMethod,
+          pagoMovilAccount: resolvedPagoMovilAccount,
+          category:
+            resolvedPaymentType === 'CREDITO' || resolvedPaymentType === 'APARTADO'
+              ? 'Abono Inicial Venta'
+              : resolvedPaymentType === 'MERCADOLIBRE'
+                ? 'Venta MercadoLibre'
+                : 'Ventas POS',
+          notes: saleData.notes,
+          deferFirestoreSync: true,
+        });
+        if (treasuryIncome) {
+          linkedTreasuryAccountId = treasuryIncome.account.id;
+          linkedTreasuryAccountName = treasuryIncome.account.name;
+          linkedTreasuryMovementId = treasuryIncome.movement.id;
+          if (!isPendingTreasurySettlement(treasuryIncome.movement)) {
+            touchedAccountsById.set(treasuryIncome.account.id, treasuryIncome.account);
+          }
+          createdMovements.push(treasuryIncome.movement);
+        }
+      } catch (treasuryErr) {
+        console.warn(`Error registrando ingreso en tesorería (${invoiceNum}):`, treasuryErr);
       }
     }
 
@@ -8183,16 +8627,12 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
       idbAppendSale(newSale).catch(() => {});
     }
 
-    fetch('/api/sales', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(newSale),
-      keepalive: true,
-    }).catch((err) => {
-      console.warn('Error guardando venta atómica en servidor:', err);
-    });
-
-    syncSaleWithRetry(newSale);
+    syncSaleBundleWithRetry({
+      sale: newSale,
+      customer: createdCustomerForBundle,
+      treasuryAccounts: Array.from(touchedAccountsById.values()),
+      treasuryMovements: createdMovements,
+    }).catch(() => {});
 
     if (newSale.coverFabricationLabor && !newSale.serviceOrderId) {
       queueMicrotask(() => {
@@ -15034,6 +15474,7 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
     category: string;
     reference?: string;
     notes?: string;
+    deferFirestoreSync?: boolean;
   }): { account: TreasuryAccount; movement: TreasuryMovement } | null => {
     const cleanUSD = Math.round((Number(params.amountUSD) || 0) * 100) / 100;
     if (cleanUSD <= 0) return null;
@@ -15068,7 +15509,13 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
       targetAccount.currency === 'BS' ? cleanBs : cleanUSD;
     const updatedAccount = deferCheck.defer
       ? targetAccount
-      : applyAccountDelta(targetAccount, cleanUSD, safeRate, explicitNativeDelta);
+      : applyAccountDelta(
+          targetAccount,
+          cleanUSD,
+          safeRate,
+          explicitNativeDelta,
+          params.deferFirestoreSync
+        );
 
     const movDate = deferCheck.defer
       ? deferCheck.settlementDateYMD || getVenezuelaDateYMD()
@@ -15106,7 +15553,7 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
       updatedAt: now,
     };
 
-    pendingSyncTreasuryMovementIdsRef.current.add(newMovement.id);
+    markTreasuryMovementPendingSync(newMovement.id);
     const nextMovements = [newMovement, ...treasuryMovementsRef.current].sort(
       (a, b) =>
         (b.date || b.createdAt || '').localeCompare(a.date || a.createdAt || '') ||
@@ -15117,9 +15564,11 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
     try {
       safeSetStorageItem(STORAGE_KEYS.TREASURY_MOVEMENTS, JSON.stringify(nextMovements));
     } catch {}
-    syncTreasuryMovementToFirestore(newMovement)
-      .then(() => pendingSyncTreasuryMovementIdsRef.current.delete(newMovement.id))
-      .catch(() => {});
+    if (!params.deferFirestoreSync) {
+      syncTreasuryMovementToFirestore(newMovement)
+        .then(() => clearTreasuryMovementPendingSync(newMovement.id))
+        .catch(() => schedulePendingSyncRetry());
+    }
 
     return { account: updatedAccount, movement: newMovement };
   };
@@ -15800,7 +16249,8 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
     account: TreasuryAccount,
     deltaUSD: number,
     rate: number,
-    explicitNativeDelta?: number
+    explicitNativeDelta?: number,
+    deferFirestoreSync?: boolean
   ): TreasuryAccount => {
     const safeRate = rate > 0 ? rate : settingsRef.current.bcvRate || 1;
     const nativeDelta =
@@ -15828,9 +16278,11 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
     try {
       safeSetStorageItem(STORAGE_KEYS.TREASURY_ACCOUNTS, JSON.stringify(nextAccounts));
     } catch {}
-    syncTreasuryAccountToFirestore(updatedAcc)
-      .then(() => pendingSyncTreasuryAccountIdsRef.current.delete(updatedAcc.id))
-      .catch(() => {});
+    if (!deferFirestoreSync) {
+      syncTreasuryAccountToFirestore(updatedAcc)
+        .then(() => pendingSyncTreasuryAccountIdsRef.current.delete(updatedAcc.id))
+        .catch(() => {});
+    }
 
     return updatedAcc;
   };
@@ -17412,6 +17864,7 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
         );
       }
     }
+    clearTreasuryMovementPendingSync(id);
     recordDeleted('treasuryMovements', [id]);
     removeTreasuryMovementFromFirestore(id).catch(() => {});
     const nextList = treasuryMovementsRef.current.filter((m) => m.id !== id);

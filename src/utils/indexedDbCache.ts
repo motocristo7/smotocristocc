@@ -1,5 +1,13 @@
-import type { Product, Sale } from '../types';
+import type { Customer, Product, Sale, TreasuryAccount, TreasuryMovement } from '../types';
 import { stripBase64ImagesDeep } from '../services/storageService';
+
+export interface PendingSaleSyncBundle {
+  sale: Sale;
+  customer?: Customer | null;
+  treasuryAccounts?: TreasuryAccount[];
+  treasuryMovements?: TreasuryMovement[];
+  updatedAt?: string;
+}
 
 export const IDB_DATABASE_NAME = 'servimotos_cache_db_v1';
 const IDB_DATABASE_VERSION = 1;
@@ -14,6 +22,7 @@ export const IDB_CACHE_KEYS = {
   SERVICE_ORDERS: 'servimotos_service_orders_ve_v2',
   ONLINE_ORDERS: 'servimotos_online_orders_ve_v2',
   PURCHASE_ORDERS: 'servimotos_purchase_orders_ve_v1',
+  PENDING_SALE_BUNDLES: 'servimotos_pending_sale_bundles_v1',
 } as const;
 
 export const FORBIDDEN_LOCALSTORAGE_KEYS: readonly string[] = [
@@ -188,6 +197,81 @@ export async function idbAppendSale(sale: Sale): Promise<boolean> {
     return await idbSet(IDB_CACHE_KEYS.SALES, next);
   } catch {
     return false;
+  }
+}
+
+/**
+ * Fetches only specific sales by ID from IndexedDB without loading full sales history into React memory.
+ */
+export async function idbGetSalesByIds(ids: Iterable<string>): Promise<Sale[]> {
+  try {
+    const idSet = new Set(
+      Array.from(ids).filter((id): id is string => typeof id === 'string' && id.length > 0)
+    );
+    if (idSet.size === 0) return [];
+    const existing = await idbGet<Sale[]>(IDB_CACHE_KEYS.SALES);
+    if (!Array.isArray(existing) || existing.length === 0) return [];
+    return existing.filter(
+      (s) => s && typeof s === 'object' && typeof s.id === 'string' && idSet.has(s.id)
+    );
+  } catch {
+    return [];
+  }
+}
+
+let pendingBundleQueue: Promise<unknown> = Promise.resolve();
+
+function enqueuePendingBundleOp<T>(op: () => Promise<T>, fallback: T): Promise<T> {
+  const run = pendingBundleQueue.then(op, op).catch(() => fallback);
+  pendingBundleQueue = run.then(
+    () => undefined,
+    () => undefined
+  );
+  return run;
+}
+
+export function idbUpsertPendingSaleBundle(bundle: PendingSaleSyncBundle): Promise<boolean> {
+  if (!bundle?.sale?.id) return Promise.resolve(false);
+  return enqueuePendingBundleOp(async () => {
+    const existing = await idbGet<Record<string, PendingSaleSyncBundle>>(
+      IDB_CACHE_KEYS.PENDING_SALE_BUNDLES
+    );
+    const map: Record<string, PendingSaleSyncBundle> =
+      existing && typeof existing === 'object' && !Array.isArray(existing) ? { ...existing } : {};
+    map[bundle.sale.id] = stripBase64ImagesDeep({
+      ...bundle,
+      updatedAt: new Date().toISOString(),
+    });
+    return await idbSet(IDB_CACHE_KEYS.PENDING_SALE_BUNDLES, map);
+  }, false);
+}
+
+export function idbRemovePendingSaleBundle(saleId: string): Promise<boolean> {
+  if (!saleId) return Promise.resolve(false);
+  return enqueuePendingBundleOp(async () => {
+    const existing = await idbGet<Record<string, PendingSaleSyncBundle>>(
+      IDB_CACHE_KEYS.PENDING_SALE_BUNDLES
+    );
+    if (!existing || typeof existing !== 'object' || !(saleId in existing)) {
+      return true;
+    }
+    const map = { ...existing };
+    delete map[saleId];
+    return await idbSet(IDB_CACHE_KEYS.PENDING_SALE_BUNDLES, map);
+  }, false);
+}
+
+export async function idbGetPendingSaleBundles(): Promise<PendingSaleSyncBundle[]> {
+  try {
+    const existing = await idbGet<Record<string, PendingSaleSyncBundle>>(
+      IDB_CACHE_KEYS.PENDING_SALE_BUNDLES
+    );
+    if (!existing || typeof existing !== 'object' || Array.isArray(existing)) return [];
+    return Object.values(existing)
+      .filter((b) => b && typeof b === 'object' && b.sale && typeof b.sale.id === 'string')
+      .sort((a, b) => String(a.sale.createdAt || '').localeCompare(String(b.sale.createdAt || '')));
+  } catch {
+    return [];
   }
 }
 

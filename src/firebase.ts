@@ -69,6 +69,7 @@ export const db = (() => {
     return initializeFirestore(
       firestoreApp,
       {
+        experimentalAutoDetectLongPolling: true,
         localCache: persistentLocalCache({
           tabManager: persistentMultipleTabManager(),
         }),

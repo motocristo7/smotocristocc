@@ -12,6 +12,7 @@ import {
   orderBy,
   limit,
   runTransaction,
+  writeBatch,
 } from 'firebase/firestore';
 import { db, handleFirestoreError, logFirestoreError, OperationType } from '../firebase';
 import {
@@ -950,11 +951,99 @@ export async function removeCustomerFromFirestore(customerId: string): Promise<v
   }
 }
 
+export interface AtomicSaleSyncBundle {
+  sale: Sale;
+  customer?: Customer | null;
+  treasuryAccounts?: TreasuryAccount[];
+  treasuryMovements?: TreasuryMovement[];
+}
+
+function sanitizeNonFiniteNumbers<T>(value: T): T {
+  if (typeof value === 'number') {
+    return (Number.isFinite(value) ? value : 0) as unknown as T;
+  }
+  if (Array.isArray(value)) {
+    return value.map((item) => sanitizeNonFiniteNumbers(item)) as unknown as T;
+  }
+  if (value !== null && typeof value === 'object') {
+    const clean: Record<string, any> = {};
+    for (const [k, v] of Object.entries(value as Record<string, any>)) {
+      clean[k] = sanitizeNonFiniteNumbers(v);
+    }
+    return clean as T;
+  }
+  return value;
+}
+
+export function sanitizeSaleForFirestore(sale: Sale): Sale {
+  return stripUndefined(sanitizeNonFiniteNumbers(stripBase64ImagesDeep(sale)));
+}
+
 export async function syncSaleToFirestore(sale: Sale): Promise<void> {
   try {
-    await setDoc(doc(db, 'sales', sale.id), stripUndefined(sale));
+    await setDoc(doc(db, 'sales', sale.id), sanitizeSaleForFirestore(sale));
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, `sales/${sale.id}`);
+  }
+}
+
+/**
+ * Commits a sale together with its newly created customer, updated treasury account balances,
+ * and treasury income movements in a single atomic Firestore writeBatch so partial records cannot occur.
+ */
+export async function syncSaleBundleAtomicToFirestore(bundle: AtomicSaleSyncBundle): Promise<void> {
+  if (!bundle?.sale?.id) {
+    throw new Error('Venta inválida para sincronización atómica.');
+  }
+  try {
+    const batch = writeBatch(db);
+
+    if (bundle.customer?.id) {
+      batch.set(doc(db, 'customers', bundle.customer.id), stripUndefined(bundle.customer));
+    }
+
+    if (Array.isArray(bundle.treasuryAccounts) && bundle.treasuryAccounts.length > 0) {
+      const uniqueAccounts = new Map<string, TreasuryAccount>();
+      for (const acc of bundle.treasuryAccounts) {
+        if (acc?.id) {
+          uniqueAccounts.set(acc.id, acc);
+        }
+      }
+      uniqueAccounts.forEach((acc, id) => {
+        batch.set(doc(db, 'treasuryAccounts', id), stripUndefined(acc));
+      });
+    }
+
+    if (Array.isArray(bundle.treasuryMovements) && bundle.treasuryMovements.length > 0) {
+      const uniqueMovements = new Map<string, TreasuryMovement>();
+      for (const mv of bundle.treasuryMovements) {
+        if (mv?.id) {
+          uniqueMovements.set(mv.id, mv);
+        }
+      }
+      uniqueMovements.forEach((mv, id) => {
+        batch.set(doc(db, 'treasuryMovements', id), stripUndefined(mv));
+      });
+    }
+
+    batch.set(doc(db, 'sales', bundle.sale.id), sanitizeSaleForFirestore(bundle.sale));
+    await batch.commit();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, `sales/${bundle.sale.id}`);
+  }
+}
+
+/**
+ * Checks Firestore server directly (1 read, used only when retrying a previously queued atomic bundle).
+ * Returns true if confirmed present, false if confirmed absent, or null if offline/unreachable.
+ */
+export async function checkSaleExistsOnServer(saleId: string): Promise<boolean | null> {
+  if (!saleId) return false;
+  try {
+    const snap = await getDocFromServer(doc(db, 'sales', saleId));
+    return snap.exists();
+  } catch {
+    return null;
   }
 }
 

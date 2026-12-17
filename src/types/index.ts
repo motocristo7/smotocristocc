@@ -1427,11 +1427,20 @@ export interface PurchaseOrderItem {
   barcode?: string;
   name: string;
   category?: string;
+  categories?: ProductCategory[]; // Múltiples categorías asignadas (la primera coincide con category)
   description?: string;
   brand?: string;
   compatibility?: string;
+  modelCategories?: string[]; // Categorías de modelos de motos especializados para filtro en tienda online
   warehouseLocation?: string;
+  weight?: number; // Peso del artículo (0 indica limpiar peso previo al sincronizar un producto existente)
+  weightUnit?: ProductWeightUnit; // Unidad de peso ('kg' | 'g')
+  unitOfMeasure?: string; // Unidad de medida de venta (UNIDAD, METRO, PAR, JUEGO, etc. o personalizada)
+  tracksInventory?: boolean; // true/undefined = controla stock físico; false = fabricación bajo pedido
+  productionTimeLabel?: string; // Tiempo estimado de fabricación cuando tracksInventory === false
+  productionTimeNote?: string; // Aviso al cliente sobre tiempo de fabricación y cortes de luz
   imageUrl?: string;
+  imageUrls?: string[]; // Galería de múltiples fotos del repuesto (la primera coincide con imageUrl)
   quantity: number;
   unitCostUSD: number;
   costCurrencyOrigin?: ProductCostOrigin; // 'DIVISAS' | 'BS_BCV'
@@ -1440,7 +1449,11 @@ export interface PurchaseOrderItem {
   salePriceUSD?: number; // Precio de venta comercial USD-BCV para inventario y facturación
   salePriceRefUSD?: number; // SOLO ADMIN: Precio de venta de referencia en divisas
   salePriceBsBcv?: number; // Precio de venta comercial en Bs a tasa BCV
+  targetProfitPct?: number; // SOLO ADMIN: % de utilidad objetivo guardado para referencia interna
   minStock?: number;
+  wholesaleTiers?: WholesaleDiscountTier[]; // Escalas de descuento al mayor específicas de este repuesto
+  hasVariants?: boolean; // true cuando el artículo usa variantes (tallas, medidas, colores)
+  variants?: ProductVariant[]; // Variantes del artículo (en la orden, `stock` guarda la cantidad comprada por variante)
   totalCostUSD: number;
   isNewProduct?: boolean;
 }

@@ -1,6 +1,8 @@
 import React, { useState, useMemo } from 'react';
 import { useApp } from '../../context/AppContext';
 import {
+  Product,
+  ProductVariant,
   Supplier,
   PurchaseOrder,
   PurchaseOrderItem,
@@ -9,6 +11,9 @@ import {
   PurchaseOrderCurrencyCondition,
   TreasuryAccount,
   getProductCategories,
+  formatProductWeight,
+  getProductUnitInfo,
+  productTracksInventory,
 } from '../../types';
 import {
   formatUSD,
@@ -19,20 +24,27 @@ import {
 import {
   calculateProductPricing,
   calculatePurchaseFreight,
-  suggestPriceFromTargetProfit,
   round2,
   round4,
 } from '../../utils/pricing';
 import { downloadPurchaseOrderPDF } from '../../utils/pdfInvoice';
-import { normalizeImageUrl, getDisplayImageUrl } from '../../utils/imageUrl';
-import { uploadImageToGoogleDrive } from '../../services/storageService';
-import { GoogleDriveConnectCard } from './GoogleDriveConnectCard';
+import { getDisplayImageUrl, getProductImages } from '../../utils/imageUrl';
+import {
+  computeTotalVariantStock,
+  doesProductVariantMatchQuery,
+  formatProductVariantLabel,
+  getProductDisplaySkuSummary,
+  getProductVariantPriceRange,
+  normalizeProductVariants,
+  productHasVariants,
+} from '../../utils/productVariants';
 import {
   downloadPurchaseOrderTemplate,
   ParsedPOExcelItem,
   ParsedPOHeaderMetadata,
 } from '../../utils/excelPurchaseOrder';
 import { ImportPurchaseOrderExcelModal } from './ImportPurchaseOrderExcelModal';
+import { ProductFormModal, ProductFormSaveMeta } from './ProductFormModal';
 import {
   Truck,
   Plus,
@@ -63,14 +75,11 @@ import {
   Eye,
   Check,
   Boxes,
-  MapPin,
-  Barcode,
-  Upload,
+  Layers,
   Image as ImageIcon,
   ChevronDown,
   ChevronUp,
   Lock,
-  Calculator,
 } from 'lucide-react';
 
 type ActiveTab = 'ordenes' | 'proveedores';
@@ -84,6 +93,14 @@ type OrderFilterMode =
   | 'CONTADO'
   | 'DIVISAS'
   | 'BS_BCV';
+
+type ProductModalTarget =
+  | { mode: 'new'; prefillName?: string; seq: number }
+  | { mode: 'edit'; index: number; seq: number }
+  | { mode: 'add_existing_variant'; product: Product; seq: number };
+
+const roundPurchaseQty = (value: number): number =>
+  Math.max(0.001, Math.round((Number(value) || 0) * 1000) / 1000);
 
 const PAYMENT_CURRENCY_OPTIONS: Array<{
   currency: PurchasePaymentCurrency;
@@ -121,7 +138,6 @@ export const PurchaseOrdersView: React.FC = () => {
   const {
     settings,
     products,
-    categories,
     addCategory,
     suppliers,
     addSupplier,
@@ -239,26 +255,7 @@ export const PurchaseOrdersView: React.FC = () => {
 
   // Product picker inside Order Modal
   const [partSearch, setPartSearch] = useState('');
-  const [showCustomPartForm, setShowCustomPartForm] = useState(false);
-  const [customPartName, setCustomPartName] = useState('');
-  const [customPartSku, setCustomPartSku] = useState('');
-  const [customPartBarcode, setCustomPartBarcode] = useState('');
-  const [customPartCategory, setCustomPartCategory] = useState<string>('Frenos');
-  const [isAddingCustomCategory, setIsAddingCustomCategory] = useState(false);
-  const [newCustomCategoryName, setNewCustomCategoryName] = useState('');
-  const [customPartBrand, setCustomPartBrand] = useState('');
-  const [customPartCompatibility, setCustomPartCompatibility] = useState('');
-  const [customPartLocation, setCustomPartLocation] = useState('');
-  const [customPartQty, setCustomPartQty] = useState('1');
-  const [customPartCost, setCustomPartCost] = useState('');
-  const [customPartSalePrice, setCustomPartSalePrice] = useState('');
-  const [customPartSalePriceRefUSD, setCustomPartSalePriceRefUSD] = useState('');
-  const [customPartTargetPct, setCustomPartTargetPct] = useState('30');
-  const [customPartMinStock, setCustomPartMinStock] = useState('2');
-  const [customPartDescription, setCustomPartDescription] = useState('');
-  const [customPartImageUrl, setCustomPartImageUrl] = useState('');
-  const [customPartError, setCustomPartError] = useState<string | null>(null);
-  const [expandedItemIdx, setExpandedItemIdx] = useState<number | null>(null);
+  const [productModalTarget, setProductModalTarget] = useState<ProductModalTarget | null>(null);
   const [expandedOrderIds, setExpandedOrderIds] = useState<Record<string, boolean>>({});
   const [isImportExcelModalOpen, setIsImportExcelModalOpen] = useState(false);
 
@@ -348,8 +345,10 @@ export const PurchaseOrdersView: React.FC = () => {
         (p) =>
           p.name.toLowerCase().includes(q) ||
           (p.sku || '').toLowerCase().includes(q) ||
+          (p.barcode || '').toLowerCase().includes(q) ||
           (p.brand || '').toLowerCase().includes(q) ||
-          getProductCategories(p).some((c) => c.toLowerCase().includes(q))
+          getProductCategories(p).some((c) => c.toLowerCase().includes(q)) ||
+          doesProductVariantMatchQuery(p, q)
       )
       .slice(0, 20);
   }, [products, partSearch]);
@@ -547,11 +546,7 @@ export const PurchaseOrdersView: React.FC = () => {
     setOrdNotifyVendorOnSave(true);
     setOrdError(null);
     setPartSearch('');
-    setShowCustomPartForm(false);
-    setCustomPartError(null);
-    setExpandedItemIdx(null);
-    setIsAddingCustomCategory(false);
-    setNewCustomCategoryName('');
+    setProductModalTarget(null);
     setIsImportExcelModalOpen(false);
     setShowQuickSupplierForm(suppliers.length === 0);
     setQSupCode(suggestNextSupplierCode());
@@ -570,7 +565,18 @@ export const PurchaseOrdersView: React.FC = () => {
     setOrdBcvRate(String(po.bcvRate || settings.bcvRate || 1));
     setOrdSupplierId(po.supplierId);
     setOrdSupplierInvoice(po.supplierInvoiceNumber || '');
-    setOrdItems(po.items.map((it) => ({ ...it })));
+    setOrdItems(
+      po.items.map((it) => ({
+        ...it,
+        categories: Array.isArray(it.categories) ? [...it.categories] : undefined,
+        modelCategories: Array.isArray(it.modelCategories) ? [...it.modelCategories] : undefined,
+        imageUrls: Array.isArray(it.imageUrls) ? [...it.imageUrls] : undefined,
+        wholesaleTiers: Array.isArray(it.wholesaleTiers)
+          ? it.wholesaleTiers.map((t) => ({ ...t }))
+          : undefined,
+        variants: Array.isArray(it.variants) ? it.variants.map((v) => ({ ...v })) : undefined,
+      }))
+    );
     setOrdPaymentType(po.paymentType);
     setOrdCurrencyCondition(po.paymentCurrencyCondition || 'DIVISAS');
     setOrdCreditDays(po.creditDays || 15);
@@ -598,11 +604,7 @@ export const PurchaseOrdersView: React.FC = () => {
     setOrdNotifyVendorOnSave(false);
     setOrdError(null);
     setPartSearch('');
-    setShowCustomPartForm(false);
-    setCustomPartError(null);
-    setExpandedItemIdx(null);
-    setIsAddingCustomCategory(false);
-    setNewCustomCategoryName('');
+    setProductModalTarget(null);
     setIsImportExcelModalOpen(false);
     setShowQuickSupplierForm(false);
     setIsOrderModalOpen(true);
@@ -767,205 +769,442 @@ export const PurchaseOrdersView: React.FC = () => {
     }
 
     setOrdError(null);
-    setExpandedItemIdx(null);
+    setProductModalTarget(null);
   };
 
-  const handleAddInventoryProductToOrder = (prod: (typeof products)[number]) => {
-    setOrdItems((prev) => {
-      const idx = prev.findIndex((it) => it.productId === prod.id);
-      if (idx >= 0) {
-        return prev.map((it, i) => {
-          if (i !== idx) return it;
-          const nextQty = it.quantity + 1;
+  const handleAddInventoryProductToOrder = (prod: Product) => {
+    const existingIdx = ordItems.findIndex((it) => it.productId === prod.id);
+    const hasVars = productHasVariants(prod);
+    if (existingIdx >= 0) {
+      const existingItem = ordItems[existingIdx];
+      const existingItemHasVars = Boolean(
+        existingItem.hasVariants &&
+          Array.isArray(existingItem.variants) &&
+          existingItem.variants.length > 0
+      );
+      if (hasVars || existingItemHasVars) {
+        setProductModalTarget({ mode: 'edit', index: existingIdx, seq: Date.now() });
+        return;
+      }
+      setOrdItems((prev) =>
+        prev.map((it, i) => {
+          if (i !== existingIdx) return it;
+          const nextQty = roundPurchaseQty((Number(it.quantity) || 0) + 1);
           return {
             ...it,
             quantity: nextQty,
-            totalCostUSD: Math.round(nextQty * it.unitCostUSD * 100) / 100,
+            totalCostUSD: round2(nextQty * it.unitCostUSD),
           };
-        });
-      }
-      const pricing = calculateProductPricing(prod, bcvRate, usdtRate);
-      const unitCost =
-        pricing.referenceCostUSD > 0 ? pricing.referenceCostUSD : Number(prod.costPrice) || 0;
-      return [
-        ...prev,
-        {
-          id: `poi-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
-          productId: prod.id,
-          sku: prod.sku,
-          barcode: prod.barcode || '',
-          name: prod.name,
-          category: String(prod.category),
-          description: prod.description || '',
-          brand: prod.brand || '',
-          compatibility: prod.compatibility || '',
-          warehouseLocation: prod.warehouseLocation || '',
-          imageUrl: prod.imageUrl || '',
-          quantity: 1,
-          unitCostUSD: unitCost,
-          costCurrencyOrigin: 'DIVISAS',
-          costPriceBs: round2(unitCost * usdtRate),
-          referenceCostUSD: unitCost,
-          salePriceUSD: Number(prod.salePrice) || 0,
-          salePriceRefUSD: pricing.salePriceRefUSD,
-          salePriceBsBcv: pricing.salePriceBsBcv,
-          minStock: prod.minStock ?? 2,
-          totalCostUSD: unitCost,
-          isNewProduct: false,
-        },
-      ];
-    });
-  };
-
-  const resetCustomPartForm = () => {
-    setCustomPartName('');
-    setCustomPartSku('');
-    setCustomPartBarcode('');
-    setCustomPartCategory(categories[0] || 'Frenos');
-    setIsAddingCustomCategory(false);
-    setNewCustomCategoryName('');
-    setCustomPartBrand('');
-    setCustomPartCompatibility('');
-    setCustomPartLocation('');
-    setCustomPartQty('1');
-    setCustomPartCost('');
-    setCustomPartSalePrice('');
-    setCustomPartSalePriceRefUSD('');
-    setCustomPartTargetPct('30');
-    setCustomPartMinStock('2');
-    setCustomPartDescription('');
-    setCustomPartImageUrl('');
-    setCustomPartError(null);
-  };
-
-  const handleCustomPartImageUpload = async (
-    e: React.ChangeEvent<HTMLInputElement>,
-    targetItemIdx?: number
-  ) => {
-    const file = e.target.files?.[0];
-    e.target.value = '';
-    if (!file || !file.type.startsWith('image/')) return;
-    try {
-      const storageUrl = await uploadImageToGoogleDrive(
-        file,
-        'purchase-orders',
-        customPartSku.trim() || customPartName.trim() || 'compra',
-        1080,
-        0.82
+        })
       );
-      if (targetItemIdx !== undefined) {
-        setOrdItems((prev) =>
-          prev.map((it, i) => (i === targetItemIdx ? { ...it, imageUrl: storageUrl } : it))
-        );
-      } else {
-        setCustomPartImageUrl(storageUrl);
-      }
-    } catch (err: any) {
-      setCustomPartError(err?.message || 'No se pudo subir la imagen a Google Drive.');
+      return;
     }
-  };
 
-  const customPartPricing = useMemo(() => {
+    if (hasVars) {
+      setProductModalTarget({ mode: 'add_existing_variant', product: prod, seq: Date.now() });
+      return;
+    }
+
     const activeBcv = parseFloat(ordBcvRate) > 0 ? parseFloat(ordBcvRate) : bcvRate;
-    const costUSD = Math.max(0, parseFloat(customPartCost) || 0);
-    const saleUsdBcv = Math.max(0, parseFloat(customPartSalePrice) || 0);
-    const saleRefUsd = Math.max(0, parseFloat(customPartSalePriceRefUSD) || 0);
-    const saleBsBcv = round2(saleUsdBcv * activeBcv);
-
-    const analysis = calculateProductPricing(
-      {
-        costPrice: costUSD,
-        costCurrencyOrigin: 'DIVISAS',
-        costPriceBs: round2(costUSD * usdtRate),
-        referenceCostUSD: costUSD,
-        salePrice: saleUsdBcv,
-        salePriceRefUSD: saleRefUsd > 0 ? saleRefUsd : undefined,
-        salePriceBsBcv: saleBsBcv,
-      },
-      activeBcv,
-      usdtRate
-    );
-    return { activeBcv, costUSD, saleBsBcv, analysis };
-  }, [ordBcvRate, bcvRate, usdtRate, customPartCost, customPartSalePrice, customPartSalePriceRefUSD]);
-
-  const handleApplyCustomPartTargetProfit = () => {
-    const pct = parseFloat(customPartTargetPct);
-    if (isNaN(pct) || pct < 0 || customPartPricing.costUSD <= 0) return;
-    const suggested = suggestPriceFromTargetProfit({
-      referenceCostUSD: customPartPricing.costUSD,
-      targetPct: pct,
-      mode: 'margin',
-      bcvRate: customPartPricing.activeBcv,
-      usdtRate,
-    });
-    setCustomPartSalePriceRefUSD(suggested.salePriceRefUSD.toFixed(2));
-    setCustomPartSalePrice(suggested.salePriceUsdBcv.toFixed(2));
-  };
-
-  const handleAddCustomPartToOrder = () => {
-    setCustomPartError(null);
-    const name = customPartName.trim();
-    if (!name) {
-      setCustomPartError('Ingresa el nombre del repuesto.');
-      return;
-    }
-    const qty = Math.max(1, parseInt(customPartQty, 10) || 1);
-    const activeBcv = customPartPricing.activeBcv;
-    const cost = round2(customPartPricing.costUSD);
-    const salePrice = parseFloat(customPartSalePrice);
-    if (isNaN(salePrice) || salePrice <= 0) {
-      setCustomPartError('Ingresa el Precio de Venta $ BCV (Tienda Online) para registrarlo en el inventario.');
-      return;
-    }
-
-    let finalCategory = customPartCategory || categories[0] || 'Accesorios';
-    if (isAddingCustomCategory && newCustomCategoryName.trim()) {
-      const res = addCategory(newCustomCategoryName.trim());
-      finalCategory = res.category;
-    }
-
-    const rawSku = customPartSku.trim().toUpperCase();
-    const finalSku =
-      rawSku || `REP-${String(Date.now()).slice(-4)}${Math.floor(Math.random() * 90 + 10)}`;
-
-    const minStockNum = Math.max(0, parseInt(customPartMinStock, 10) || 2);
-    const saleBsBcv = round2(salePrice * activeBcv);
-    const parsedRefUsd = parseFloat(customPartSalePriceRefUSD);
-    const finalSaleRefUsd =
-      !isNaN(parsedRefUsd) && parsedRefUsd > 0
-        ? round2(parsedRefUsd)
-        : usdtRate > 0
-        ? round2(saleBsBcv / usdtRate)
-        : round2(salePrice);
+    const pricing = calculateProductPricing(prod, activeBcv, usdtRate);
+    const unitCost =
+      pricing.referenceCostUSD > 0 ? pricing.referenceCostUSD : Number(prod.costPrice) || 0;
+    const prodCats = getProductCategories(prod);
+    const prodImages = getProductImages(prod, false);
 
     setOrdItems((prev) => [
       ...prev,
       {
         id: `poi-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
-        sku: finalSku,
-        barcode: customPartBarcode.trim() || undefined,
-        name,
-        category: finalCategory,
-        description: customPartDescription.trim() || '',
-        brand: customPartBrand.trim() || 'Genérico',
-        compatibility: customPartCompatibility.trim() || 'Universal',
-        warehouseLocation: customPartLocation.trim() || undefined,
-        imageUrl: normalizeImageUrl(customPartImageUrl) || undefined,
-        quantity: qty,
-        unitCostUSD: cost,
+        productId: prod.id,
+        sku: prod.sku,
+        barcode: prod.barcode || '',
+        name: prod.name,
+        category: String(prodCats[0] || prod.category),
+        categories: prodCats,
+        description: prod.description || '',
+        brand: prod.brand || '',
+        compatibility: prod.compatibility || '',
+        modelCategories: Array.isArray(prod.modelCategories) ? [...prod.modelCategories] : [],
+        warehouseLocation: prod.warehouseLocation || '',
+        weight: typeof prod.weight === 'number' && prod.weight > 0 ? prod.weight : undefined,
+        weightUnit:
+          typeof prod.weight === 'number' && prod.weight > 0 ? prod.weightUnit || 'kg' : undefined,
+        unitOfMeasure: prod.unitOfMeasure || 'UNIDAD',
+        tracksInventory: prod.tracksInventory !== false,
+        productionTimeLabel: prod.productionTimeLabel,
+        productionTimeNote: prod.productionTimeNote,
+        imageUrl: prodImages[0] || '',
+        imageUrls: prodImages,
+        quantity: 1,
+        unitCostUSD: unitCost,
         costCurrencyOrigin: 'DIVISAS',
-        costPriceBs: round2(cost * usdtRate),
-        referenceCostUSD: cost,
-        salePriceUSD: round4(salePrice),
-        salePriceRefUSD: finalSaleRefUsd,
-        salePriceBsBcv: saleBsBcv,
-        minStock: minStockNum,
-        totalCostUSD: round2(qty * cost),
-        isNewProduct: true,
+        costPriceBs: round2(unitCost * usdtRate),
+        referenceCostUSD: unitCost,
+        salePriceUSD: Number(prod.salePrice) || 0,
+        salePriceRefUSD: pricing.salePriceRefUSD,
+        salePriceBsBcv: pricing.salePriceBsBcv,
+        targetProfitPct: prod.targetProfitPct,
+        minStock: prod.minStock ?? 2,
+        wholesaleTiers: Array.isArray(prod.wholesaleTiers)
+          ? prod.wholesaleTiers.map((t) => ({ ...t }))
+          : [],
+        hasVariants: false,
+        variants: [],
+        totalCostUSD: round2(unitCost),
+        isNewProduct: false,
       },
     ]);
-    resetCustomPartForm();
-    setShowCustomPartForm(false);
+  };
+
+  const productModalData = useMemo(() => {
+    const closed = {
+      isOpen: false,
+      isEditing: false,
+      initialProduct: null as Partial<Product> | null,
+      excludeProductId: null as string | null,
+      extraReservedSkus: [] as Array<{ sku: string; name: string }>,
+      extraReservedBarcodes: [] as Array<{ barcode: string; name: string }>,
+      initialPurchaseQuantity: 1,
+      existingWarehouseStockHint: undefined as number | undefined,
+      existingVariantStockById: undefined as Record<string, number> | undefined,
+      sessionKey: 'closed',
+    };
+    if (!productModalTarget) return closed;
+
+    const excludeRowIdx =
+      productModalTarget.mode === 'edit'
+        ? productModalTarget.index
+        : productModalTarget.mode === 'add_existing_variant'
+        ? ordItems.findIndex((it) => it.productId === productModalTarget.product.id)
+        : -1;
+
+    const extraReservedSkus: Array<{ sku: string; name: string }> = [];
+    const extraReservedBarcodes: Array<{ barcode: string; name: string }> = [];
+    ordItems.forEach((row, idx) => {
+      if (idx === excludeRowIdx) return;
+      const rowHasVars = Boolean(
+        row.hasVariants && Array.isArray(row.variants) && row.variants.length > 0
+      );
+      if (rowHasVars) {
+        row.variants!.forEach((v) => {
+          const vLabel = formatProductVariantLabel(v);
+          const displayName = vLabel ? `${row.name} (${vLabel})` : row.name;
+          if (v.sku && v.sku.trim()) {
+            extraReservedSkus.push({ sku: v.sku.trim(), name: displayName });
+          }
+          if (v.barcode && v.barcode.trim()) {
+            extraReservedBarcodes.push({ barcode: v.barcode.trim(), name: displayName });
+          }
+        });
+      } else {
+        if (row.sku && row.sku.trim()) {
+          extraReservedSkus.push({ sku: row.sku.trim(), name: row.name });
+        }
+        if (row.barcode && row.barcode.trim()) {
+          extraReservedBarcodes.push({ barcode: row.barcode.trim(), name: row.name });
+        }
+      }
+    });
+
+    if (productModalTarget.mode === 'new') {
+      const prefill = productModalTarget.prefillName?.trim();
+      return {
+        ...closed,
+        isOpen: true,
+        isEditing: false,
+        initialProduct: prefill ? { name: prefill, stock: 1 } : null,
+        extraReservedSkus,
+        extraReservedBarcodes,
+        initialPurchaseQuantity: 1,
+        sessionKey: `new-${productModalTarget.seq}`,
+      };
+    }
+
+    if (productModalTarget.mode === 'add_existing_variant') {
+      const prod = productModalTarget.product;
+      const normVars = normalizeProductVariants(prod.variants);
+      const stockMap: Record<string, number> = {};
+      normVars.forEach((v) => {
+        stockMap[v.id] = Number(v.stock) || 0;
+      });
+      const draftVars = normVars.map((v) => ({
+        ...v,
+        stock: normVars.length === 1 ? 1 : 0,
+      }));
+      return {
+        ...closed,
+        isOpen: true,
+        isEditing: false,
+        initialProduct: {
+          ...prod,
+          hasVariants: true,
+          variants: draftVars,
+          stock: computeTotalVariantStock(draftVars),
+        },
+        excludeProductId: prod.id,
+        extraReservedSkus,
+        extraReservedBarcodes,
+        initialPurchaseQuantity: 1,
+        existingVariantStockById: stockMap,
+        sessionKey: `addvar-${prod.id}-${productModalTarget.seq}`,
+      };
+    }
+
+    const it = ordItems[productModalTarget.index];
+    if (!it) return closed;
+
+    const existingProd = it.productId ? products.find((p) => p.id === it.productId) : undefined;
+    const stockMap: Record<string, number> | undefined =
+      existingProd && productHasVariants(existingProd)
+        ? Object.fromEntries(
+            normalizeProductVariants(existingProd.variants).map((v) => [v.id, Number(v.stock) || 0])
+          )
+        : undefined;
+
+    const mergedImages = Array.isArray(it.imageUrls)
+      ? it.imageUrls
+      : it.imageUrl && it.imageUrl.trim()
+      ? [it.imageUrl.trim()]
+      : existingProd
+      ? getProductImages(existingProd, false)
+      : [];
+
+    const mergedCats =
+      Array.isArray(it.categories) && it.categories.length > 0
+        ? it.categories
+        : it.category
+        ? [it.category]
+        : existingProd
+        ? getProductCategories(existingProd)
+        : undefined;
+
+    const mergedWeight =
+      it.weight !== undefined ? (it.weight > 0 ? it.weight : undefined) : existingProd?.weight;
+    const mergedWeightUnit =
+      mergedWeight !== undefined ? it.weightUnit || existingProd?.weightUnit || 'kg' : undefined;
+
+    const hasExplicitItemVariants = Array.isArray(it.variants) && it.variants.length > 0;
+    let mergedHasVariants = false;
+    let mergedVariants: ProductVariant[] = [];
+    if (hasExplicitItemVariants) {
+      mergedHasVariants = true;
+      mergedVariants = normalizeProductVariants(it.variants);
+    } else if (it.hasVariants === false) {
+      mergedHasVariants = false;
+    } else if (it.hasVariants === undefined && existingProd && productHasVariants(existingProd)) {
+      mergedHasVariants = true;
+      const existingVars = normalizeProductVariants(existingProd.variants);
+      mergedVariants = existingVars.map((v) => ({
+        ...v,
+        stock: existingVars.length === 1 ? Math.max(0, Number(it.quantity) || 0) : 0,
+      }));
+    }
+
+    const tracksInv =
+      it.tracksInventory !== undefined
+        ? it.tracksInventory
+        : existingProd
+        ? productTracksInventory(existingProd)
+        : true;
+    const originalUnitCost = Math.max(0, Number(it.unitCostUSD) || 0);
+
+    return {
+      isOpen: true,
+      isEditing: true,
+      initialProduct: {
+        id: existingProd?.id || '',
+        sku: it.sku ?? existingProd?.sku ?? '',
+        barcode: it.barcode ?? existingProd?.barcode ?? '',
+        name: it.name,
+        category: mergedCats?.[0] || it.category || existingProd?.category,
+        categories: mergedCats,
+        description: it.description !== undefined ? it.description : existingProd?.description || '',
+        brand: it.brand !== undefined ? it.brand : existingProd?.brand || '',
+        compatibility:
+          it.compatibility !== undefined ? it.compatibility : existingProd?.compatibility || '',
+        modelCategories: Array.isArray(it.modelCategories)
+          ? it.modelCategories
+          : existingProd?.modelCategories,
+        warehouseLocation:
+          it.warehouseLocation !== undefined
+            ? it.warehouseLocation
+            : existingProd?.warehouseLocation || '',
+        weight: mergedWeight,
+        weightUnit: mergedWeightUnit,
+        unitOfMeasure: it.unitOfMeasure || existingProd?.unitOfMeasure || 'UNIDAD',
+        tracksInventory: tracksInv,
+        productionTimeLabel: it.productionTimeLabel ?? existingProd?.productionTimeLabel,
+        productionTimeNote: it.productionTimeNote ?? existingProd?.productionTimeNote,
+        costPrice: originalUnitCost,
+        costCurrencyOrigin: 'DIVISAS' as const,
+        costPriceBs: round2(originalUnitCost * usdtRate),
+        referenceCostUSD: originalUnitCost,
+        salePrice: it.salePriceUSD !== undefined ? it.salePriceUSD : existingProd?.salePrice ?? 0,
+        salePriceRefUSD:
+          it.salePriceRefUSD !== undefined ? it.salePriceRefUSD : existingProd?.salePriceRefUSD,
+        salePriceBsBcv:
+          it.salePriceBsBcv !== undefined ? it.salePriceBsBcv : existingProd?.salePriceBsBcv,
+        targetProfitPct: it.targetProfitPct ?? existingProd?.targetProfitPct,
+        stock:
+          mergedHasVariants && tracksInv
+            ? computeTotalVariantStock(mergedVariants)
+            : Math.max(0, Number(it.quantity) || 1),
+        minStock: it.minStock ?? existingProd?.minStock ?? 2,
+        imageUrl: mergedImages[0] || '',
+        imageUrls: mergedImages,
+        wholesaleTiers: Array.isArray(it.wholesaleTiers)
+          ? it.wholesaleTiers
+          : existingProd?.wholesaleTiers,
+        hasVariants: mergedHasVariants,
+        variants: mergedVariants,
+      },
+      excludeProductId: existingProd?.id || null,
+      extraReservedSkus,
+      extraReservedBarcodes,
+      initialPurchaseQuantity: Math.max(0.001, Number(it.quantity) || 1),
+      existingWarehouseStockHint:
+        existingProd && !mergedHasVariants && tracksInv
+          ? Number(existingProd.stock) || 0
+          : undefined,
+      existingVariantStockById: stockMap,
+      sessionKey: `edit-${it.id || productModalTarget.index}-${productModalTarget.seq}`,
+    };
+  }, [productModalTarget, ordItems, products, usdtRate]);
+
+  const handleSaveProductFromModal = (
+    payload: Omit<Product, 'id'>,
+    meta: ProductFormSaveMeta
+  ) => {
+    if (!productModalTarget) return;
+
+    let existingItem: PurchaseOrderItem | undefined;
+    let existingProd: Product | undefined;
+    let productId: string | undefined;
+    let isNewProduct = true;
+
+    if (productModalTarget.mode === 'edit') {
+      existingItem = ordItems[productModalTarget.index];
+      if (!existingItem) {
+        setProductModalTarget(null);
+        return;
+      }
+      productId = existingItem.productId;
+      isNewProduct = existingItem.isNewProduct ?? !existingItem.productId;
+      existingProd = productId ? products.find((p) => p.id === productId) : undefined;
+    } else if (productModalTarget.mode === 'add_existing_variant') {
+      existingProd = productModalTarget.product;
+      productId = existingProd.id;
+      isNewProduct = false;
+      existingItem = ordItems.find((it) => it.productId === productId);
+    }
+
+    const hadExistingWeight = Boolean(
+      existingProd && typeof existingProd.weight === 'number' && existingProd.weight > 0
+    );
+    const hasPayloadWeight = typeof payload.weight === 'number' && payload.weight > 0;
+    const nextWeight = hasPayloadWeight ? payload.weight : hadExistingWeight ? 0 : undefined;
+    const nextWeightUnit = hasPayloadWeight ? payload.weightUnit || 'kg' : undefined;
+
+    const activeBcv = parseFloat(ordBcvRate) > 0 ? parseFloat(ordBcvRate) : bcvRate;
+    const hasVars = Boolean(
+      payload.hasVariants && Array.isArray(payload.variants) && payload.variants.length > 0
+    );
+    const cleanVariants = hasVars ? payload.variants!.map((v) => ({ ...v })) : [];
+    const tracksInv = payload.tracksInventory !== false;
+
+    let quantity: number;
+    let unitCostUSD: number;
+    let totalCostUSD: number;
+    if (hasVars && tracksInv) {
+      quantity = computeTotalVariantStock(cleanVariants);
+      totalCostUSD = round2(
+        cleanVariants.reduce(
+          (sum, v) =>
+            sum + Math.max(0, Number(v.stock) || 0) * Math.max(0, Number(v.costPrice) || 0),
+          0
+        )
+      );
+      unitCostUSD = quantity > 0 ? round4(totalCostUSD / quantity) : round2(payload.costPrice || 0);
+    } else {
+      quantity = roundPurchaseQty(meta.purchaseQuantity || payload.stock || 1);
+      unitCostUSD = round2(payload.costPrice || 0);
+      totalCostUSD = round2(quantity * unitCostUSD);
+    }
+
+    const cleanImages = Array.isArray(payload.imageUrls)
+      ? payload.imageUrls
+      : payload.imageUrl
+      ? [payload.imageUrl]
+      : [];
+    const cleanCats =
+      Array.isArray(payload.categories) && payload.categories.length > 0
+        ? payload.categories
+        : [payload.category];
+    const saleBsBcv =
+      payload.salePriceBsBcv !== undefined
+        ? payload.salePriceBsBcv
+        : round2((Number(payload.salePrice) || 0) * activeBcv);
+
+    const nextItem: PurchaseOrderItem = {
+      id: existingItem?.id || `poi-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+      productId,
+      sku: payload.sku,
+      barcode: payload.barcode || '',
+      name: payload.name,
+      category: String(cleanCats[0] || payload.category),
+      categories: cleanCats,
+      description: payload.description || '',
+      brand: payload.brand || '',
+      compatibility: payload.compatibility || '',
+      modelCategories: Array.isArray(payload.modelCategories) ? [...payload.modelCategories] : [],
+      warehouseLocation: payload.warehouseLocation || '',
+      weight: nextWeight,
+      weightUnit: nextWeightUnit,
+      unitOfMeasure: payload.unitOfMeasure || 'UNIDAD',
+      tracksInventory: tracksInv,
+      productionTimeLabel: payload.productionTimeLabel,
+      productionTimeNote: payload.productionTimeNote,
+      imageUrl: cleanImages[0] || '',
+      imageUrls: cleanImages,
+      quantity,
+      unitCostUSD,
+      costCurrencyOrigin: 'DIVISAS',
+      costPriceBs: round2(unitCostUSD * usdtRate),
+      referenceCostUSD: round2(payload.costPrice || unitCostUSD),
+      salePriceUSD: Number(payload.salePrice) || 0,
+      salePriceRefUSD: payload.salePriceRefUSD,
+      salePriceBsBcv: saleBsBcv,
+      targetProfitPct: payload.targetProfitPct,
+      minStock: payload.minStock ?? 2,
+      wholesaleTiers: Array.isArray(payload.wholesaleTiers)
+        ? payload.wholesaleTiers.map((t) => ({ ...t }))
+        : [],
+      hasVariants: hasVars,
+      variants: cleanVariants,
+      totalCostUSD,
+      isNewProduct,
+    };
+
+    if (productModalTarget.mode === 'edit') {
+      const targetIdx = productModalTarget.index;
+      setOrdItems((prev) => prev.map((it, i) => (i === targetIdx ? nextItem : it)));
+    } else if (productModalTarget.mode === 'add_existing_variant' && productId) {
+      setOrdItems((prev) => {
+        const existingIdx = prev.findIndex((it) => it.productId === productId);
+        if (existingIdx >= 0) {
+          return prev.map((it, i) => (i === existingIdx ? nextItem : it));
+        }
+        return [...prev, nextItem];
+      });
+    } else {
+      setOrdItems((prev) => [...prev, nextItem]);
+      if (productModalTarget.mode === 'new' && productModalTarget.prefillName) {
+        setPartSearch('');
+      }
+    }
+
+    setProductModalTarget(null);
   };
 
   const handleUpdateOrderItem = (
@@ -993,7 +1232,7 @@ export const PurchaseOrdersView: React.FC = () => {
 
         if (field === 'quantity' || field === 'unitCostUSD') {
           const num = parseFloat(rawValue);
-          const qty = field === 'quantity' ? Math.max(1, Math.round(num || 1)) : it.quantity;
+          const qty = field === 'quantity' ? roundPurchaseQty(num || 1) : it.quantity;
           const cost = field === 'unitCostUSD' ? Math.max(0, num || 0) : it.unitCostUSD;
           return {
             ...it,
@@ -1095,9 +1334,12 @@ export const PurchaseOrdersView: React.FC = () => {
       return;
     }
     if (ordApplyStock && (!editingOrder || !editingOrder.stockApplied)) {
-      const missingSalePrice = ordItems.find(
-        (it) => it.salePriceUSD === undefined || Number(it.salePriceUSD) <= 0
-      );
+      const missingSalePrice = ordItems.find((it) => {
+        if (it.hasVariants && Array.isArray(it.variants) && it.variants.length > 0) {
+          return it.variants.some((v) => !(Number(v.salePrice) > 0));
+        }
+        return it.salePriceUSD === undefined || Number(it.salePriceUSD) <= 0;
+      });
       if (missingSalePrice) {
         setOrdError(
           `Ingresa un Precio de Venta ($ USD) mayor a $0.00 para "${missingSalePrice.name}" antes de ingresarlo al inventario.`
@@ -1145,6 +1387,7 @@ export const PurchaseOrdersView: React.FC = () => {
         notes: ordNotes.trim() || undefined,
       });
       setIsOrderModalOpen(false);
+      setProductModalTarget(null);
       if (updated) {
         if (detailOrder?.id === updated.id) {
           setDetailOrder(updated);
@@ -1190,6 +1433,7 @@ export const PurchaseOrdersView: React.FC = () => {
     });
 
     setIsOrderModalOpen(false);
+    setProductModalTarget(null);
     if (created) {
       const firstPay = created.payments?.[0];
       if (firstPay?.deductedFromTreasury && firstPay.treasuryAccountName) {
@@ -1939,10 +2183,40 @@ export const PurchaseOrdersView: React.FC = () => {
                                         {item.quantity}x
                                       </span>
                                       <span className="font-medium break-words">{item.name}</span>
-                                      {item.sku && (
-                                        <span className="ml-1.5 font-mono text-[10px] text-slate-500">
-                                          ({item.sku})
-                                        </span>
+                                      {item.hasVariants &&
+                                      Array.isArray(item.variants) &&
+                                      item.variants.length > 0 ? (
+                                        <div className="mt-0.5 flex flex-wrap gap-1">
+                                          {item.variants
+                                            .filter(
+                                              (v) =>
+                                                Number(v.stock) > 0 ||
+                                                item.tracksInventory === false
+                                            )
+                                            .map((v, vIdx) => (
+                                              <span
+                                                key={v.id || vIdx}
+                                                className="inline-flex items-center gap-1 px-1.5 py-0.2 rounded bg-white border border-slate-200 text-[10px] text-slate-700 font-mono"
+                                              >
+                                                <span>
+                                                  {formatProductVariantLabel(v) ||
+                                                    v.sku ||
+                                                    `Var ${vIdx + 1}`}
+                                                </span>
+                                                {item.tracksInventory !== false && (
+                                                  <strong className="text-slate-900">
+                                                    ×{v.stock}
+                                                  </strong>
+                                                )}
+                                              </span>
+                                            ))}
+                                        </div>
+                                      ) : (
+                                        item.sku && (
+                                          <span className="ml-1.5 font-mono text-[10px] text-slate-500">
+                                            ({item.sku})
+                                          </span>
+                                        )
                                       )}
                                     </div>
                                     <div className="font-mono text-slate-600 shrink-0 text-right">
@@ -2500,7 +2774,10 @@ export const PurchaseOrdersView: React.FC = () => {
               </div>
               <button
                 type="button"
-                onClick={() => setIsOrderModalOpen(false)}
+                onClick={() => {
+                  setIsOrderModalOpen(false);
+                  setProductModalTarget(null);
+                }}
                 className="p-1.5 rounded-lg text-slate-300 hover:text-white hover:bg-slate-800 cursor-pointer"
               >
                 <X className="w-5 h-5" />
@@ -2698,11 +2975,11 @@ export const PurchaseOrdersView: React.FC = () => {
                   </h4>
                   <button
                     type="button"
-                    onClick={() => setShowCustomPartForm((prev) => !prev)}
-                    className="text-xs font-bold text-slate-800 bg-white hover:bg-slate-100 border border-slate-300 px-2.5 py-1 rounded-lg cursor-pointer inline-flex items-center gap-1"
+                    onClick={() => setProductModalTarget({ mode: 'new', seq: Date.now() })}
+                    className="text-xs font-bold text-slate-900 bg-amber-400 hover:bg-amber-300 border border-amber-500/40 px-3 py-1.5 rounded-lg cursor-pointer inline-flex items-center gap-1.5 shadow-2xs transition-colors"
                   >
-                    <PackagePlus className="w-3.5 h-3.5 text-amber-600" />
-                    <span>+ Repuesto Nuevo / Manual</span>
+                    <PackagePlus className="w-3.5 h-3.5" />
+                    <span>+ Nuevo Repuesto (Ficha Completa)</span>
                   </button>
                 </div>
 
@@ -2714,435 +2991,111 @@ export const PurchaseOrdersView: React.FC = () => {
                       type="text"
                       value={partSearch}
                       onChange={(e) => setPartSearch(e.target.value)}
-                      placeholder="Buscar repuesto en inventario por nombre, SKU o marca para agregarlo..."
+                      placeholder="Buscar repuesto en inventario por nombre, SKU, código de barra, variante o marca..."
                       className="w-full pl-9 pr-4 py-2 bg-white border border-slate-300 rounded-xl text-xs focus:outline-none focus:ring-2 focus:ring-amber-500"
                     />
                   </div>
 
                   <div className="max-h-40 overflow-y-auto grid grid-cols-1 sm:grid-cols-2 gap-1.5 bg-white p-2 rounded-xl border border-slate-200">
-                    {filteredInventoryProducts.map((p) => (
-                      <button
-                        key={p.id}
-                        type="button"
-                        onClick={() => handleAddInventoryProductToOrder(p)}
-                        className="text-left px-2.5 py-1.5 rounded-lg hover:bg-amber-50 border border-transparent hover:border-amber-200 transition-colors flex items-center justify-between gap-2 cursor-pointer"
-                      >
-                        <div className="min-w-0 flex-1">
-                          <span className="text-xs font-semibold text-slate-900 block break-words">
-                            {p.name}
-                          </span>
-                          <span className="text-[10px] text-slate-500 font-mono">
-                            SKU: {p.sku} · Stock: {p.stock} · Costo: {formatUSD(p.costPrice)}
-                          </span>
-                        </div>
-                        <Plus className="w-4 h-4 text-amber-600 shrink-0" />
-                      </button>
-                    ))}
-                  </div>
-                </div>
-
-                {/* Custom / New Part Full Inventory Form */}
-                {showCustomPartForm && (
-                  <div className="bg-white rounded-xl border-2 border-amber-300 p-4 space-y-3 shadow-2xs">
-                    <div className="flex items-center justify-between border-b border-slate-100 pb-2">
-                      <div>
-                        <h5 className="text-xs font-bold text-slate-900 flex items-center gap-1.5">
-                          <PackagePlus className="w-4 h-4 text-amber-600" />
-                          <span>Ficha Completa de Repuesto Nuevo para Inventario y Orden</span>
-                        </h5>
-                        <p className="text-[11px] text-slate-500">
-                          Se agregará a esta orden por su <strong>Costo ($)</strong> y se creará directamente en el Inventario con su <strong>Precio de Venta ($)</strong> y datos completos.
+                    {filteredInventoryProducts.length > 0 ? (
+                      filteredInventoryProducts.map((p) => {
+                        const hasVars = productHasVariants(p);
+                        const tracksInv = productTracksInventory(p);
+                        const skuLabel = getProductDisplaySkuSummary(p) || p.sku || 'SIN SKU';
+                        return (
+                          <button
+                            key={p.id}
+                            type="button"
+                            onClick={() => handleAddInventoryProductToOrder(p)}
+                            className="text-left px-2.5 py-1.5 rounded-lg hover:bg-amber-50 border border-transparent hover:border-amber-200 transition-colors flex items-center justify-between gap-2 cursor-pointer"
+                          >
+                            <div className="min-w-0 flex-1">
+                              <div className="flex flex-wrap items-center gap-1">
+                                <span className="text-xs font-semibold text-slate-900 break-words">
+                                  {p.name}
+                                </span>
+                                {hasVars && (
+                                  <span className="inline-flex items-center gap-0.5 px-1.5 py-0.2 rounded bg-indigo-50 text-indigo-700 border border-indigo-200 text-[9px] font-bold shrink-0">
+                                    <Layers className="w-2.5 h-2.5" />
+                                    {p.variants!.length} var.
+                                  </span>
+                                )}
+                              </div>
+                              <span className="text-[10px] text-slate-500 font-mono block truncate">
+                                SKU: {skuLabel} · {tracksInv ? `Stock: ${p.stock}` : 'Bajo pedido'} · Costo: {formatUSD(p.costPrice)}
+                              </span>
+                            </div>
+                            <Plus className="w-4 h-4 text-amber-600 shrink-0" />
+                          </button>
+                        );
+                      })
+                    ) : (
+                      <div className="sm:col-span-2 py-3 px-2 text-center space-y-2">
+                        <p className="text-xs text-slate-500">
+                          No se encontró ningún repuesto con "{partSearch.trim()}".
                         </p>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setShowCustomPartForm(false);
-                          setCustomPartError(null);
-                        }}
-                        className="p-1 text-slate-400 hover:text-slate-700 cursor-pointer"
-                      >
-                        <X className="w-4 h-4" />
-                      </button>
-                    </div>
-
-                    {customPartError && (
-                      <div className="p-2.5 rounded-lg bg-rose-50 border border-rose-200 text-rose-700 text-[11px] font-semibold flex items-center gap-1.5">
-                        <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
-                        <span>{customPartError}</span>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setProductModalTarget({
+                              mode: 'new',
+                              prefillName: partSearch.trim(),
+                              seq: Date.now(),
+                            })
+                          }
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold rounded-lg cursor-pointer"
+                        >
+                          <PackagePlus className="w-3.5 h-3.5 text-amber-400" />
+                          <span>Crear "{partSearch.trim()}" con ficha completa</span>
+                        </button>
                       </div>
                     )}
-
-                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-                      <div>
-                        <div className="flex items-center justify-between mb-1">
-                          <label className="block text-[10px] font-bold text-slate-600">
-                            Código SKU
-                          </label>
-                          <button
-                            type="button"
-                            onClick={() =>
-                              setCustomPartSku(`REP-${String(Date.now()).slice(-5)}`)
-                            }
-                            className="text-[10px] font-bold text-amber-700 hover:text-amber-800 cursor-pointer"
-                          >
-                            Auto
-                          </button>
-                        </div>
-                        <input
-                          type="text"
-                          value={customPartSku}
-                          onChange={(e) => setCustomPartSku(e.target.value.toUpperCase())}
-                          placeholder="Ej: KIT-1542 (o Auto)"
-                          className="w-full px-2.5 py-1.5 bg-slate-50 border border-slate-200 rounded-lg text-xs font-mono font-bold"
-                        />
-                      </div>
-
-                      <div>
-                        <label className="block text-[10px] font-bold text-slate-600 mb-1 flex items-center gap-1">
-                          <Barcode className="w-3 h-3 text-slate-400" />
-                          <span>Código de Barras (Opcional)</span>
-                        </label>
-                        <input
-                          type="text"
-                          value={customPartBarcode}
-                          onChange={(e) => setCustomPartBarcode(e.target.value)}
-                          placeholder="EAN / UPC"
-                          className="w-full px-2.5 py-1.5 bg-slate-50 border border-slate-200 rounded-lg text-xs font-mono"
-                        />
-                      </div>
-
-                      <div>
-                        <div className="flex items-center justify-between mb-1">
-                          <label className="block text-[10px] font-bold text-slate-600">
-                            Categoría *
-                          </label>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setIsAddingCustomCategory((prev) => !prev);
-                              setNewCustomCategoryName('');
-                            }}
-                            className="text-[10px] font-bold text-amber-700 hover:text-amber-800 cursor-pointer"
-                          >
-                            {isAddingCustomCategory ? 'Lista' : '+ Nueva'}
-                          </button>
-                        </div>
-                        {isAddingCustomCategory ? (
-                          <input
-                            type="text"
-                            value={newCustomCategoryName}
-                            onChange={(e) => setNewCustomCategoryName(e.target.value)}
-                            placeholder="Nombre nueva categoría..."
-                            className="w-full px-2.5 py-1.5 bg-amber-50 border border-amber-300 rounded-lg text-xs"
-                          />
-                        ) : (
-                          <select
-                            value={customPartCategory}
-                            onChange={(e) => setCustomPartCategory(e.target.value)}
-                            className="w-full px-2.5 py-1.5 bg-slate-50 border border-slate-200 rounded-lg text-xs font-medium"
-                          >
-                            {categories.map((cat) => (
-                              <option key={cat} value={cat}>
-                                {cat}
-                              </option>
-                            ))}
-                          </select>
-                        )}
-                      </div>
-                    </div>
-
-                    <div>
-                      <label className="block text-[10px] font-bold text-slate-600 mb-1">
-                        Nombre del Repuesto *
-                      </label>
-                      <input
-                        type="text"
-                        value={customPartName}
-                        onChange={(e) => setCustomPartName(e.target.value)}
-                        placeholder="Ej: Kit de arrastre reforzado 15/42 Bera SBR"
-                        className="w-full px-2.5 py-1.5 bg-slate-50 border border-slate-200 rounded-lg text-xs font-medium"
-                      />
-                    </div>
-
-                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-                      <div>
-                        <label className="block text-[10px] font-bold text-slate-600 mb-1">
-                          Marca
-                        </label>
-                        <input
-                          type="text"
-                          value={customPartBrand}
-                          onChange={(e) => setCustomPartBrand(e.target.value)}
-                          placeholder="Ej: Empire, Bera, Brembo"
-                          className="w-full px-2.5 py-1.5 bg-slate-50 border border-slate-200 rounded-lg text-xs"
-                        />
-                      </div>
-                      <div>
-                        <label className="block text-[10px] font-bold text-slate-600 mb-1">
-                          Motos Compatibles
-                        </label>
-                        <input
-                          type="text"
-                          value={customPartCompatibility}
-                          onChange={(e) => setCustomPartCompatibility(e.target.value)}
-                          placeholder="Ej: Bera SBR 150, Horse, Universal"
-                          className="w-full px-2.5 py-1.5 bg-slate-50 border border-slate-200 rounded-lg text-xs"
-                        />
-                      </div>
-                      <div>
-                        <label className="block text-[10px] font-bold text-slate-600 mb-1 flex items-center gap-1">
-                          <MapPin className="w-3 h-3 text-amber-600" />
-                          <span>Ubicación en Almacén</span>
-                        </label>
-                        <input
-                          type="text"
-                          value={customPartLocation}
-                          onChange={(e) => setCustomPartLocation(e.target.value)}
-                          placeholder="Ej: Estante A-3, Gaveta 2"
-                          className="w-full px-2.5 py-1.5 bg-slate-50 border border-slate-200 rounded-lg text-xs"
-                        />
-                      </div>
-                    </div>
-
-                    {/* Bloque Financiero Simplificado: 1 Costo en Divisas + 2 Precios de Venta */}
-                    <div className="rounded-xl bg-slate-50 border border-slate-200 p-3 space-y-2.5">
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <div className="flex items-center gap-1.5">
-                          <Calculator className="w-3.5 h-3.5 text-amber-600" />
-                          <span className="text-[10px] font-bold uppercase text-slate-700">
-                            Costo en Divisas y Precios de Venta
-                          </span>
-                        </div>
-                        <span className="font-mono text-[10px] font-bold bg-slate-900 text-amber-300 px-2 py-0.5 rounded">
-                          Brecha BCV/Binance: {exchangeGap.gapPct >= 0 ? '+' : ''}
-                          {exchangeGap.gapPct.toFixed(2)}%
-                        </span>
-                      </div>
-
-                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-                        <div>
-                          <label className="block text-[10px] font-bold text-slate-600 mb-1">
-                            Cantidad Comprada *
-                          </label>
-                          <input
-                            type="number"
-                            min={1}
-                            value={customPartQty}
-                            onChange={(e) => setCustomPartQty(e.target.value)}
-                            className="w-full px-2.5 py-1.5 bg-white border border-slate-200 rounded-lg text-xs font-mono font-bold"
-                          />
-                        </div>
-
-                        <div>
-                          <label className="block text-[10px] font-bold text-slate-700 mb-1">
-                            Costo Unit. Divisas ($) *
-                          </label>
-                          <input
-                            type="number"
-                            step="any"
-                            min={0}
-                            value={customPartCost}
-                            onChange={(e) => setCustomPartCost(e.target.value)}
-                            placeholder="0.00"
-                            className="w-full px-2.5 py-1.5 bg-white border border-slate-300 rounded-lg text-xs font-mono font-bold"
-                          />
-                        </div>
-
-                        <div>
-                          <label className="block text-[10px] font-bold text-slate-600 mb-1">
-                            Stock Mínimo
-                          </label>
-                          <input
-                            type="number"
-                            min={0}
-                            value={customPartMinStock}
-                            onChange={(e) => setCustomPartMinStock(e.target.value)}
-                            className="w-full px-2.5 py-1.5 bg-white border border-slate-200 rounded-lg text-xs font-mono"
-                          />
-                        </div>
-                      </div>
-
-                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 items-end">
-                        <div className="bg-emerald-50 border border-emerald-300 rounded-lg p-2">
-                          <label className="flex items-center justify-between text-[10px] font-extrabold text-emerald-900 mb-1">
-                            <span>P. Venta $ BCV *</span>
-                            <span className="text-[8px] bg-emerald-600 text-white px-1 rounded uppercase">
-                              Tienda
-                            </span>
-                          </label>
-                          <input
-                            type="number"
-                            step="any"
-                            min={0}
-                            value={customPartSalePrice}
-                            onChange={(e) => {
-                              setCustomPartSalePrice(e.target.value);
-                              const usdBcv = parseFloat(e.target.value) || 0;
-                              const nextBs = round2(usdBcv * customPartPricing.activeBcv);
-                              const nextRefUsd = usdtRate > 0 ? round2(nextBs / usdtRate) : usdBcv;
-                              setCustomPartSalePriceRefUSD(nextRefUsd > 0 ? nextRefUsd.toFixed(2) : '');
-                            }}
-                            placeholder="0.00"
-                            className="w-full px-2.5 py-1.5 bg-white border border-emerald-400 rounded-lg text-xs font-mono font-black text-emerald-900"
-                          />
-                          <span className="text-[9px] font-mono text-emerald-800 font-semibold block mt-1">
-                            = {formatBs(customPartPricing.saleBsBcv)}
-                          </span>
-                        </div>
-
-                        <div className="bg-amber-50/70 border border-amber-300 rounded-lg p-2">
-                          <label className="flex items-center justify-between text-[10px] font-bold text-amber-900 mb-1">
-                            <span className="inline-flex items-center gap-1">
-                              <Lock className="w-2.5 h-2.5" />
-                              <span>Ref. Divisas ($)</span>
-                            </span>
-                            <span className="text-[8px] bg-amber-200 px-1 rounded uppercase">Admin</span>
-                          </label>
-                          <input
-                            type="number"
-                            step="any"
-                            min={0}
-                            value={customPartSalePriceRefUSD}
-                            onChange={(e) => {
-                              setCustomPartSalePriceRefUSD(e.target.value);
-                              const refVal = parseFloat(e.target.value) || 0;
-                              const nextBs = round2(refVal * usdtRate);
-                              const nextUsdBcv =
-                                customPartPricing.activeBcv > 0
-                                  ? round2(nextBs / customPartPricing.activeBcv)
-                                  : refVal;
-                              setCustomPartSalePrice(nextUsdBcv > 0 ? nextUsdBcv.toFixed(2) : '');
-                            }}
-                            placeholder="0.00"
-                            className="w-full px-2.5 py-1.5 bg-white border border-amber-300 rounded-lg text-xs font-mono font-bold text-amber-950"
-                          />
-                          <span className="text-[9px] text-amber-800 block mt-1">
-                            Solo visible en Panel Admin
-                          </span>
-                        </div>
-
-                        <div>
-                          <label className="block text-[10px] font-bold text-slate-600 mb-1">
-                            Sugerir por Margen %
-                          </label>
-                          <div className="flex items-center gap-1">
-                            <input
-                              type="number"
-                              min={0}
-                              max={95}
-                              value={customPartTargetPct}
-                              onChange={(e) => setCustomPartTargetPct(e.target.value)}
-                              className="w-16 px-2 py-1.5 bg-white border border-slate-300 rounded-lg text-xs font-mono text-center"
-                            />
-                            <button
-                              type="button"
-                              onClick={handleApplyCustomPartTargetProfit}
-                              disabled={customPartPricing.costUSD <= 0}
-                              className="flex-1 px-2 py-1.5 bg-amber-500 hover:bg-amber-400 disabled:opacity-40 text-slate-950 font-bold text-[10px] rounded-lg cursor-pointer"
-                            >
-                              Aplicar
-                            </button>
-                          </div>
-                        </div>
-                      </div>
-
-                      {customPartPricing.analysis.realProfitMarginPct !== null && (
-                        <div
-                          className={`px-2.5 py-1.5 rounded-lg border text-[10px] font-mono font-bold flex flex-wrap items-center justify-between gap-2 ${
-                            customPartPricing.analysis.status === 'healthy'
-                              ? 'bg-emerald-50 border-emerald-300 text-emerald-900'
-                              : customPartPricing.analysis.status === 'low'
-                              ? 'bg-amber-50 border-amber-300 text-amber-900'
-                              : 'bg-rose-50 border-rose-300 text-rose-800'
-                          }`}
-                        >
-                          <span>
-                            Utilidad (Solo Admin): Margen{' '}
-                            {customPartPricing.analysis.realProfitMarginPct.toFixed(1)}% · s/Costo:{' '}
-                            {customPartPricing.analysis.realProfitMarkupPct !== null
-                              ? `${customPartPricing.analysis.realProfitMarkupPct >= 0 ? '+' : ''}${customPartPricing.analysis.realProfitMarkupPct.toFixed(1)}%`
-                              : '—'}
-                          </span>
-                          <span>
-                            Ganancia: {customPartPricing.analysis.realProfitAmountUSD >= 0 ? '+' : ''}
-                            {formatUSD(customPartPricing.analysis.realProfitAmountUSD)}/u
-                          </span>
-                        </div>
-                      )}
-                    </div>
-
-                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 items-center">
-                      <div className="sm:col-span-2">
-                        <label className="block text-[10px] font-bold text-slate-600 mb-1">
-                          Descripción / Detalles (Opcional)
-                        </label>
-                        <input
-                          type="text"
-                          value={customPartDescription}
-                          onChange={(e) => setCustomPartDescription(e.target.value)}
-                          placeholder="Especificaciones, medidas o detalles para la tienda..."
-                          className="w-full px-2.5 py-1.5 bg-slate-50 border border-slate-200 rounded-lg text-xs"
-                        />
-                      </div>
-                      <div>
-                        <label className="block text-[10px] font-bold text-slate-600 mb-1">
-                          Foto (Opcional · Google Drive)
-                        </label>
-                        <div className="flex items-center gap-2">
-                          {customPartImageUrl && (
-                            <img
-                              src={getDisplayImageUrl(customPartImageUrl)}
-                              alt="Vista previa"
-                              referrerPolicy="no-referrer"
-                              className="w-8 h-8 rounded object-cover border border-slate-200 shrink-0"
-                            />
-                          )}
-                          <label className="flex-1 inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-300 rounded-lg text-[11px] font-semibold cursor-pointer">
-                            <Upload className="w-3.5 h-3.5" />
-                            <span>{customPartImageUrl ? 'Cambiar' : 'Subir foto'}</span>
-                            <input
-                              type="file"
-                              accept="image/*"
-                              onChange={(e) => void handleCustomPartImageUpload(e)}
-                              className="hidden"
-                            />
-                          </label>
-                        </div>
-                      </div>
-                    </div>
-
-                    <GoogleDriveConnectCard compact />
-
-                    <div className="flex justify-end gap-2 pt-2 border-t border-slate-100">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          resetCustomPartForm();
-                          setShowCustomPartForm(false);
-                        }}
-                        className="px-3 py-1.5 text-xs font-semibold text-slate-600 hover:bg-slate-100 rounded-lg cursor-pointer"
-                      >
-                        Cancelar
-                      </button>
-                      <button
-                        type="button"
-                        onClick={handleAddCustomPartToOrder}
-                        className="px-4 py-1.5 bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold rounded-lg cursor-pointer inline-flex items-center gap-1.5"
-                      >
-                        <Plus className="w-3.5 h-3.5 text-amber-400" />
-                        <span>Agregar a Orden e Inventario</span>
-                      </button>
-                    </div>
                   </div>
-                )}
+                </div>
 
                 {/* Selected Items List */}
                 {ordItems.length > 0 && (
                   <div className="bg-white rounded-xl border border-slate-200 overflow-hidden">
                     <div className="divide-y divide-slate-200">
                       {ordItems.map((it, idx) => {
-                        const isExpanded = expandedItemIdx === idx;
+                        const isVariantItem = Boolean(
+                          it.hasVariants && Array.isArray(it.variants) && it.variants.length > 0
+                        );
+                        const itemImages =
+                          Array.isArray(it.imageUrls) && it.imageUrls.length > 0
+                            ? it.imageUrls
+                            : it.imageUrl
+                            ? [it.imageUrl]
+                            : [];
+                        const thumbUrl = itemImages[0] ? getDisplayImageUrl(itemImages[0]) : '';
+                        const itemCats =
+                          Array.isArray(it.categories) && it.categories.length > 0
+                            ? it.categories
+                            : it.category
+                            ? [it.category]
+                            : [];
+                        const unitInfo = getProductUnitInfo(it.unitOfMeasure);
+                        const allowsDecimalQty = !unitInfo.isDefaultUnit;
+                        const weightText =
+                          it.weight && it.weight > 0
+                            ? formatProductWeight({ weight: it.weight, weightUnit: it.weightUnit })
+                            : null;
+                        const variantPriceRange = isVariantItem
+                          ? getProductVariantPriceRange({
+                              hasVariants: true,
+                              variants: it.variants,
+                              salePrice: it.salePriceUSD ?? 0,
+                              costPrice: it.unitCostUSD,
+                              salePriceRefUSD: it.salePriceRefUSD,
+                            })
+                          : null;
+                        const skuDisplay = isVariantItem
+                          ? getProductDisplaySkuSummary({
+                              sku: it.sku || '',
+                              hasVariants: true,
+                              variants: it.variants,
+                            }) || 'Por variante'
+                          : it.sku || 'AUTO';
                         const activeBcv = parseFloat(ordBcvRate) > 0 ? parseFloat(ordBcvRate) : bcvRate;
                         const effectiveInventoryUnitCost =
                           ordFreightInfo.costMultiplier > 1
@@ -3161,119 +3114,239 @@ export const PurchaseOrdersView: React.FC = () => {
                           activeBcv,
                           usdtRate
                         );
+                        const visibleVariants = isVariantItem
+                          ? it.variants!.filter(
+                              (v) => Number(v.stock) > 0 || it.tracksInventory === false
+                            )
+                          : [];
                         return (
-                          <div key={it.id || idx} className="p-3 space-y-2.5 text-xs">
+                          <div key={it.id || idx} className="p-3 space-y-2 text-xs">
                             <div className="flex flex-wrap lg:flex-nowrap items-center justify-between gap-2.5">
-                              <div className="flex-1 min-w-44">
-                                <div className="flex flex-wrap items-center gap-1.5">
-                                  <span className="font-semibold text-slate-900 break-words">
-                                    {it.name}
-                                  </span>
-                                  {!it.productId && (
-                                    <span className="px-1.5 py-0.5 rounded bg-amber-100 text-amber-900 text-[10px] font-bold">
-                                      Nuevo
+                              <div className="flex items-start gap-2.5 flex-1 min-w-44">
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setProductModalTarget({ mode: 'edit', index: idx, seq: Date.now() })
+                                  }
+                                  className="w-10 h-10 rounded-lg border border-slate-200 bg-slate-100 overflow-hidden shrink-0 relative flex items-center justify-center hover:border-amber-400 transition-colors cursor-pointer"
+                                  title="Editar ficha completa y fotos"
+                                >
+                                  {thumbUrl ? (
+                                    <img
+                                      src={thumbUrl}
+                                      alt={it.name}
+                                      referrerPolicy="no-referrer"
+                                      className="w-full h-full object-cover"
+                                    />
+                                  ) : (
+                                    <ImageIcon className="w-4 h-4 text-slate-400" />
+                                  )}
+                                  {itemImages.length > 1 && (
+                                    <span className="absolute bottom-0 right-0 px-1 bg-slate-900/80 text-white text-[9px] font-bold leading-tight rounded-tl">
+                                      +{itemImages.length - 1}
                                     </span>
                                   )}
-                                  {it.category && (
-                                    <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 text-[10px] font-medium">
-                                      {it.category}
+                                </button>
+                                <div className="flex-1 min-w-0">
+                                  <div className="flex flex-wrap items-center gap-1">
+                                    <span className="font-semibold text-slate-900 break-words">
+                                      {it.name}
                                     </span>
-                                  )}
-                                </div>
-                                <div className="flex flex-wrap items-center gap-2 text-[10px] font-mono text-slate-500 mt-0.5">
-                                  <span>SKU: {it.sku || 'AUTO'}</span>
-                                  {itemPricing.realProfitMarginPct !== null && (
-                                    <span
-                                      className={`px-1.5 py-0.2 rounded font-bold ${
-                                        itemPricing.status === 'healthy'
-                                          ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
-                                          : itemPricing.status === 'low'
-                                          ? 'bg-amber-50 text-amber-800 border border-amber-200'
-                                          : 'bg-rose-50 text-rose-700 border border-rose-200'
-                                      }`}
-                                      title="Utilidad Solo Admin (Margen s/Venta y Markup s/Costo)"
-                                    >
-                                      Margen {itemPricing.realProfitMarginPct.toFixed(1)}%
-                                      {itemPricing.realProfitMarkupPct !== null
-                                        ? ` (s/C +${itemPricing.realProfitMarkupPct.toFixed(0)}%)`
-                                        : ''}
+                                    {!it.productId && (
+                                      <span className="px-1.5 py-0.5 rounded bg-amber-100 text-amber-900 text-[10px] font-bold">
+                                        Nuevo
+                                      </span>
+                                    )}
+                                    {isVariantItem && (
+                                      <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-700 border border-indigo-200 text-[10px] font-bold">
+                                        <Layers className="w-2.5 h-2.5" />
+                                        {it.variants!.length} variantes
+                                      </span>
+                                    )}
+                                    {itemCats.map((cat) => (
+                                      <span
+                                        key={cat}
+                                        className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 text-[10px] font-medium"
+                                      >
+                                        {cat}
+                                      </span>
+                                    ))}
+                                    {Array.isArray(it.modelCategories) && it.modelCategories.length > 0 && (
+                                      <span className="px-1.5 py-0.5 rounded bg-sky-50 text-sky-700 border border-sky-200/70 text-[10px] font-medium">
+                                        {it.modelCategories.length}{' '}
+                                        {it.modelCategories.length === 1 ? 'modelo' : 'modelos'}
+                                      </span>
+                                    )}
+                                    {!unitInfo.isDefaultUnit && (
+                                      <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-700 text-[10px] font-medium">
+                                        {unitInfo.shortLabel}
+                                      </span>
+                                    )}
+                                    {weightText && (
+                                      <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-700 text-[10px] font-medium">
+                                        {weightText}
+                                      </span>
+                                    )}
+                                    {it.tracksInventory === false && (
+                                      <span className="px-1.5 py-0.5 rounded bg-purple-50 text-purple-700 border border-purple-200 text-[10px] font-semibold">
+                                        Bajo pedido
+                                      </span>
+                                    )}
+                                    {Array.isArray(it.wholesaleTiers) && it.wholesaleTiers.length > 0 && (
+                                      <span className="px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-700 border border-emerald-200 text-[10px] font-semibold">
+                                        Mayor
+                                      </span>
+                                    )}
+                                  </div>
+                                  <div className="flex flex-wrap items-center gap-2 text-[10px] font-mono text-slate-500 mt-0.5">
+                                    <span className="truncate max-w-60" title={skuDisplay}>
+                                      SKU: {skuDisplay}
                                     </span>
-                                  )}
+                                    {!isVariantItem && itemPricing.realProfitMarginPct !== null && (
+                                      <span
+                                        className={`px-1.5 py-0.2 rounded font-bold ${
+                                          itemPricing.status === 'healthy'
+                                            ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                                            : itemPricing.status === 'low'
+                                            ? 'bg-amber-50 text-amber-800 border border-amber-200'
+                                            : 'bg-rose-50 text-rose-700 border border-rose-200'
+                                        }`}
+                                        title="Utilidad Solo Admin (Margen s/Venta y Markup s/Costo)"
+                                      >
+                                        Margen {itemPricing.realProfitMarginPct.toFixed(1)}%
+                                        {itemPricing.realProfitMarkupPct !== null
+                                          ? ` (s/C +${itemPricing.realProfitMarkupPct.toFixed(0)}%)`
+                                          : ''}
+                                      </span>
+                                    )}
+                                  </div>
                                 </div>
                               </div>
 
                               <div className="flex flex-wrap items-center gap-2 shrink-0">
-                                <div>
-                                  <span className="text-[10px] text-slate-400 block">Cant.</span>
-                                  <input
-                                    type="number"
-                                    min={1}
-                                    value={it.quantity}
-                                    onChange={(e) =>
-                                      handleUpdateOrderItem(idx, 'quantity', e.target.value)
+                                {isVariantItem ? (
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setProductModalTarget({
+                                        mode: 'edit',
+                                        index: idx,
+                                        seq: Date.now(),
+                                      })
                                     }
-                                    className="w-14 px-2 py-1 bg-slate-50 border border-slate-300 rounded-lg font-mono text-xs text-center"
-                                  />
-                                </div>
-                                <div>
-                                  <span className="text-[10px] text-slate-600 font-semibold block">
-                                    Costo Divisas $
-                                  </span>
-                                  <input
-                                    type="number"
-                                    step="any"
-                                    min={0}
-                                    value={it.unitCostUSD}
-                                    onChange={(e) =>
-                                      handleUpdateOrderItem(idx, 'unitCostUSD', e.target.value)
-                                    }
-                                    className="w-22 px-2 py-1 bg-slate-50 border border-slate-300 rounded-lg font-mono text-xs text-right"
-                                  />
-                                  {ordFreightInfo.costMultiplier > 1 && (
-                                    <span
-                                      className="text-[9px] font-mono text-amber-800 font-bold block text-right mt-0.5"
-                                      title="Costo unitario que se guardará en inventario con el porcentaje de flete incluido"
-                                    >
-                                      Inv: {formatUSD(effectiveInventoryUnitCost)}
-                                    </span>
-                                  )}
-                                </div>
-                                <div>
-                                  <span className="text-[10px] text-emerald-800 font-extrabold block">
-                                    P. Venta $ BCV
-                                  </span>
-                                  <input
-                                    type="number"
-                                    step="any"
-                                    min={0}
-                                    value={it.salePriceUSD ?? ''}
-                                    onChange={(e) =>
-                                      handleUpdateOrderItem(idx, 'salePriceUSD', e.target.value)
-                                    }
-                                    placeholder="0.00"
-                                    className="w-22 px-2 py-1 bg-emerald-50 border-2 border-emerald-400 rounded-lg font-mono font-black text-xs text-right text-emerald-900"
-                                  />
-                                  <span className="text-[9px] font-mono text-emerald-700 font-semibold block text-right">
-                                    {formatBs(itemPricing.salePriceBsBcv)}
-                                  </span>
-                                </div>
-                                <div>
-                                  <span className="text-[10px] text-amber-800 font-bold flex items-center gap-0.5">
-                                    <Lock className="w-2.5 h-2.5" />
-                                    <span>Ref. Div $</span>
-                                  </span>
-                                  <input
-                                    type="number"
-                                    step="any"
-                                    min={0}
-                                    value={it.salePriceRefUSD ?? itemPricing.salePriceRefUSD}
-                                    onChange={(e) =>
-                                      handleUpdateOrderItem(idx, 'salePriceRefUSD', e.target.value)
-                                    }
-                                    placeholder="0.00"
-                                    className="w-22 px-2 py-1 bg-amber-50 border border-amber-300 rounded-lg font-mono font-bold text-xs text-right text-amber-950"
-                                  />
-                                </div>
+                                    className="flex flex-wrap items-center gap-3 px-2.5 py-1.5 rounded-lg bg-slate-50 hover:bg-amber-50/70 border border-slate-200 hover:border-amber-300 text-left transition-colors cursor-pointer"
+                                    title="Haz clic para ajustar cantidades, costos y precios por variante en la ficha completa"
+                                  >
+                                    <div>
+                                      <span className="text-[10px] text-slate-400 block">Cant.</span>
+                                      <span className="font-mono font-bold text-slate-900">
+                                        {it.quantity}
+                                      </span>
+                                    </div>
+                                    <div className="text-right">
+                                      <span className="text-[10px] text-slate-500 block">
+                                        Costo Prom. $
+                                      </span>
+                                      <span className="font-mono font-semibold text-slate-800">
+                                        {formatUSD(it.unitCostUSD)}
+                                      </span>
+                                      {ordFreightInfo.costMultiplier > 1 && (
+                                        <span className="text-[9px] font-mono text-amber-800 font-bold block">
+                                          Inv: {formatUSD(effectiveInventoryUnitCost)}
+                                        </span>
+                                      )}
+                                    </div>
+                                    <div className="text-right">
+                                      <span className="text-[10px] text-emerald-800 font-bold block">
+                                        P. Venta $ BCV
+                                      </span>
+                                      <span className="font-mono font-extrabold text-emerald-900">
+                                        {variantPriceRange?.hasSalePriceRange
+                                          ? `${formatUSD(variantPriceRange.minSaleUSD)}–${formatUSD(variantPriceRange.maxSaleUSD)}`
+                                          : formatUSD(variantPriceRange?.minSaleUSD ?? it.salePriceUSD ?? 0)}
+                                      </span>
+                                    </div>
+                                  </button>
+                                ) : (
+                                  <>
+                                    <div>
+                                      <span className="text-[10px] text-slate-400 block">Cant.</span>
+                                      <input
+                                        type="number"
+                                        step={allowsDecimalQty ? 'any' : 1}
+                                        min={allowsDecimalQty ? 0.001 : 1}
+                                        value={it.quantity}
+                                        onChange={(e) =>
+                                          handleUpdateOrderItem(idx, 'quantity', e.target.value)
+                                        }
+                                        className="w-16 px-2 py-1 bg-slate-50 border border-slate-300 rounded-lg font-mono text-xs text-center"
+                                      />
+                                    </div>
+                                    <div>
+                                      <span className="text-[10px] text-slate-600 font-semibold block">
+                                        Costo Divisas $
+                                      </span>
+                                      <input
+                                        type="number"
+                                        step="any"
+                                        min={0}
+                                        value={it.unitCostUSD}
+                                        onChange={(e) =>
+                                          handleUpdateOrderItem(idx, 'unitCostUSD', e.target.value)
+                                        }
+                                        className="w-22 px-2 py-1 bg-slate-50 border border-slate-300 rounded-lg font-mono text-xs text-right"
+                                      />
+                                      {ordFreightInfo.costMultiplier > 1 && (
+                                        <span
+                                          className="text-[9px] font-mono text-amber-800 font-bold block text-right mt-0.5"
+                                          title="Costo unitario que se guardará en inventario con el porcentaje de flete incluido"
+                                        >
+                                          Inv: {formatUSD(effectiveInventoryUnitCost)}
+                                        </span>
+                                      )}
+                                    </div>
+                                    <div>
+                                      <span className="text-[10px] text-emerald-800 font-extrabold block">
+                                        P. Venta $ BCV
+                                      </span>
+                                      <input
+                                        type="number"
+                                        step="any"
+                                        min={0}
+                                        value={it.salePriceUSD ?? ''}
+                                        onChange={(e) =>
+                                          handleUpdateOrderItem(idx, 'salePriceUSD', e.target.value)
+                                        }
+                                        placeholder="0.00"
+                                        className="w-22 px-2 py-1 bg-emerald-50 border-2 border-emerald-400 rounded-lg font-mono font-black text-xs text-right text-emerald-900"
+                                      />
+                                      <span className="text-[9px] font-mono text-emerald-700 font-semibold block text-right">
+                                        {formatBs(itemPricing.salePriceBsBcv)}
+                                      </span>
+                                    </div>
+                                    <div>
+                                      <span className="text-[10px] text-amber-800 font-bold flex items-center gap-0.5">
+                                        <Lock className="w-2.5 h-2.5" />
+                                        <span>Ref. Div $</span>
+                                      </span>
+                                      <input
+                                        type="number"
+                                        step="any"
+                                        min={0}
+                                        value={it.salePriceRefUSD ?? itemPricing.salePriceRefUSD}
+                                        onChange={(e) =>
+                                          handleUpdateOrderItem(
+                                            idx,
+                                            'salePriceRefUSD',
+                                            e.target.value
+                                          )
+                                        }
+                                        placeholder="0.00"
+                                        className="w-22 px-2 py-1 bg-amber-50 border border-amber-300 rounded-lg font-mono font-bold text-xs text-right text-amber-950"
+                                      />
+                                    </div>
+                                  </>
+                                )}
                                 <div className="w-20 text-right">
                                   <span className="text-[10px] text-slate-400 block">
                                     Subt. Costo
@@ -3285,186 +3358,51 @@ export const PurchaseOrdersView: React.FC = () => {
                                 <button
                                   type="button"
                                   onClick={() =>
-                                    setExpandedItemIdx(isExpanded ? null : idx)
+                                    setProductModalTarget({ mode: 'edit', index: idx, seq: Date.now() })
                                   }
-                                  className="px-2 py-1 mt-2 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-lg text-[10px] font-bold inline-flex items-center gap-0.5 cursor-pointer"
-                                  title="Editar ficha completa para inventario"
+                                  className="px-2 py-1 mt-2 bg-slate-100 hover:bg-amber-100 hover:text-amber-950 text-slate-700 border border-slate-200 hover:border-amber-300 rounded-lg text-[10px] font-bold inline-flex items-center gap-1 cursor-pointer transition-colors"
+                                  title="Editar ficha completa para inventario (variantes, categorías, fotos y características)"
                                 >
-                                  <span>Ficha</span>
-                                  {isExpanded ? (
-                                    <ChevronUp className="w-3 h-3" />
-                                  ) : (
-                                    <ChevronDown className="w-3 h-3" />
-                                  )}
+                                  <Edit3 className="w-3 h-3" />
+                                  <span>Ficha completa</span>
                                 </button>
                                 <button
                                   type="button"
                                   onClick={() => {
                                     setOrdItems((prev) => prev.filter((_, i) => i !== idx));
-                                    if (expandedItemIdx === idx) setExpandedItemIdx(null);
+                                    if (
+                                      productModalTarget?.mode === 'edit' &&
+                                      productModalTarget.index === idx
+                                    ) {
+                                      setProductModalTarget(null);
+                                    }
                                   }}
                                   className="p-1.5 text-rose-500 hover:bg-rose-50 rounded-lg cursor-pointer mt-2"
+                                  title="Quitar de esta orden"
                                 >
                                   <X className="w-4 h-4" />
                                 </button>
                               </div>
                             </div>
 
-                            {/* Expandable full inventory details per item */}
-                            {isExpanded && (
-                              <div className="bg-slate-50 rounded-xl border border-slate-200 p-3 space-y-2.5">
-                                <div className="grid grid-cols-1 sm:grid-cols-4 gap-2">
-                                  <div className="sm:col-span-2">
-                                    <label className="block text-[10px] font-bold text-slate-600 mb-0.5">
-                                      Nombre en Inventario
-                                    </label>
-                                    <input
-                                      type="text"
-                                      value={it.name}
-                                      onChange={(e) =>
-                                        handleUpdateOrderItem(idx, 'name', e.target.value)
-                                      }
-                                      className="w-full px-2 py-1 bg-white border border-slate-200 rounded text-xs"
-                                    />
-                                  </div>
-                                  <div>
-                                    <label className="block text-[10px] font-bold text-slate-600 mb-0.5">
-                                      SKU / Código
-                                    </label>
-                                    <input
-                                      type="text"
-                                      value={it.sku || ''}
-                                      onChange={(e) =>
-                                        handleUpdateOrderItem(idx, 'sku', e.target.value.toUpperCase())
-                                      }
-                                      className="w-full px-2 py-1 bg-white border border-slate-200 rounded text-xs font-mono"
-                                    />
-                                  </div>
-                                  <div>
-                                    <label className="block text-[10px] font-bold text-slate-600 mb-0.5">
-                                      Categoría
-                                    </label>
-                                    <select
-                                      value={it.category || categories[0] || 'Accesorios'}
-                                      onChange={(e) =>
-                                        handleUpdateOrderItem(idx, 'category', e.target.value)
-                                      }
-                                      className="w-full px-2 py-1 bg-white border border-slate-200 rounded text-xs"
-                                    >
-                                      {categories.map((cat) => (
-                                        <option key={cat} value={cat}>
-                                          {cat}
-                                        </option>
-                                      ))}
-                                    </select>
-                                  </div>
-                                </div>
-
-                                <div className="grid grid-cols-1 sm:grid-cols-4 gap-2">
-                                  <div>
-                                    <label className="block text-[10px] font-bold text-slate-600 mb-0.5">
-                                      Marca
-                                    </label>
-                                    <input
-                                      type="text"
-                                      value={it.brand || ''}
-                                      onChange={(e) =>
-                                        handleUpdateOrderItem(idx, 'brand', e.target.value)
-                                      }
-                                      placeholder="Ej: Bera, Empire"
-                                      className="w-full px-2 py-1 bg-white border border-slate-200 rounded text-xs"
-                                    />
-                                  </div>
-                                  <div>
-                                    <label className="block text-[10px] font-bold text-slate-600 mb-0.5">
-                                      Compatibilidad
-                                    </label>
-                                    <input
-                                      type="text"
-                                      value={it.compatibility || ''}
-                                      onChange={(e) =>
-                                        handleUpdateOrderItem(idx, 'compatibility', e.target.value)
-                                      }
-                                      placeholder="Motos compatibles"
-                                      className="w-full px-2 py-1 bg-white border border-slate-200 rounded text-xs"
-                                    />
-                                  </div>
-                                  <div>
-                                    <label className="block text-[10px] font-bold text-slate-600 mb-0.5">
-                                      Ubicación Almacén
-                                    </label>
-                                    <input
-                                      type="text"
-                                      value={it.warehouseLocation || ''}
-                                      onChange={(e) =>
-                                        handleUpdateOrderItem(idx, 'warehouseLocation', e.target.value)
-                                      }
-                                      placeholder="Ej: Estante A-3"
-                                      className="w-full px-2 py-1 bg-white border border-slate-200 rounded text-xs"
-                                    />
-                                  </div>
-                                  <div>
-                                    <label className="block text-[10px] font-bold text-slate-600 mb-0.5">
-                                      Stock Mín. / Barras
-                                    </label>
-                                    <div className="flex gap-1">
-                                      <input
-                                        type="number"
-                                        min={0}
-                                        value={it.minStock ?? 2}
-                                        onChange={(e) =>
-                                          handleUpdateOrderItem(idx, 'minStock', e.target.value)
-                                        }
-                                        className="w-14 px-2 py-1 bg-white border border-slate-200 rounded text-xs font-mono"
-                                        title="Stock mínimo"
-                                      />
-                                      <input
-                                        type="text"
-                                        value={it.barcode || ''}
-                                        onChange={(e) =>
-                                          handleUpdateOrderItem(idx, 'barcode', e.target.value)
-                                        }
-                                        placeholder="Cód. Barras"
-                                        className="w-full px-2 py-1 bg-white border border-slate-200 rounded text-xs font-mono"
-                                      />
-                                    </div>
-                                  </div>
-                                </div>
-
-                                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 items-center">
-                                  <div className="sm:col-span-2">
-                                    <input
-                                      type="text"
-                                      value={it.description || ''}
-                                      onChange={(e) =>
-                                        handleUpdateOrderItem(idx, 'description', e.target.value)
-                                      }
-                                      placeholder="Descripción técnica para inventario / tienda..."
-                                      className="w-full px-2 py-1 bg-white border border-slate-200 rounded text-xs"
-                                    />
-                                  </div>
-                                  <div className="flex items-center gap-2">
-                                    {it.imageUrl ? (
-                                      <img
-                                        src={it.imageUrl}
-                                        alt={it.name}
-                                        className="w-7 h-7 rounded object-cover border border-slate-200 shrink-0"
-                                      />
-                                    ) : (
-                                      <ImageIcon className="w-5 h-5 text-slate-400 shrink-0" />
+                            {isVariantItem && visibleVariants.length > 0 && (
+                              <div className="pl-12 flex flex-wrap gap-1.5">
+                                {visibleVariants.map((v, vIdx) => (
+                                  <span
+                                    key={v.id || vIdx}
+                                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-slate-50 border border-slate-200 text-[10px] font-mono text-slate-700"
+                                  >
+                                    <span className="font-sans font-medium text-slate-800">
+                                      {formatProductVariantLabel(v) || v.sku || `Var ${vIdx + 1}`}
+                                    </span>
+                                    {it.tracksInventory !== false && (
+                                      <strong className="text-slate-900">×{v.stock}</strong>
                                     )}
-                                    <label className="flex-1 inline-flex items-center justify-center gap-1 px-2 py-1 bg-white hover:bg-slate-100 border border-slate-200 rounded text-[11px] font-semibold cursor-pointer">
-                                      <Upload className="w-3 h-3" />
-                                      <span>{it.imageUrl ? 'Cambiar foto' : 'Subir foto'}</span>
-                                      <input
-                                        type="file"
-                                        accept="image/*"
-                                        onChange={(e) => void handleCustomPartImageUpload(e, idx)}
-                                        className="hidden"
-                                      />
-                                    </label>
-                                  </div>
-                                </div>
+                                    <span className="text-slate-500">
+                                      ({formatUSD(Number(v.costPrice) || 0)})
+                                    </span>
+                                  </span>
+                                ))}
                               </div>
                             )}
                           </div>
@@ -5286,6 +5224,35 @@ export const PurchaseOrdersView: React.FC = () => {
         suppliers={suppliers}
         hasExistingOrderItems={ordItems.length > 0}
         onImportConfirmed={handleExcelOrderImported}
+      />
+
+      {/* MODAL 8: FICHA COMPLETA DE PRODUCTO (MISMO FORMULARIO DE INVENTARIO) */}
+      <ProductFormModal
+        isOpen={productModalData.isOpen}
+        onClose={() => setProductModalTarget(null)}
+        mode="purchase_order"
+        isEditing={productModalData.isEditing}
+        initialProduct={productModalData.initialProduct}
+        excludeProductId={productModalData.excludeProductId}
+        extraReservedSkus={productModalData.extraReservedSkus}
+        extraReservedBarcodes={productModalData.extraReservedBarcodes}
+        bcvRateOverride={parseFloat(ordBcvRate) > 0 ? parseFloat(ordBcvRate) : bcvRate}
+        defaultStock={1}
+        initialPurchaseQuantity={productModalData.initialPurchaseQuantity}
+        existingWarehouseStockHint={productModalData.existingWarehouseStockHint}
+        existingVariantStockById={productModalData.existingVariantStockById}
+        freightPercentageHint={
+          ordHasFreight && ordFreightInfo.freightPercentage > 0
+            ? ordFreightInfo.freightPercentage
+            : undefined
+        }
+        zIndexClass="z-[70]"
+        sessionKey={productModalData.sessionKey}
+        onSave={handleSaveProductFromModal}
+        onToast={(msg) => {
+          setSaveFeedback(msg);
+          window.setTimeout(() => setSaveFeedback(null), 4000);
+        }}
       />
     </div>
   );

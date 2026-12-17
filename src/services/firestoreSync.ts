@@ -33,6 +33,7 @@ import {
   TechnicianPayout,
   Supplier,
   PurchaseOrder,
+  PurchaseOrderItem,
   BusinessExpense,
   TreasuryAccount,
   TreasuryCommitment,
@@ -905,9 +906,65 @@ async function ensurePurchaseOrderHasNoBase64(order: PurchaseOrder): Promise<Pur
   const nextItems = Array.isArray(order.items)
     ? await Promise.all(
         order.items.map(async (item, idx) => {
-          if (!item?.imageUrl || !isBase64ImageUrl(item.imageUrl)) return item;
-          const clean = await sanitizeImageUrlField(item.imageUrl, 'purchase-orders', `${prefix}_item_${idx}`);
-          return { ...item, imageUrl: clean || '' };
+          if (!item || typeof item !== 'object') return item;
+          let updated: PurchaseOrderItem = item;
+
+          if (item.imageUrl && isBase64ImageUrl(item.imageUrl)) {
+            const clean = await sanitizeImageUrlField(
+              item.imageUrl,
+              'purchase-orders',
+              `${prefix}_item_${idx}`
+            );
+            updated = { ...updated, imageUrl: clean && !isBase64ImageUrl(clean) ? clean : '' };
+          }
+
+          if (Array.isArray(item.imageUrls) && item.imageUrls.some((u) => isBase64ImageUrl(u))) {
+            const resolvedGallery: string[] = [];
+            for (let gIdx = 0; gIdx < item.imageUrls.length; gIdx++) {
+              const rawUrl = item.imageUrls[gIdx];
+              const clean = isBase64ImageUrl(rawUrl)
+                ? await sanitizeImageUrlField(
+                    rawUrl,
+                    'purchase-orders',
+                    `${prefix}_item_${idx}_g_${gIdx}`
+                  )
+                : rawUrl;
+              if (clean && !isBase64ImageUrl(clean)) {
+                resolvedGallery.push(clean);
+              }
+            }
+            updated = {
+              ...updated,
+              imageUrls: resolvedGallery,
+              imageUrl:
+                updated.imageUrl && !isBase64ImageUrl(updated.imageUrl)
+                  ? updated.imageUrl
+                  : resolvedGallery[0] || '',
+            };
+          }
+
+          if (
+            Array.isArray(item.variants) &&
+            item.variants.some((v) => v?.imageUrl && isBase64ImageUrl(v.imageUrl))
+          ) {
+            const resolvedVariants = await Promise.all(
+              item.variants.map(async (v, vIdx) => {
+                if (!v?.imageUrl || !isBase64ImageUrl(v.imageUrl)) return v;
+                const clean = await sanitizeImageUrlField(
+                  v.imageUrl,
+                  'purchase-orders',
+                  `${prefix}_item_${idx}_v_${vIdx}`
+                );
+                return {
+                  ...v,
+                  imageUrl: clean && !isBase64ImageUrl(clean) ? clean : undefined,
+                };
+              })
+            );
+            updated = { ...updated, variants: resolvedVariants };
+          }
+
+          return updated;
         })
       )
     : order.items;

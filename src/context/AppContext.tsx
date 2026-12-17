@@ -28,7 +28,10 @@ import {
   AppUser,
   UserRole,
   ProductCategory,
+  ProductVariant,
   DEFAULT_PRODUCT_CATEGORIES,
+  DEFAULT_PRODUCTION_TIME_LABEL,
+  DEFAULT_PRODUCTION_TIME_NOTE,
   getProductCategories,
   normalizeProductCategories,
   DEFAULT_MOTORCYCLE_MODEL_CATEGORIES,
@@ -115,17 +118,20 @@ import {
   normalizeImageUrl,
   PRESET_PRODUCT_IMAGES,
   isPresetFallbackImageUrl,
+  MAX_PRODUCT_IMAGES,
 } from '../utils/imageUrl';
 import {
   calculateExchangeGap,
   calculatePurchaseFreight,
   ExchangeGapInfo,
   round2,
+  round4,
   sanitizeProductForPublic,
 } from '../utils/pricing';
 import {
   calculateCartWholesaleSummary,
   CartWholesaleSummary,
+  normalizeWholesaleTiers,
 } from '../utils/wholesalePricing';
 import {
   applyVariantItemsStockDelta,
@@ -13044,6 +13050,315 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
     setSuppliers(nextList);
   };
 
+  const roundPurchaseQty = (value: number): number =>
+    Math.round(Math.max(0, Number(value) || 0) * 1000) / 1000;
+
+  const findMatchingProductVariantIdx = (
+    list: ProductVariant[],
+    target: ProductVariant
+  ): number => {
+    if (!Array.isArray(list) || list.length === 0) return -1;
+    const tId = (target.id || '').trim();
+    if (tId) {
+      const byId = list.findIndex((v) => v.id === tId);
+      if (byId >= 0) return byId;
+    }
+    const tSku = (target.sku || '').trim().toLowerCase();
+    if (tSku) {
+      const bySku = list.findIndex((v) => (v.sku || '').trim().toLowerCase() === tSku);
+      if (bySku >= 0) return bySku;
+    }
+    const tSig = [target.size, target.color, target.customLabel]
+      .map((s) => (s || '').trim().toLowerCase())
+      .join('|');
+    if (tSig !== '||') {
+      const bySig = list.findIndex(
+        (v) =>
+          [v.size, v.color, v.customLabel]
+            .map((s) => (s || '').trim().toLowerCase())
+            .join('|') === tSig
+      );
+      if (bySig >= 0) return bySig;
+    }
+    return -1;
+  };
+
+  const scalePurchaseVariantForInventory = (
+    v: ProductVariant,
+    costMultiplier: number,
+    stockValue: number
+  ): ProductVariant => {
+    const rawCost = Number(v.costPrice);
+    const scaledCost =
+      Number.isFinite(rawCost) && rawCost > 0
+        ? costMultiplier !== 1
+          ? round2(rawCost * costMultiplier)
+          : round2(rawCost)
+        : undefined;
+    return {
+      ...v,
+      stock: roundPurchaseQty(stockValue),
+      ...(scaledCost !== undefined ? { costPrice: scaledCost } : {}),
+    };
+  };
+
+  const normalizePurchaseOrderItemFinancials = (
+    it: PurchaseOrderItem,
+    roundUnitCost2: boolean
+  ): PurchaseOrderItem => {
+    const tracksInv = it.tracksInventory !== false;
+    const salePrice =
+      it.salePriceUSD !== undefined && !isNaN(Number(it.salePriceUSD))
+        ? round4(Math.max(0, Number(it.salePriceUSD)))
+        : undefined;
+
+    if (it.hasVariants && Array.isArray(it.variants) && it.variants.length > 0) {
+      const normVariants = normalizeProductVariants(it.variants);
+      if (normVariants.length > 0) {
+        if (tracksInv) {
+          const varQty = computeTotalVariantStock(normVariants);
+          const qty = varQty > 0 ? varQty : Math.max(0.001, roundPurchaseQty(it.quantity || 1));
+          const totalCost = round2(
+            normVariants.reduce(
+              (sum, v) =>
+                sum + Math.max(0, Number(v.stock) || 0) * Math.max(0, Number(v.costPrice) || 0),
+              0
+            )
+          );
+          const unitCost =
+            qty > 0 ? round4(totalCost / qty) : round2(Math.max(0, Number(it.unitCostUSD) || 0));
+          return {
+            ...it,
+            hasVariants: true,
+            variants: normVariants,
+            quantity: qty,
+            unitCostUSD: unitCost,
+            salePriceUSD: salePrice,
+            totalCostUSD: totalCost,
+          };
+        }
+        const qty = Math.max(0.001, roundPurchaseQty(it.quantity || 1));
+        const unitCost = round4(Math.max(0, Number(it.unitCostUSD) || 0));
+        return {
+          ...it,
+          hasVariants: true,
+          variants: normVariants,
+          quantity: qty,
+          unitCostUSD: roundUnitCost2 ? round2(unitCost) : unitCost,
+          salePriceUSD: salePrice,
+          totalCostUSD: round2(qty * unitCost),
+        };
+      }
+    }
+
+    const qty = Math.max(0.001, roundPurchaseQty(it.quantity || 1));
+    const rawUnitCost = Math.max(0, Number(it.unitCostUSD) || 0);
+    const unitCost = roundUnitCost2 ? round2(rawUnitCost) : round4(rawUnitCost);
+    return {
+      ...it,
+      quantity: qty,
+      unitCostUSD: unitCost,
+      salePriceUSD: salePrice,
+      totalCostUSD: round2(qty * unitCost),
+    };
+  };
+
+  const resolvePurchaseItemMetadataForProduct = (
+    it: PurchaseOrderItem,
+    existingProd: Product | undefined
+  ) => {
+    const cleanName = (it.name || '').trim() || existingProd?.name || 'Repuesto Nuevo';
+
+    // Categories (register all assigned categories)
+    let finalCategories: ProductCategory[];
+    if (Array.isArray(it.categories) && it.categories.length > 0) {
+      it.categories.forEach((c) => {
+        if (typeof c === 'string' && c.trim()) addCategory(c.trim());
+      });
+      const normalized = normalizeProductCategories(
+        it.categories,
+        it.category || existingProd?.category || 'Accesorios'
+      );
+      finalCategories =
+        normalized.length > 0
+          ? normalized
+          : existingProd
+          ? getProductCategories(existingProd)
+          : (['Accesorios'] as ProductCategory[]);
+    } else if (it.category && it.category.trim()) {
+      const nextPrimary = it.category.trim().replace(/\s+/g, ' ');
+      addCategory(nextPrimary);
+      if (existingProd) {
+        const prevLower = (existingProd.category || '').trim().toLowerCase();
+        const nextLower = nextPrimary.toLowerCase();
+        const others = getProductCategories(existingProd).filter(
+          (c) => c.trim().toLowerCase() !== prevLower && c.trim().toLowerCase() !== nextLower
+        );
+        finalCategories = [nextPrimary as ProductCategory, ...others];
+      } else {
+        finalCategories = [nextPrimary as ProductCategory];
+      }
+    } else if (existingProd) {
+      finalCategories = getProductCategories(existingProd);
+    } else {
+      finalCategories = ['Accesorios'] as ProductCategory[];
+    }
+    const finalCategory = (finalCategories[0] || 'Accesorios') as ProductCategory;
+
+    // Specialized motorcycle model categories
+    let finalModelCategories: string[] | undefined;
+    if (Array.isArray(it.modelCategories)) {
+      const cleanedModels: string[] = [];
+      it.modelCategories.forEach((mc) => {
+        const trimmed = (mc || '').trim();
+        if (!trimmed) return;
+        const res = addModelCategory(trimmed);
+        const canonical = res.modelCategory || trimmed;
+        if (!cleanedModels.some((m) => m.toLowerCase() === canonical.toLowerCase())) {
+          cleanedModels.push(canonical);
+        }
+      });
+      finalModelCategories = cleanedModels;
+    } else if (existingProd) {
+      finalModelCategories = existingProd.modelCategories;
+    } else {
+      finalModelCategories = [];
+    }
+
+    // Images gallery (never persist raw data: base64 strings)
+    const isNonDataUrl = (u: string) => Boolean(u) && !u.trim().toLowerCase().startsWith('data:');
+    const singleNormalized = it.imageUrl ? normalizeImageUrl(it.imageUrl) : '';
+    const cleanSingle = isNonDataUrl(singleNormalized) ? singleNormalized : '';
+    let finalImageUrl = existingProd?.imageUrl || '';
+    let finalImageUrls: string[] | undefined = existingProd?.imageUrls;
+
+    if (Array.isArray(it.imageUrls)) {
+      const deduped = Array.from(
+        new Set(
+          [...it.imageUrls, ...(cleanSingle ? [cleanSingle] : [])]
+            .map((u) => normalizeImageUrl(u || ''))
+            .filter(isNonDataUrl)
+        )
+      ).slice(0, MAX_PRODUCT_IMAGES);
+      if (deduped.length > 0) {
+        finalImageUrl = deduped[0];
+        finalImageUrls = deduped;
+      } else if (!existingProd) {
+        const fallback = cleanName.toLowerCase().includes('maleta')
+          ? PRESET_PRODUCT_IMAGES.maletaParaMoto
+          : PRESET_PRODUCT_IMAGES.brakeKit;
+        finalImageUrl = fallback;
+        finalImageUrls = [fallback];
+      }
+    } else if (cleanSingle) {
+      finalImageUrl = cleanSingle;
+      if (existingProd && Array.isArray(existingProd.imageUrls) && existingProd.imageUrls.length > 0) {
+        finalImageUrls = Array.from(
+          new Set([cleanSingle, ...existingProd.imageUrls.filter(isNonDataUrl)])
+        ).slice(0, MAX_PRODUCT_IMAGES);
+      } else {
+        finalImageUrls = [cleanSingle];
+      }
+    } else if (!finalImageUrl) {
+      finalImageUrl = cleanName.toLowerCase().includes('maleta')
+        ? PRESET_PRODUCT_IMAGES.maletaParaMoto
+        : PRESET_PRODUCT_IMAGES.brakeKit;
+      finalImageUrls = [finalImageUrl];
+    }
+
+    // Weight (0 explicitly clears prior weight when editing an existing product via the full form)
+    let finalWeight: number | undefined = existingProd?.weight;
+    let finalWeightUnit: Product['weightUnit'] = existingProd?.weightUnit;
+    if (it.weight !== undefined) {
+      const parsedW = Number(it.weight);
+      if (Number.isFinite(parsedW) && parsedW > 0) {
+        finalWeight = Math.round(parsedW * 1000) / 1000;
+        finalWeightUnit =
+          it.weightUnit === 'g'
+            ? 'g'
+            : it.weightUnit === 'kg'
+            ? 'kg'
+            : existingProd?.weightUnit === 'g'
+            ? 'g'
+            : 'kg';
+      } else {
+        finalWeight = undefined;
+        finalWeightUnit = undefined;
+      }
+    } else if (it.weightUnit !== undefined && finalWeight && finalWeight > 0) {
+      finalWeightUnit = it.weightUnit === 'g' ? 'g' : 'kg';
+    }
+
+    const nextTracksInv =
+      it.tracksInventory !== undefined
+        ? it.tracksInventory !== false
+        : existingProd
+        ? existingProd.tracksInventory !== false
+        : true;
+    const nextProductionTimeLabel = !nextTracksInv
+      ? (it.productionTimeLabel || '').trim() ||
+        existingProd?.productionTimeLabel ||
+        DEFAULT_PRODUCTION_TIME_LABEL
+      : undefined;
+    const nextProductionTimeNote = !nextTracksInv
+      ? (it.productionTimeNote || '').trim() ||
+        existingProd?.productionTimeNote ||
+        DEFAULT_PRODUCTION_TIME_NOTE
+      : undefined;
+
+    const nextUnitOfMeasure =
+      it.unitOfMeasure !== undefined && it.unitOfMeasure.trim()
+        ? it.unitOfMeasure.trim()
+        : existingProd?.unitOfMeasure || 'UNIDAD';
+
+    const nextTargetProfitPct =
+      it.targetProfitPct !== undefined && Number.isFinite(Number(it.targetProfitPct))
+        ? Number(it.targetProfitPct)
+        : existingProd?.targetProfitPct;
+
+    const nextWholesaleTiers =
+      it.wholesaleTiers !== undefined
+        ? normalizeWholesaleTiers(it.wholesaleTiers)
+        : existingProd?.wholesaleTiers;
+
+    return {
+      cleanName,
+      finalCategory,
+      finalCategories,
+      finalModelCategories,
+      finalImageUrl,
+      finalImageUrls,
+      finalWeight,
+      finalWeightUnit,
+      nextTracksInv,
+      nextProductionTimeLabel,
+      nextProductionTimeNote,
+      nextUnitOfMeasure,
+      nextTargetProfitPct,
+      nextWholesaleTiers,
+    };
+  };
+
+  const matchProductIndexForPurchaseItem = (
+    list: Product[],
+    it: PurchaseOrderItem
+  ): number => {
+    const rawSku = (it.sku || '').trim();
+    const normalizedSku =
+      rawSku && rawSku.toUpperCase() !== 'NUEVO' ? rawSku.toLowerCase() : '';
+    const isAutoVarSku = normalizedSku.startsWith('var-');
+    return list.findIndex(
+      (prod) =>
+        (it.productId && prod.id === it.productId) ||
+        (normalizedSku &&
+          !isAutoVarSku &&
+          !it.hasVariants &&
+          !productHasVariants(prod) &&
+          prod.sku &&
+          prod.sku.trim().toLowerCase() === normalizedSku)
+    );
+  };
+
   const applyPurchaseItemsToInventory = (
     items: PurchaseOrderItem[],
     costMultiplier: number = 1
@@ -13062,15 +13377,30 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
     const resolvedItems: PurchaseOrderItem[] = [];
 
     items.forEach((it, index) => {
-      const qty = Math.max(0, Math.floor(Number(it.quantity) || 0));
-      const baseUnitCost = Math.round(Math.max(0, Number(it.unitCostUSD) || 0) * 100) / 100;
+      const qty = roundPurchaseQty(it.quantity);
+      const normItemVariants =
+        it.hasVariants && Array.isArray(it.variants)
+          ? normalizeProductVariants(it.variants)
+          : [];
+      const itemHasValidVariants = Boolean(it.hasVariants && normItemVariants.length > 0);
+      const anchorVariant = itemHasValidVariants
+        ? normItemVariants
+            .slice()
+            .sort((a, b) => (Number(a.salePrice) || 0) - (Number(b.salePrice) || 0))[0]
+        : undefined;
+
+      const baseUnitCost = itemHasValidVariants && anchorVariant?.costPrice
+        ? round2(Math.max(0, Number(anchorVariant.costPrice) || 0))
+        : round2(Math.max(0, Number(it.unitCostUSD) || 0));
       const unitCost = round2(baseUnitCost * safeMultiplier);
       const baseCostPriceBs =
         it.costPriceBs !== undefined && Number(it.costPriceBs) > 0
           ? Number(it.costPriceBs)
           : undefined;
       const inventoryCostPriceBs =
-        baseCostPriceBs !== undefined
+        itemHasValidVariants && unitCost > 0
+          ? round2(unitCost * currentUsdtRate)
+          : baseCostPriceBs !== undefined
           ? round2(baseCostPriceBs * safeMultiplier)
           : safeMultiplier !== 1 && it.costCurrencyOrigin !== 'BS_BCV' && unitCost > 0
           ? round2(unitCost * currentUsdtRate)
@@ -13080,57 +13410,118 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
           ? Number(it.referenceCostUSD)
           : undefined;
       const inventoryRefCostUSD =
-        baseRefCostUSD !== undefined
+        itemHasValidVariants && unitCost > 0
+          ? unitCost
+          : baseRefCostUSD !== undefined
           ? round2(baseRefCostUSD * safeMultiplier)
           : unitCost > 0
           ? unitCost
           : undefined;
       const salePrice =
         it.salePriceUSD !== undefined && !isNaN(Number(it.salePriceUSD))
-          ? Math.round(Math.max(0, Number(it.salePriceUSD)) * 100) / 100
+          ? round4(Math.max(0, Number(it.salePriceUSD)))
           : undefined;
 
       const rawSku = (it.sku || '').trim();
-      const normalizedSku =
-        rawSku && rawSku.toUpperCase() !== 'NUEVO' ? rawSku.toLowerCase() : '';
+      const existingIdx = matchProductIndexForPurchaseItem(updatedList, it);
+      const existingProd = existingIdx >= 0 ? updatedList[existingIdx] : undefined;
+      const meta = resolvePurchaseItemMetadataForProduct(it, existingProd);
 
-      const existingIdx = updatedList.findIndex(
-        (prod) =>
-          (it.productId && prod.id === it.productId) ||
-          (normalizedSku && prod.sku && prod.sku.trim().toLowerCase() === normalizedSku)
-      );
+      if (existingIdx >= 0 && existingProd) {
+        const prod = existingProd;
+        let nextHasVariants = prod.hasVariants;
+        let nextVariants = prod.variants;
+        let nextStock = prod.stock;
+        let resolvedItemVariants = it.variants;
 
-      if (it.category && it.category.trim()) {
-        addCategory(it.category.trim());
-      }
-
-      if (existingIdx >= 0) {
-        const prod = updatedList[existingIdx];
-        let cleanImage = it.imageUrl ? normalizeImageUrl(it.imageUrl) : '';
-        if (!cleanImage && (it.name || prod.name).toLowerCase().includes('maleta')) {
-          cleanImage = prod.imageUrl || PRESET_PRODUCT_IMAGES.maletaParaMoto;
+        if (itemHasValidVariants) {
+          const merged = Array.isArray(prod.variants) ? [...prod.variants] : [];
+          const mappedItemVariants: ProductVariant[] = [];
+          normItemVariants.forEach((iv) => {
+            const mIdx = findMatchingProductVariantIdx(merged, iv);
+            const buyQty = meta.nextTracksInv ? roundPurchaseQty(iv.stock) : 0;
+            if (mIdx >= 0) {
+              const prevV = merged[mIdx];
+              const hasNewCost = typeof iv.costPrice === 'number' && iv.costPrice > 0;
+              const updatedV = scalePurchaseVariantForInventory(
+                {
+                  ...prevV,
+                  ...iv,
+                  id: prevV.id,
+                  sku: iv.sku !== undefined ? iv.sku : prevV.sku,
+                  barcode: iv.barcode !== undefined ? iv.barcode : prevV.barcode,
+                  costPrice: hasNewCost ? iv.costPrice : prevV.costPrice,
+                  salePrice:
+                    typeof iv.salePrice === 'number' && iv.salePrice > 0
+                      ? iv.salePrice
+                      : prevV.salePrice,
+                  salePriceRefUSD:
+                    typeof iv.salePriceRefUSD === 'number' && iv.salePriceRefUSD > 0
+                      ? iv.salePriceRefUSD
+                      : prevV.salePriceRefUSD,
+                  imageUrl: iv.imageUrl !== undefined ? iv.imageUrl : prevV.imageUrl,
+                },
+                hasNewCost ? safeMultiplier : 1,
+                meta.nextTracksInv ? (Number(prevV.stock) || 0) + buyQty : 0
+              );
+              merged[mIdx] = updatedV;
+              mappedItemVariants.push({ ...iv, id: prevV.id });
+            } else {
+              merged.push(scalePurchaseVariantForInventory(iv, safeMultiplier, buyQty));
+              mappedItemVariants.push(iv);
+            }
+          });
+          nextHasVariants = true;
+          nextVariants = meta.nextTracksInv
+            ? merged
+            : merged.map((v) => ({ ...v, stock: 0 }));
+          nextStock = meta.nextTracksInv ? computeTotalVariantStock(nextVariants) : 0;
+          resolvedItemVariants = mappedItemVariants;
+        } else if (it.hasVariants === false) {
+          nextHasVariants = false;
+          nextVariants = [];
+          nextStock = meta.nextTracksInv
+            ? roundPurchaseQty((Number(prod.stock) || 0) + qty)
+            : 0;
+        } else {
+          nextStock = meta.nextTracksInv
+            ? roundPurchaseQty((Number(prod.stock) || 0) + qty)
+            : 0;
         }
 
         const updatedProd: Product = {
           ...prod,
-          name: it.name?.trim() ? it.name.trim() : prod.name,
-          category: (it.category?.trim() || prod.category) as ProductCategory,
-          description: it.description !== undefined && it.description.trim() !== '' ? it.description.trim() : prod.description,
+          name: meta.cleanName,
+          category: meta.finalCategory,
+          categories: meta.finalCategories,
+          description:
+            it.description !== undefined && it.description.trim() !== ''
+              ? it.description.trim()
+              : prod.description,
           brand: it.brand?.trim() ? it.brand.trim() : prod.brand,
           compatibility: it.compatibility?.trim() ? it.compatibility.trim() : prod.compatibility,
+          modelCategories: meta.finalModelCategories,
           warehouseLocation:
             it.warehouseLocation !== undefined
               ? it.warehouseLocation.trim() || prod.warehouseLocation
               : prod.warehouseLocation,
-          barcode:
-            it.barcode !== undefined
-              ? it.barcode.trim() || prod.barcode
-              : prod.barcode,
-          minStock:
-            it.minStock !== undefined && !isNaN(Number(it.minStock))
-              ? Math.max(0, Math.floor(Number(it.minStock)))
-              : prod.minStock,
-          stock: Math.max(0, (Number(prod.stock) || 0) + qty),
+          weight: meta.finalWeight,
+          weightUnit: meta.finalWeightUnit,
+          unitOfMeasure: meta.nextUnitOfMeasure,
+          tracksInventory: meta.nextTracksInv,
+          productionTimeLabel: meta.nextProductionTimeLabel,
+          productionTimeNote: meta.nextProductionTimeNote,
+          barcode: nextHasVariants
+            ? undefined
+            : it.barcode !== undefined
+            ? it.barcode.trim() || prod.barcode
+            : prod.barcode,
+          minStock: !meta.nextTracksInv
+            ? 0
+            : it.minStock !== undefined && !isNaN(Number(it.minStock))
+            ? roundPurchaseQty(it.minStock)
+            : prod.minStock,
+          stock: nextStock,
           costPrice: unitCost > 0 ? unitCost : prod.costPrice,
           costCurrencyOrigin: it.costCurrencyOrigin ?? prod.costCurrencyOrigin,
           costPriceBs: inventoryCostPriceBs !== undefined ? inventoryCostPriceBs : prod.costPriceBs,
@@ -13145,7 +13536,12 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
             it.salePriceBsBcv !== undefined && Number(it.salePriceBsBcv) > 0
               ? Number(it.salePriceBsBcv)
               : prod.salePriceBsBcv,
-          imageUrl: cleanImage || prod.imageUrl,
+          targetProfitPct: meta.nextTargetProfitPct,
+          wholesaleTiers: meta.nextWholesaleTiers,
+          hasVariants: nextHasVariants,
+          variants: nextVariants,
+          imageUrl: meta.finalImageUrl,
+          imageUrls: meta.finalImageUrls,
         };
         updatedList[existingIdx] = updatedProd;
         const existingTouchIdx = changedProducts.findIndex((p) => p.id === updatedProd.id);
@@ -13158,27 +13554,40 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
           ...it,
           productId: updatedProd.id,
           sku: updatedProd.sku,
+          ...(itemHasValidVariants ? { variants: resolvedItemVariants } : {}),
           isNewProduct: false,
         });
       } else {
-        const finalSku =
-          rawSku && rawSku.toUpperCase() !== 'NUEVO'
-            ? rawSku.toUpperCase()
-            : `REP-${String(timestamp).slice(-5)}${index + 1}`;
-        let cleanImage = normalizeImageUrl(it.imageUrl || '');
-        if (!cleanImage && (it.name || '').toLowerCase().includes('maleta')) {
-          cleanImage = PRESET_PRODUCT_IMAGES.maletaParaMoto;
-        }
-        if (!cleanImage) {
-          cleanImage = PRESET_PRODUCT_IMAGES.brakeKit;
-        }
+        const finalSku = itemHasValidVariants
+          ? normItemVariants.find((v) => v.sku)?.sku ||
+            (rawSku && rawSku.toUpperCase() !== 'NUEVO' ? rawSku.toUpperCase() : '') ||
+            `VAR-${String(timestamp).slice(-5)}${index + 1}`
+          : rawSku && rawSku.toUpperCase() !== 'NUEVO'
+          ? rawSku.toUpperCase()
+          : `REP-${String(timestamp).slice(-5)}${index + 1}`;
+
+        const scaledVariants = itemHasValidVariants
+          ? normItemVariants.map((iv) =>
+              scalePurchaseVariantForInventory(
+                iv,
+                safeMultiplier,
+                meta.nextTracksInv ? roundPurchaseQty(iv.stock) : 0
+              )
+            )
+          : [];
+        const initialStock = !meta.nextTracksInv
+          ? 0
+          : itemHasValidVariants
+          ? computeTotalVariantStock(scaledVariants)
+          : qty;
 
         const newProd: Product = {
           id: `prod-po-${timestamp}-${index}-${Math.random().toString(36).slice(2, 5)}`,
           sku: finalSku,
-          barcode: it.barcode?.trim() || undefined,
-          name: (it.name || '').trim() || 'Repuesto Nuevo',
-          category: (it.category?.trim() || 'Accesorios') as ProductCategory,
+          barcode: itemHasValidVariants ? undefined : it.barcode?.trim() || undefined,
+          name: meta.cleanName,
+          category: meta.finalCategory,
+          categories: meta.finalCategories,
           description: it.description?.trim() || '',
           costPrice: unitCost,
           costCurrencyOrigin: it.costCurrencyOrigin || 'DIVISAS',
@@ -13193,15 +13602,28 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
             it.salePriceBsBcv !== undefined && Number(it.salePriceBsBcv) > 0
               ? Number(it.salePriceBsBcv)
               : undefined,
-          stock: qty,
-          minStock:
-            it.minStock !== undefined && !isNaN(Number(it.minStock))
-              ? Math.max(0, Math.floor(Number(it.minStock)))
-              : 2,
+          targetProfitPct: meta.nextTargetProfitPct,
+          unitOfMeasure: meta.nextUnitOfMeasure,
+          tracksInventory: meta.nextTracksInv,
+          productionTimeLabel: meta.nextProductionTimeLabel,
+          productionTimeNote: meta.nextProductionTimeNote,
+          stock: initialStock,
+          minStock: !meta.nextTracksInv
+            ? 0
+            : it.minStock !== undefined && !isNaN(Number(it.minStock))
+            ? roundPurchaseQty(it.minStock)
+            : 2,
           brand: it.brand?.trim() || 'Genérico',
           compatibility: it.compatibility?.trim() || 'Universal',
+          modelCategories: meta.finalModelCategories || [],
           warehouseLocation: it.warehouseLocation?.trim() || undefined,
-          imageUrl: cleanImage,
+          weight: meta.finalWeight,
+          weightUnit: meta.finalWeightUnit,
+          imageUrl: meta.finalImageUrl,
+          imageUrls: meta.finalImageUrls,
+          wholesaleTiers: meta.nextWholesaleTiers || [],
+          hasVariants: itemHasValidVariants,
+          variants: scaledVariants,
           featured: false,
         };
         updatedList.unshift(newProd);
@@ -13210,6 +13632,7 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
           ...it,
           productId: newProd.id,
           sku: newProd.sku,
+          ...(itemHasValidVariants ? { variants: normItemVariants } : {}),
           isNewProduct: false,
         });
       }
@@ -13349,16 +13772,9 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
 
     const rate = settingsRef.current.bcvRate || 1;
     const now = new Date().toISOString();
-    const cleanItems: PurchaseOrderItem[] = (orderData.items || []).map((it) => {
-      const qty = Math.max(1, Number(it.quantity) || 1);
-      const unitCost = Math.max(0, Number(it.unitCostUSD) || 0);
-      return {
-        ...it,
-        quantity: qty,
-        unitCostUSD: Math.round(unitCost * 100) / 100,
-        totalCostUSD: Math.round(qty * unitCost * 100) / 100,
-      };
-    });
+    const cleanItems: PurchaseOrderItem[] = (orderData.items || []).map((it) =>
+      normalizePurchaseOrderItemFinancials(it, true)
+    );
 
     const totalUSD =
       Math.round(cleanItems.reduce((sum, it) => sum + it.totalCostUSD, 0) * 100) / 100;
@@ -13516,35 +13932,52 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
       }
     };
 
-    const findProductIdx = (it: PurchaseOrderItem): number => {
-      const rawSku = (it.sku || '').trim();
-      const normalizedSku =
-        rawSku && rawSku.toUpperCase() !== 'NUEVO' ? rawSku.toLowerCase() : '';
-      return updatedList.findIndex(
-        (prod) =>
-          (it.productId && prod.id === it.productId) ||
-          (normalizedSku && prod.sku && prod.sku.trim().toLowerCase() === normalizedSku)
-      );
-    };
-
-    // 1. Aggregate previous quantities per matched product
+    // 1. Aggregate previous quantities per matched product (and per variant when applicable)
     const oldQtyByProdId = new Map<string, number>();
+    const oldVarQtyByProdId = new Map<string, Map<string, number>>();
     (oldItems || []).forEach((it) => {
-      const idx = findProductIdx(it);
-      if (idx >= 0) {
-        const prodId = updatedList[idx].id;
-        const qty = Math.max(0, Math.floor(Number(it.quantity) || 0));
-        oldQtyByProdId.set(prodId, (oldQtyByProdId.get(prodId) || 0) + qty);
+      const idx = matchProductIndexForPurchaseItem(updatedList, it);
+      if (idx < 0) return;
+      const prod = updatedList[idx];
+      if (it.tracksInventory === false) return;
+      if (it.hasVariants && Array.isArray(it.variants) && it.variants.length > 0 && Array.isArray(prod.variants)) {
+        const varMap = oldVarQtyByProdId.get(prod.id) || new Map<string, number>();
+        normalizeProductVariants(it.variants).forEach((ov) => {
+          const mIdx = findMatchingProductVariantIdx(prod.variants!, ov);
+          if (mIdx >= 0) {
+            const vId = prod.variants![mIdx].id;
+            varMap.set(vId, roundPurchaseQty((varMap.get(vId) || 0) + roundPurchaseQty(ov.stock)));
+          }
+        });
+        oldVarQtyByProdId.set(prod.id, varMap);
+      } else {
+        const qty = roundPurchaseQty(it.quantity);
+        oldQtyByProdId.set(prod.id, roundPurchaseQty((oldQtyByProdId.get(prod.id) || 0) + qty));
       }
     });
 
-    // 2. Aggregate new quantities per matched existing product
+    // 2. Aggregate new quantities per matched existing product & update metadata/costs
     const newQtyByProdId = new Map<string, number>();
+    const newVarQtyByProdId = new Map<string, Map<string, number>>();
     const resolvedItems: PurchaseOrderItem[] = [];
 
     (newItems || []).forEach((it, index) => {
-      const qty = Math.max(0, Math.floor(Number(it.quantity) || 0));
-      const baseUnitCost = Math.round(Math.max(0, Number(it.unitCostUSD) || 0) * 10000) / 10000;
+      const qty = roundPurchaseQty(it.quantity);
+      const normItemVariants =
+        it.hasVariants && Array.isArray(it.variants)
+          ? normalizeProductVariants(it.variants)
+          : [];
+      const itemHasValidVariants = Boolean(it.hasVariants && normItemVariants.length > 0);
+      const anchorVariant = itemHasValidVariants
+        ? normItemVariants
+            .slice()
+            .sort((a, b) => (Number(a.salePrice) || 0) - (Number(b.salePrice) || 0))[0]
+        : undefined;
+
+      const baseUnitCost =
+        itemHasValidVariants && anchorVariant?.costPrice
+          ? round2(Math.max(0, Number(anchorVariant.costPrice) || 0))
+          : round4(Math.max(0, Number(it.unitCostUSD) || 0));
       const unitCost =
         safeMultiplier === 1 ? baseUnitCost : round2(baseUnitCost * safeMultiplier);
       const baseCostPriceBs =
@@ -13552,7 +13985,9 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
           ? Number(it.costPriceBs)
           : undefined;
       const inventoryCostPriceBs =
-        baseCostPriceBs !== undefined
+        itemHasValidVariants && unitCost > 0
+          ? round2(unitCost * currentUsdtRate)
+          : baseCostPriceBs !== undefined
           ? round2(baseCostPriceBs * safeMultiplier)
           : safeMultiplier !== 1 && it.costCurrencyOrigin !== 'BS_BCV' && unitCost > 0
           ? round2(unitCost * currentUsdtRate)
@@ -13562,52 +13997,127 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
           ? Number(it.referenceCostUSD)
           : undefined;
       const inventoryRefCostUSD =
-        baseRefCostUSD !== undefined
+        itemHasValidVariants && unitCost > 0
+          ? unitCost
+          : baseRefCostUSD !== undefined
           ? round2(baseRefCostUSD * safeMultiplier)
           : unitCost > 0
           ? unitCost
           : undefined;
       const salePrice =
         it.salePriceUSD !== undefined && !isNaN(Number(it.salePriceUSD))
-          ? Math.round(Math.max(0, Number(it.salePriceUSD)) * 10000) / 10000
+          ? round4(Math.max(0, Number(it.salePriceUSD)))
           : undefined;
 
-      if (it.category && it.category.trim()) {
-        addCategory(it.category.trim());
-      }
+      const existingIdx = matchProductIndexForPurchaseItem(updatedList, it);
+      const existingProd = existingIdx >= 0 ? updatedList[existingIdx] : undefined;
+      const meta = resolvePurchaseItemMetadataForProduct(it, existingProd);
 
-      const existingIdx = findProductIdx(it);
-      if (existingIdx >= 0) {
-        const prod = updatedList[existingIdx];
-        newQtyByProdId.set(prod.id, (newQtyByProdId.get(prod.id) || 0) + qty);
+      if (existingIdx >= 0 && existingProd) {
+        const prod = existingProd;
+        let nextHasVariants = prod.hasVariants;
+        let nextVariants = prod.variants;
+        let resolvedItemVariants = it.variants;
 
-        let cleanImage = it.imageUrl ? normalizeImageUrl(it.imageUrl) : '';
-        if (!cleanImage && (it.name || prod.name).toLowerCase().includes('maleta')) {
-          cleanImage = prod.imageUrl || PRESET_PRODUCT_IMAGES.maletaParaMoto;
+        if (itemHasValidVariants) {
+          const merged = Array.isArray(prod.variants) ? [...prod.variants] : [];
+          const varMap = newVarQtyByProdId.get(prod.id) || new Map<string, number>();
+          const mappedItemVariants: ProductVariant[] = [];
+
+          normItemVariants.forEach((iv) => {
+            const mIdx = findMatchingProductVariantIdx(merged, iv);
+            const buyQty = meta.nextTracksInv ? roundPurchaseQty(iv.stock) : 0;
+            if (mIdx >= 0) {
+              const prevV = merged[mIdx];
+              const hasNewCost = typeof iv.costPrice === 'number' && iv.costPrice > 0;
+              // Keep prevV.stock intact here; step 3 applies exact (newQty - oldQty) delta
+              merged[mIdx] = scalePurchaseVariantForInventory(
+                {
+                  ...prevV,
+                  ...iv,
+                  id: prevV.id,
+                  sku: iv.sku !== undefined ? iv.sku : prevV.sku,
+                  barcode: iv.barcode !== undefined ? iv.barcode : prevV.barcode,
+                  costPrice: hasNewCost ? iv.costPrice : prevV.costPrice,
+                  salePrice:
+                    typeof iv.salePrice === 'number' && iv.salePrice > 0
+                      ? iv.salePrice
+                      : prevV.salePrice,
+                  salePriceRefUSD:
+                    typeof iv.salePriceRefUSD === 'number' && iv.salePriceRefUSD > 0
+                      ? iv.salePriceRefUSD
+                      : prevV.salePriceRefUSD,
+                  imageUrl: iv.imageUrl !== undefined ? iv.imageUrl : prevV.imageUrl,
+                },
+                hasNewCost ? safeMultiplier : 1,
+                meta.nextTracksInv ? Number(prevV.stock) || 0 : 0
+              );
+              if (meta.nextTracksInv) {
+                varMap.set(prevV.id, roundPurchaseQty((varMap.get(prevV.id) || 0) + buyQty));
+              }
+              mappedItemVariants.push({ ...iv, id: prevV.id });
+            } else {
+              // Newly introduced variant starts at 0; step 3 adds (buyQty - 0)
+              const addedV = scalePurchaseVariantForInventory(iv, safeMultiplier, 0);
+              merged.push(addedV);
+              if (meta.nextTracksInv) {
+                varMap.set(addedV.id, roundPurchaseQty((varMap.get(addedV.id) || 0) + buyQty));
+              }
+              mappedItemVariants.push(iv);
+            }
+          });
+
+          if (meta.nextTracksInv) {
+            newVarQtyByProdId.set(prod.id, varMap);
+          }
+          nextHasVariants = true;
+          nextVariants = meta.nextTracksInv
+            ? merged
+            : merged.map((v) => ({ ...v, stock: 0 }));
+          resolvedItemVariants = mappedItemVariants;
+        } else if (it.hasVariants === false) {
+          nextHasVariants = false;
+          nextVariants = [];
+          if (meta.nextTracksInv) {
+            newQtyByProdId.set(prod.id, roundPurchaseQty((newQtyByProdId.get(prod.id) || 0) + qty));
+          }
+        } else if (meta.nextTracksInv) {
+          newQtyByProdId.set(prod.id, roundPurchaseQty((newQtyByProdId.get(prod.id) || 0) + qty));
         }
 
         const updatedProd: Product = {
           ...prod,
-          name: it.name?.trim() ? it.name.trim() : prod.name,
-          category: (it.category?.trim() || prod.category) as ProductCategory,
+          name: meta.cleanName,
+          category: meta.finalCategory,
+          categories: meta.finalCategories,
           description:
             it.description !== undefined && it.description.trim() !== ''
               ? it.description.trim()
               : prod.description,
           brand: it.brand?.trim() ? it.brand.trim() : prod.brand,
           compatibility: it.compatibility?.trim() ? it.compatibility.trim() : prod.compatibility,
+          modelCategories: meta.finalModelCategories,
           warehouseLocation:
             it.warehouseLocation !== undefined
               ? it.warehouseLocation.trim() || prod.warehouseLocation
               : prod.warehouseLocation,
-          barcode:
-            it.barcode !== undefined
-              ? it.barcode.trim() || prod.barcode
-              : prod.barcode,
-          minStock:
-            it.minStock !== undefined && !isNaN(Number(it.minStock))
-              ? Math.max(0, Math.floor(Number(it.minStock)))
-              : prod.minStock,
+          weight: meta.finalWeight,
+          weightUnit: meta.finalWeightUnit,
+          unitOfMeasure: meta.nextUnitOfMeasure,
+          tracksInventory: meta.nextTracksInv,
+          productionTimeLabel: meta.nextProductionTimeLabel,
+          productionTimeNote: meta.nextProductionTimeNote,
+          barcode: nextHasVariants
+            ? undefined
+            : it.barcode !== undefined
+            ? it.barcode.trim() || prod.barcode
+            : prod.barcode,
+          minStock: !meta.nextTracksInv
+            ? 0
+            : it.minStock !== undefined && !isNaN(Number(it.minStock))
+            ? roundPurchaseQty(it.minStock)
+            : prod.minStock,
+          stock: !meta.nextTracksInv ? 0 : prod.stock,
           costPrice: unitCost > 0 ? unitCost : prod.costPrice,
           costCurrencyOrigin: it.costCurrencyOrigin ?? prod.costCurrencyOrigin,
           costPriceBs: inventoryCostPriceBs !== undefined ? inventoryCostPriceBs : prod.costPriceBs,
@@ -13622,7 +14132,12 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
             it.salePriceBsBcv !== undefined && Number(it.salePriceBsBcv) > 0
               ? Number(it.salePriceBsBcv)
               : prod.salePriceBsBcv,
-          imageUrl: cleanImage || prod.imageUrl,
+          targetProfitPct: meta.nextTargetProfitPct,
+          wholesaleTiers: meta.nextWholesaleTiers,
+          hasVariants: nextHasVariants,
+          variants: nextVariants,
+          imageUrl: meta.finalImageUrl,
+          imageUrls: meta.finalImageUrls,
         };
         updatedList[existingIdx] = updatedProd;
         markChanged(updatedProd);
@@ -13631,28 +14146,41 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
           ...it,
           productId: updatedProd.id,
           sku: updatedProd.sku,
+          ...(itemHasValidVariants ? { variants: resolvedItemVariants } : {}),
           isNewProduct: false,
         });
       } else {
         const rawSku = (it.sku || '').trim();
-        const finalSku =
-          rawSku && rawSku.toUpperCase() !== 'NUEVO'
-            ? rawSku.toUpperCase()
-            : `REP-${String(timestamp).slice(-5)}${index + 1}`;
-        let cleanImage = normalizeImageUrl(it.imageUrl || '');
-        if (!cleanImage && (it.name || '').toLowerCase().includes('maleta')) {
-          cleanImage = PRESET_PRODUCT_IMAGES.maletaParaMoto;
-        }
-        if (!cleanImage) {
-          cleanImage = PRESET_PRODUCT_IMAGES.brakeKit;
-        }
+        const finalSku = itemHasValidVariants
+          ? normItemVariants.find((v) => v.sku)?.sku ||
+            (rawSku && rawSku.toUpperCase() !== 'NUEVO' ? rawSku.toUpperCase() : '') ||
+            `VAR-${String(timestamp).slice(-5)}${index + 1}`
+          : rawSku && rawSku.toUpperCase() !== 'NUEVO'
+          ? rawSku.toUpperCase()
+          : `REP-${String(timestamp).slice(-5)}${index + 1}`;
+
+        const scaledVariants = itemHasValidVariants
+          ? normItemVariants.map((iv) =>
+              scalePurchaseVariantForInventory(
+                iv,
+                safeMultiplier,
+                meta.nextTracksInv ? roundPurchaseQty(iv.stock) : 0
+              )
+            )
+          : [];
+        const initialStock = !meta.nextTracksInv
+          ? 0
+          : itemHasValidVariants
+          ? computeTotalVariantStock(scaledVariants)
+          : qty;
 
         const newProd: Product = {
           id: `prod-po-${timestamp}-${index}-${Math.random().toString(36).slice(2, 5)}`,
           sku: finalSku,
-          barcode: it.barcode?.trim() || undefined,
-          name: (it.name || '').trim() || 'Repuesto Nuevo',
-          category: (it.category?.trim() || 'Accesorios') as ProductCategory,
+          barcode: itemHasValidVariants ? undefined : it.barcode?.trim() || undefined,
+          name: meta.cleanName,
+          category: meta.finalCategory,
+          categories: meta.finalCategories,
           description: it.description?.trim() || '',
           costPrice: unitCost,
           costCurrencyOrigin: it.costCurrencyOrigin || 'DIVISAS',
@@ -13667,15 +14195,28 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
             it.salePriceBsBcv !== undefined && Number(it.salePriceBsBcv) > 0
               ? Number(it.salePriceBsBcv)
               : undefined,
-          stock: qty,
-          minStock:
-            it.minStock !== undefined && !isNaN(Number(it.minStock))
-              ? Math.max(0, Math.floor(Number(it.minStock)))
-              : 2,
+          targetProfitPct: meta.nextTargetProfitPct,
+          unitOfMeasure: meta.nextUnitOfMeasure,
+          tracksInventory: meta.nextTracksInv,
+          productionTimeLabel: meta.nextProductionTimeLabel,
+          productionTimeNote: meta.nextProductionTimeNote,
+          stock: initialStock,
+          minStock: !meta.nextTracksInv
+            ? 0
+            : it.minStock !== undefined && !isNaN(Number(it.minStock))
+            ? roundPurchaseQty(it.minStock)
+            : 2,
           brand: it.brand?.trim() || 'Genérico',
           compatibility: it.compatibility?.trim() || 'Universal',
+          modelCategories: meta.finalModelCategories || [],
           warehouseLocation: it.warehouseLocation?.trim() || undefined,
-          imageUrl: cleanImage,
+          weight: meta.finalWeight,
+          weightUnit: meta.finalWeightUnit,
+          imageUrl: meta.finalImageUrl,
+          imageUrls: meta.finalImageUrls,
+          wholesaleTiers: meta.nextWholesaleTiers || [],
+          hasVariants: itemHasValidVariants,
+          variants: scaledVariants,
           featured: false,
         };
         updatedList.unshift(newProd);
@@ -13684,12 +14225,57 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
           ...it,
           productId: newProd.id,
           sku: newProd.sku,
+          ...(itemHasValidVariants ? { variants: normItemVariants } : {}),
           isNewProduct: false,
         });
       }
     });
 
-    // 3. Apply stock delta (newQty - oldQty) for every product touched in old or new order
+    // 3a. Apply per-variant stock delta (newVarQty - oldVarQty)
+    const allVariantTouchedProdIds = new Set<string>([
+      ...Array.from(oldVarQtyByProdId.keys()),
+      ...Array.from(newVarQtyByProdId.keys()),
+    ]);
+    allVariantTouchedProdIds.forEach((prodId) => {
+      const pIdx = updatedList.findIndex((p) => p.id === prodId);
+      if (pIdx < 0) return;
+      const prod = updatedList[pIdx];
+      if (!productHasVariants(prod)) return;
+      if (prod.tracksInventory === false) {
+        const zeroed: Product = {
+          ...prod,
+          stock: 0,
+          variants: prod.variants!.map((v) => ({ ...v, stock: 0 })),
+        };
+        updatedList[pIdx] = zeroed;
+        markChanged(zeroed);
+        return;
+      }
+      const oldMap = oldVarQtyByProdId.get(prodId) || new Map<string, number>();
+      const newMap = newVarQtyByProdId.get(prodId) || new Map<string, number>();
+      let modified = false;
+      const nextVariants = prod.variants!.map((v) => {
+        const delta = roundPurchaseQty(newMap.get(v.id) || 0) - roundPurchaseQty(oldMap.get(v.id) || 0);
+        if (Math.abs(delta) < 0.0001) return v;
+        modified = true;
+        return {
+          ...v,
+          stock: Math.max(0, roundPurchaseQty((Number(v.stock) || 0) + delta)),
+        };
+      });
+      const syncedTotal = computeTotalVariantStock(nextVariants);
+      if (modified || syncedTotal !== prod.stock) {
+        const adjusted: Product = {
+          ...prod,
+          variants: nextVariants,
+          stock: syncedTotal,
+        };
+        updatedList[pIdx] = adjusted;
+        markChanged(adjusted);
+      }
+    });
+
+    // 3b. Apply stock delta (newQty - oldQty) for every non-variant product touched
     const allTouchedProdIds = new Set<string>([
       ...Array.from(oldQtyByProdId.keys()),
       ...Array.from(newQtyByProdId.keys()),
@@ -13697,14 +14283,15 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
     allTouchedProdIds.forEach((prodId) => {
       const oldQty = oldQtyByProdId.get(prodId) || 0;
       const newQty = newQtyByProdId.get(prodId) || 0;
-      const delta = newQty - oldQty;
-      if (delta !== 0) {
+      const delta = roundPurchaseQty(newQty) - roundPurchaseQty(oldQty);
+      if (Math.abs(delta) >= 0.0001) {
         const pIdx = updatedList.findIndex((p) => p.id === prodId);
         if (pIdx >= 0) {
           const prod = updatedList[pIdx];
+          if (prod.tracksInventory === false || productHasVariants(prod)) return;
           const adjustedProd: Product = {
             ...prod,
-            stock: Math.max(0, (Number(prod.stock) || 0) + delta),
+            stock: Math.max(0, roundPurchaseQty((Number(prod.stock) || 0) + delta)),
           };
           updatedList[pIdx] = adjustedProd;
           markChanged(adjustedProd);
@@ -13733,21 +14320,7 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
         : existing.bcvRate || settingsRef.current.bcvRate || 1;
 
     const nextItems = Array.isArray(updates.items)
-      ? updates.items.map((it) => {
-          const qty = Math.max(1, Math.floor(Number(it.quantity) || 1));
-          const unitCost = Math.round(Math.max(0, Number(it.unitCostUSD) || 0) * 10000) / 10000;
-          const salePrice =
-            it.salePriceUSD !== undefined && !isNaN(Number(it.salePriceUSD))
-              ? Math.round(Math.max(0, Number(it.salePriceUSD)) * 10000) / 10000
-              : undefined;
-          return {
-            ...it,
-            quantity: qty,
-            unitCostUSD: unitCost,
-            salePriceUSD: salePrice,
-            totalCostUSD: Math.round(qty * unitCost * 100) / 100,
-          };
-        })
+      ? updates.items.map((it) => normalizePurchaseOrderItemFinancials(it, false))
       : existing.items;
 
     const nextTotalUSD =

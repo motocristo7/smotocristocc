@@ -8,6 +8,7 @@ import {
   PurchasePaymentCurrency,
   PurchaseOrderCurrencyCondition,
   TreasuryAccount,
+  getProductCategories,
 } from '../../types';
 import {
   formatUSD,
@@ -345,7 +346,7 @@ export const PurchaseOrdersView: React.FC = () => {
           p.name.toLowerCase().includes(q) ||
           (p.sku || '').toLowerCase().includes(q) ||
           (p.brand || '').toLowerCase().includes(q) ||
-          (p.category || '').toLowerCase().includes(q)
+          getProductCategories(p).some((c) => c.toLowerCase().includes(q))
       )
       .slice(0, 20);
   }, [products, partSearch]);

@@ -18,6 +18,9 @@ import {
   SaleSplitCondition,
   PaymentCurrencyMode,
   ProductCategory,
+  getProductCategories,
+  doesProductMatchCategory,
+  normalizeProductCategories,
   OpenAccount,
   Sale,
   isSeatCoverSaleItem,
@@ -354,6 +357,7 @@ export const PosView: React.FC = () => {
   const [showQuickRegisterModal, setShowQuickRegisterModal] = useState(false);
   const [quickName, setQuickName] = useState('');
   const [quickCategory, setQuickCategory] = useState<ProductCategory>('Motor');
+  const [quickCategories, setQuickCategories] = useState<ProductCategory[]>(['Motor']);
   const [isAddingQuickCategory, setIsAddingQuickCategory] = useState(false);
   const [newQuickCategoryName, setNewQuickCategoryName] = useState('');
   const [quickPriceUSD, setQuickPriceUSD] = useState<number | ''>('');
@@ -372,6 +376,7 @@ export const PosView: React.FC = () => {
   const [editingProduct, setEditingProduct] = useState<Product | null>(null);
   const [editName, setEditName] = useState('');
   const [editCategory, setEditCategory] = useState<ProductCategory>('Motor');
+  const [editCategories, setEditCategories] = useState<ProductCategory[]>(['Motor']);
   const [isAddingEditCategory, setIsAddingEditCategory] = useState(false);
   const [newEditCategoryName, setNewEditCategoryName] = useState('');
   const [editPriceUSD, setEditPriceUSD] = useState<number | ''>('');
@@ -415,8 +420,10 @@ export const PosView: React.FC = () => {
     while (products.some((p) => (p.sku || '').trim().toLowerCase() === generatedSku.toLowerCase())) {
       generatedSku = `REP-${Math.floor(1000 + Math.random() * 9000)}`;
     }
+    const defaultCat = productCategories[0] || 'Accesorios';
     setQuickName(initialName || productSearch || '');
-    setQuickCategory('Motor');
+    setQuickCategory(defaultCat);
+    setQuickCategories([defaultCat]);
     setIsAddingQuickCategory(false);
     setNewQuickCategoryName('');
     setQuickPriceUSD('');
@@ -437,20 +444,54 @@ export const PosView: React.FC = () => {
     const trimmed = newQuickCategoryName.trim();
     if (!trimmed) return;
     const res = addCategory(trimmed);
-    setQuickCategory(res.category);
+    setQuickCategories((prev) => {
+      const next = normalizeProductCategories([...prev, res.category]);
+      setQuickCategory(next[0] || res.category);
+      return next;
+    });
     setIsAddingQuickCategory(false);
     setNewQuickCategoryName('');
     showToast(`Categoría "${res.category}" seleccionada.`);
+  };
+
+  const handleToggleQuickCategory = (catName: string) => {
+    setQuickCategories((prev) => {
+      const targetLower = catName.trim().toLowerCase();
+      const exists = prev.some((c) => c.trim().toLowerCase() === targetLower);
+      const next = exists
+        ? prev.filter((c) => c.trim().toLowerCase() !== targetLower)
+        : normalizeProductCategories([...prev, catName]);
+      if (next[0]) setQuickCategory(next[0]);
+      return next;
+    });
+    if (quickFormError) setQuickFormError(null);
   };
 
   const handleCreateEditCategory = () => {
     const trimmed = newEditCategoryName.trim();
     if (!trimmed) return;
     const res = addCategory(trimmed);
-    setEditCategory(res.category);
+    setEditCategories((prev) => {
+      const next = normalizeProductCategories([...prev, res.category]);
+      setEditCategory(next[0] || res.category);
+      return next;
+    });
     setIsAddingEditCategory(false);
     setNewEditCategoryName('');
     showToast(`Categoría "${res.category}" seleccionada.`);
+  };
+
+  const handleToggleEditCategory = (catName: string) => {
+    setEditCategories((prev) => {
+      const targetLower = catName.trim().toLowerCase();
+      const exists = prev.some((c) => c.trim().toLowerCase() === targetLower);
+      const next = exists
+        ? prev.filter((c) => c.trim().toLowerCase() !== targetLower)
+        : normalizeProductCategories([...prev, catName]);
+      if (next[0]) setEditCategory(next[0]);
+      return next;
+    });
+    if (editFormError) setEditFormError(null);
   };
 
   const handleSaveQuickProduct = (e: React.FormEvent) => {
@@ -478,12 +519,18 @@ export const PosView: React.FC = () => {
       );
       return;
     }
-    setQuickFormError(null);
 
-    let finalQuickCategory = quickCategory;
+    let finalQuickCategories = normalizeProductCategories(quickCategories);
     if (isAddingQuickCategory && newQuickCategoryName.trim()) {
-      finalQuickCategory = addCategory(newQuickCategoryName).category;
+      const addedCat = addCategory(newQuickCategoryName).category;
+      finalQuickCategories = normalizeProductCategories([...finalQuickCategories, addedCat]);
     }
+    if (finalQuickCategories.length === 0) {
+      setQuickFormError('Selecciona al menos una categoría para el repuesto.');
+      return;
+    }
+    setQuickFormError(null);
+    const finalQuickCategory = finalQuickCategories[0];
 
     let targetProduct: Product;
 
@@ -492,6 +539,7 @@ export const PosView: React.FC = () => {
         sku: finalSku,
         name: quickName.trim(),
         category: finalQuickCategory,
+        categories: finalQuickCategories,
         description: quickCompatibility.trim() ? `Compatibilidad: ${quickCompatibility.trim()}` : '',
         costPrice: quickCostUSD !== '' ? Number(quickCostUSD) : 0,
         salePrice: priceNum,
@@ -510,6 +558,7 @@ export const PosView: React.FC = () => {
         sku: finalSku,
         name: quickName.trim(),
         category: finalQuickCategory,
+        categories: finalQuickCategories,
         description: quickCompatibility.trim() ? `Compatibilidad: ${quickCompatibility.trim()}` : '',
         costPrice: quickCostUSD !== '' ? Number(quickCostUSD) : 0,
         salePrice: priceNum,
@@ -542,10 +591,12 @@ export const PosView: React.FC = () => {
 
   const handleOpenEditProduct = (product: Product, e?: React.MouseEvent) => {
     if (e) e.stopPropagation();
+    const currentCats = getProductCategories(product);
     setEditingProduct(product);
     setEditFormError(null);
     setEditName(product.name);
-    setEditCategory(product.category);
+    setEditCategory(currentCats[0] || product.category);
+    setEditCategories(currentCats);
     setIsAddingEditCategory(false);
     setNewEditCategoryName('');
     // Verificar si el carrito tiene un precio unitario modificado
@@ -591,16 +642,22 @@ export const PosView: React.FC = () => {
         return;
       }
     }
-    setEditFormError(null);
-
-    let finalEditCategory = editCategory;
+    let finalEditCategories = normalizeProductCategories(editCategories);
     if (isAddingEditCategory && newEditCategoryName.trim()) {
-      finalEditCategory = addCategory(newEditCategoryName).category;
+      const addedCat = addCategory(newEditCategoryName).category;
+      finalEditCategories = normalizeProductCategories([...finalEditCategories, addedCat]);
     }
+    if (finalEditCategories.length === 0) {
+      setEditFormError('Selecciona al menos una categoría para el repuesto.');
+      return;
+    }
+    setEditFormError(null);
+    const finalEditCategory = finalEditCategories[0];
 
     const updates: Partial<Product> = {
       name: editName.trim(),
       category: finalEditCategory,
+      categories: finalEditCategories,
       ...(hasVars
         ? {}
         : {
@@ -647,7 +704,7 @@ export const PosView: React.FC = () => {
   // Filter products for POS (sorted alphabetically A-Z)
   const filteredProducts = useMemo(() => {
     const filtered = products.filter((prod) => {
-      if (selectedCategory !== 'all' && prod.category !== selectedCategory) return false;
+      if (selectedCategory !== 'all' && !doesProductMatchCategory(prod, selectedCategory)) return false;
       if (!productSearch.trim()) return true;
       const q = productSearch.toLowerCase();
       return (
@@ -658,6 +715,7 @@ export const PosView: React.FC = () => {
         (prod.warehouseLocation && prod.warehouseLocation.toLowerCase().includes(q)) ||
         prod.brand.toLowerCase().includes(q) ||
         prod.compatibility.toLowerCase().includes(q) ||
+        getProductCategories(prod).some((c) => c.toLowerCase().includes(q)) ||
         doesProductVariantMatchQuery(prod, q)
       );
     });
@@ -5396,25 +5454,27 @@ export const PosView: React.FC = () => {
                       </button>
                     </div>
                   ) : (
-                    <select
-                      value={quickCategory}
-                      onChange={(e) => {
-                        if (e.target.value === '__ADD_NEW__') {
-                          setIsAddingQuickCategory(true);
-                          setNewQuickCategoryName('');
-                        } else {
-                          setQuickCategory(e.target.value as ProductCategory);
-                        }
-                      }}
-                      className="w-full text-xs p-2.5 rounded-lg border border-slate-300 bg-slate-50 font-medium"
-                    >
-                      {productCategories.map((cat) => (
-                        <option key={cat} value={cat}>
-                          {cat}
-                        </option>
-                      ))}
-                      <option value="__ADD_NEW__">+ Agregar nueva categoría...</option>
-                    </select>
+                    <div className="flex flex-wrap gap-1.5 p-2 rounded-lg border border-slate-200 bg-slate-50 max-h-28 overflow-y-auto">
+                      {productCategories.map((cat) => {
+                        const isChecked = quickCategories.some(
+                          (c) => c.trim().toLowerCase() === cat.trim().toLowerCase()
+                        );
+                        return (
+                          <button
+                            key={cat}
+                            type="button"
+                            onClick={() => handleToggleQuickCategory(cat)}
+                            className={`px-2 py-1 rounded-md border text-[11px] transition-colors cursor-pointer ${
+                              isChecked
+                                ? 'bg-indigo-600 border-indigo-700 text-white font-bold'
+                                : 'bg-white border-slate-200 text-slate-700 hover:border-indigo-300'
+                            }`}
+                          >
+                            {isChecked ? `✓ ${cat}` : `+ ${cat}`}
+                          </button>
+                        );
+                      })}
+                    </div>
                   )}
                 </div>
                 <div>
@@ -5729,25 +5789,27 @@ export const PosView: React.FC = () => {
                       </button>
                     </div>
                   ) : (
-                    <select
-                      value={editCategory}
-                      onChange={(e) => {
-                        if (e.target.value === '__ADD_NEW__') {
-                          setIsAddingEditCategory(true);
-                          setNewEditCategoryName('');
-                        } else {
-                          setEditCategory(e.target.value as ProductCategory);
-                        }
-                      }}
-                      className="w-full text-xs p-2.5 rounded-lg border border-slate-300 bg-slate-50 font-medium"
-                    >
-                      {productCategories.map((cat) => (
-                        <option key={cat} value={cat}>
-                          {cat}
-                        </option>
-                      ))}
-                      <option value="__ADD_NEW__">+ Agregar nueva categoría...</option>
-                    </select>
+                    <div className="flex flex-wrap gap-1.5 p-2 rounded-lg border border-slate-200 bg-slate-50 max-h-28 overflow-y-auto">
+                      {productCategories.map((cat) => {
+                        const isChecked = editCategories.some(
+                          (c) => c.trim().toLowerCase() === cat.trim().toLowerCase()
+                        );
+                        return (
+                          <button
+                            key={cat}
+                            type="button"
+                            onClick={() => handleToggleEditCategory(cat)}
+                            className={`px-2 py-1 rounded-md border text-[11px] transition-colors cursor-pointer ${
+                              isChecked
+                                ? 'bg-indigo-600 border-indigo-700 text-white font-bold'
+                                : 'bg-white border-slate-200 text-slate-700 hover:border-indigo-300'
+                            }`}
+                          >
+                            {isChecked ? `✓ ${cat}` : `+ ${cat}`}
+                          </button>
+                        );
+                      })}
+                    </div>
                   )}
                 </div>
                 <div>

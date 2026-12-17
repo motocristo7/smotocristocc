@@ -310,6 +310,9 @@ export function sanitizeProductForPublic(product: Product): Product {
     sku: product.sku,
     name: product.name,
     category: product.category,
+    ...(Array.isArray(product.categories) && product.categories.length > 0
+      ? { categories: product.categories }
+      : {}),
     description: product.description,
     costPrice: 0, // Campo interno oculto en catálogo público
     salePrice: product.salePrice, // Precio comercial BCV (USD BCV para conversión oficial BCV)
@@ -370,6 +373,9 @@ export function serializePublicProductForApi(product: Record<string, any>, bcvRa
     sku: product.sku,
     name: product.name,
     category: product.category,
+    ...(Array.isArray(product.categories) && product.categories.length > 0
+      ? { categories: product.categories }
+      : {}),
     description: product.description || '',
     salePrice: safeSalePrice,
     ...(safeBcv > 0 ? { salePriceBsBcv: round2(safeSalePrice * safeBcv) } : {}),

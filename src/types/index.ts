@@ -153,6 +153,55 @@ export const DEFAULT_PRODUCT_CATEGORIES: DefaultProductCategory[] = [
 
 export type ProductCategory = DefaultProductCategory | (string & {});
 
+export function normalizeProductCategories(
+  categoriesList?: Array<string | undefined | null>,
+  fallbackPrimary?: string | null
+): ProductCategory[] {
+  const result: ProductCategory[] = [];
+  const seenLower = new Set<string>();
+
+  const pushClean = (raw?: string | null) => {
+    const cleaned = (raw || '').trim().replace(/\s+/g, ' ');
+    if (!cleaned) return;
+    const key = cleaned.toLowerCase();
+    if (seenLower.has(key)) return;
+    seenLower.add(key);
+    result.push(cleaned);
+  };
+
+  if (Array.isArray(categoriesList)) {
+    categoriesList.forEach(pushClean);
+  }
+  if (result.length === 0 && fallbackPrimary) {
+    pushClean(fallbackPrimary);
+  }
+  return result;
+}
+
+export function getProductCategories(
+  product?: Pick<Product, 'category' | 'categories'> | null
+): ProductCategory[] {
+  if (!product) return [];
+  const hasExplicitList = Array.isArray(product.categories) && product.categories.length > 0;
+  const resolved = normalizeProductCategories(
+    hasExplicitList ? product.categories : [product.category],
+    product.category
+  );
+  return resolved.length > 0 ? resolved : ['Accesorios'];
+}
+
+export function doesProductMatchCategory(
+  product: Pick<Product, 'category' | 'categories'>,
+  targetCategory: string
+): boolean {
+  const targetNorm = (targetCategory || '').trim().replace(/\s+/g, ' ').toLowerCase();
+  if (!targetNorm) return false;
+  if (targetNorm === 'all') return true;
+  return getProductCategories(product).some(
+    (c) => c.trim().replace(/\s+/g, ' ').toLowerCase() === targetNorm
+  );
+}
+
 export const DEFAULT_MOTORCYCLE_MODEL_CATEGORIES: string[] = [
   'Supershadow 250 / Virago XV250',
   'MD Gavilán / Halcón (CBF150)',
@@ -296,6 +345,7 @@ export interface Product {
   sku: string;
   name: string;
   category: ProductCategory;
+  categories?: ProductCategory[]; // Múltiples categorías asignadas al artículo (la primera coincide con `category`)
   description: string;
   costPrice: number; // Costo base en USD (nominal BCV si origen es BS_BCV, o directo en divisas si DIVISAS)
   costCurrencyOrigin?: ProductCostOrigin; // 'DIVISAS' (USD/USDT) | 'BS_BCV' (cotizado en Bs a tasa BCV)
@@ -1255,6 +1305,7 @@ export interface BusinessSettings {
   invoiceDisclaimer: string;
   warrantyPolicy: string;
   customCategories?: string[];
+  hiddenDefaultCategories?: string[];
   customModelCategories?: string[];
   hiddenDefaultModelCategories?: string[];
   customExpenseCategories?: string[];

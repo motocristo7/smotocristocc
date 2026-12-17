@@ -5,6 +5,8 @@ import {
   ProductVariant,
   ProductCategory,
   DEFAULT_PRODUCT_CATEGORIES,
+  getProductCategories,
+  doesProductMatchCategory,
   productTracksInventory,
   DEFAULT_PRODUCTION_TIME_LABEL,
   DEFAULT_PRODUCTION_TIME_NOTE,
@@ -369,7 +371,7 @@ export const Storefront: React.FC<StorefrontProps> = ({ onOpenCart }) => {
   const categories: ProductCategory[] = useMemo(() => {
     const defaultSet = new Set<string>(DEFAULT_PRODUCT_CATEGORIES);
     return allCategories.filter(
-      (cat) => defaultSet.has(cat) || onlineProducts.some((p) => p.category === cat)
+      (cat) => defaultSet.has(cat) || onlineProducts.some((p) => doesProductMatchCategory(p, cat))
     );
   }, [allCategories, onlineProducts]);
 
@@ -382,14 +384,14 @@ export const Storefront: React.FC<StorefrontProps> = ({ onOpenCart }) => {
   // Products filtered only by selected spare-part category (used for live model-category counts)
   const productsByPartCategory = useMemo(() => {
     if (selectedCategory === 'all') return onlineProducts;
-    return onlineProducts.filter((p) => p.category === selectedCategory);
+    return onlineProducts.filter((p) => doesProductMatchCategory(p, selectedCategory));
   }, [onlineProducts, selectedCategory]);
 
   const filteredProducts = useMemo(() => {
     const filtered = onlineProducts.filter((product) => {
       if (productTracksInventory(product) && getVariantOrProductStock(product) <= 0) return false;
 
-      if (selectedCategory !== 'all' && product.category !== selectedCategory) {
+      if (selectedCategory !== 'all' && !doesProductMatchCategory(product, selectedCategory)) {
         return false;
       }
 
@@ -406,6 +408,9 @@ export const Storefront: React.FC<StorefrontProps> = ({ onOpenCart }) => {
 
       if (searchTerm.trim()) {
         const query = searchTerm.toLowerCase();
+        const catMatch = getProductCategories(product).some((c) =>
+          c.toLowerCase().includes(query)
+        );
         const modelMatch = Array.isArray(product.modelCategories)
           ? product.modelCategories.some((m) => m.toLowerCase().includes(query))
           : false;
@@ -415,6 +420,7 @@ export const Storefront: React.FC<StorefrontProps> = ({ onOpenCart }) => {
           product.sku.toLowerCase().includes(query) ||
           product.brand.toLowerCase().includes(query) ||
           product.compatibility.toLowerCase().includes(query) ||
+          catMatch ||
           modelMatch ||
           doesProductVariantMatchQuery(product, query)
         );
@@ -924,7 +930,9 @@ export const Storefront: React.FC<StorefrontProps> = ({ onOpenCart }) => {
                 Todos <span className="font-mono tabular-nums opacity-80">({productsByModel.length})</span>
               </button>
               {categories.map((cat) => {
-                const count = productsByModel.filter((p) => p.category === cat).length;
+                const count = productsByModel.filter((p) =>
+                  doesProductMatchCategory(p, cat)
+                ).length;
                 const isSelected = selectedCategory === cat;
                 return (
                   <button
@@ -1680,7 +1688,7 @@ export const Storefront: React.FC<StorefrontProps> = ({ onOpenCart }) => {
                 <div className="flex flex-wrap items-center gap-1.5 text-xs font-semibold text-amber-600 uppercase">
                   <span>{selectedProduct.brand}</span>
                   <span>·</span>
-                  <span>{selectedProduct.category}</span>
+                  <span>{getProductCategories(selectedProduct).join(' · ')}</span>
                   <span>·</span>
                   <span className="font-mono">
                     {(() => {

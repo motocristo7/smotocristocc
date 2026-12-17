@@ -29,6 +29,8 @@ import {
   UserRole,
   ProductCategory,
   DEFAULT_PRODUCT_CATEGORIES,
+  getProductCategories,
+  normalizeProductCategories,
   DEFAULT_MOTORCYCLE_MODEL_CATEGORIES,
   Technician,
   ServiceCommission,
@@ -384,6 +386,13 @@ interface AppContextType {
   onlineProducts: Product[]; // ONLY products with stock > 0
   categories: ProductCategory[];
   addCategory: (categoryName: string) => { added: boolean; category: ProductCategory };
+  renameCategory: (oldName: string, newName: string) => { updated: boolean; category: ProductCategory };
+  deleteCategory: (categoryName: string) => void;
+  assignCategoryToProducts: (
+    productIds: string[],
+    category: ProductCategory,
+    mode?: 'add' | 'remove'
+  ) => void;
   modelCategories: string[];
   addModelCategory: (modelName: string) => { added: boolean; modelCategory: string };
   renameModelCategory: (oldName: string, newName: string) => { updated: boolean; modelCategory: string };
@@ -3378,6 +3387,12 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
                   ...(Array.isArray(prev.customCategories) ? prev.customCategories : []),
                 ])
               );
+              const mergedHiddenDefaultCategories = Array.from(
+                new Set([
+                  ...(Array.isArray(serverDb.settings.hiddenDefaultCategories) ? serverDb.settings.hiddenDefaultCategories : []),
+                  ...(Array.isArray(prev.hiddenDefaultCategories) ? prev.hiddenDefaultCategories : []),
+                ])
+              );
               const mergedCustomModels = Array.from(
                 new Set([
                   ...(Array.isArray(serverDb.settings.customModelCategories) ? serverDb.settings.customModelCategories : []),
@@ -3423,6 +3438,7 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
               const baseNextSettings: BusinessSettings = {
                 ...serverDb.settings,
                 ...(mergedCustom.length > 0 ? { customCategories: mergedCustom } : {}),
+                ...(mergedHiddenDefaultCategories.length > 0 ? { hiddenDefaultCategories: mergedHiddenDefaultCategories } : {}),
                 ...(mergedCustomModels.length > 0 ? { customModelCategories: mergedCustomModels } : {}),
                 ...(mergedHiddenDefaultModels.length > 0 ? { hiddenDefaultModelCategories: mergedHiddenDefaultModels } : {}),
                 ...(mergedCustomExpenses.length > 0 ? { customExpenseCategories: mergedCustomExpenses } : {}),
@@ -4184,6 +4200,15 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
                 ? prev.customCategories
                 : [];
               const mergedCustom = Array.from(new Set([...remoteCustom, ...localCustom]));
+              const remoteHiddenCategories = Array.isArray(firestoreSettings.hiddenDefaultCategories)
+                ? firestoreSettings.hiddenDefaultCategories
+                : [];
+              const localHiddenCategories = Array.isArray(prev.hiddenDefaultCategories)
+                ? prev.hiddenDefaultCategories
+                : [];
+              const mergedHiddenCategories = Array.from(
+                new Set([...remoteHiddenCategories, ...localHiddenCategories])
+              );
               const remoteCustomModels = Array.isArray(firestoreSettings.customModelCategories)
                 ? firestoreSettings.customModelCategories
                 : [];
@@ -4252,6 +4277,9 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
               const baseNextSettings: BusinessSettings = {
                 ...firestoreSettings,
                 ...(mergedCustom.length > 0 ? { customCategories: mergedCustom } : {}),
+                ...(mergedHiddenCategories.length > 0
+                  ? { hiddenDefaultCategories: mergedHiddenCategories }
+                  : {}),
                 ...(mergedCustomModels.length > 0
                   ? { customModelCategories: mergedCustomModels }
                   : {}),
@@ -6128,33 +6156,42 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
     [settings.bcvRate, settings.usdtRate]
   );
 
-  // Combined product categories: defaults + saved custom categories + any categories on existing products
+  // Combined product categories: defaults (unless hidden/renamed) + saved custom categories + categories on existing products
   const categories = useMemo<ProductCategory[]>(() => {
     const result: ProductCategory[] = [];
     const seenLower = new Set<string>();
+    const hiddenLower = new Set<string>(
+      (Array.isArray(settings.hiddenDefaultCategories)
+        ? settings.hiddenDefaultCategories
+        : []
+      ).map((c) => c.trim().toLowerCase())
+    );
 
-    const registerCategory = (cat?: string) => {
+    const registerCategory = (cat?: string, skipIfHidden = false) => {
       const cleaned = (cat || '').trim().replace(/\s+/g, ' ');
       if (!cleaned) return;
       const key = cleaned.toLowerCase();
+      if (skipIfHidden && hiddenLower.has(key)) return;
       if (seenLower.has(key)) return;
       seenLower.add(key);
       result.push(cleaned);
     };
 
-    DEFAULT_PRODUCT_CATEGORIES.forEach(registerCategory);
+    DEFAULT_PRODUCT_CATEGORIES.forEach((c) => registerCategory(c, true));
     if (Array.isArray(settings.customCategories)) {
-      settings.customCategories.forEach(registerCategory);
+      settings.customCategories.forEach((c) => registerCategory(c, false));
     }
-    products.forEach((p) => registerCategory(p.category));
+    products.forEach((p) => {
+      getProductCategories(p).forEach((c) => registerCategory(c, false));
+    });
 
     return result;
-  }, [settings.customCategories, products]);
+  }, [settings.customCategories, settings.hiddenDefaultCategories, products]);
 
   const addCategory = (categoryName: string): { added: boolean; category: ProductCategory } => {
     const cleaned = categoryName.trim().replace(/\s+/g, ' ');
     if (!cleaned) {
-      return { added: false, category: 'Accesorios' };
+      return { added: false, category: categories[0] || 'Accesorios' };
     }
 
     const existing = categories.find(
@@ -6164,20 +6201,36 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
       return { added: false, category: existing };
     }
 
+    const cleanedLower = cleaned.toLowerCase();
+    const matchedDefault = DEFAULT_PRODUCT_CATEGORIES.find(
+      (d) => d.trim().toLowerCase() === cleanedLower
+    );
     const formatted =
-      cleaned === cleaned.toLowerCase()
+      matchedDefault ||
+      (cleaned === cleaned.toLowerCase()
         ? cleaned.charAt(0).toUpperCase() + cleaned.slice(1)
-        : cleaned;
+        : cleaned);
 
     setSettings((prev) => {
       const prevCustom = Array.isArray(prev.customCategories) ? prev.customCategories : [];
-      if (prevCustom.some((c) => c.trim().toLowerCase() === formatted.toLowerCase())) {
-        return prev;
-      }
+      const prevHidden = Array.isArray(prev.hiddenDefaultCategories)
+        ? prev.hiddenDefaultCategories
+        : [];
+      const nextHidden = prevHidden.filter(
+        (h) => h.trim().toLowerCase() !== formatted.toLowerCase()
+      );
+      const nextCustom = matchedDefault
+        ? prevCustom
+        : prevCustom.some((c) => c.trim().toLowerCase() === formatted.toLowerCase())
+          ? prevCustom
+          : [...prevCustom, formatted];
+
       const updated: BusinessSettings = {
         ...prev,
-        customCategories: [...prevCustom, formatted],
+        customCategories: nextCustom,
+        hiddenDefaultCategories: nextHidden,
       };
+      settingsRef.current = updated;
       try {
         safeSetStorageItem(STORAGE_KEYS.SETTINGS, JSON.stringify(updated));
       } catch {}
@@ -6188,6 +6241,208 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
     });
 
     return { added: true, category: formatted };
+  };
+
+  const renameCategory = (
+    oldName: string,
+    newName: string
+  ): { updated: boolean; category: ProductCategory } => {
+    const oldClean = oldName.trim().replace(/\s+/g, ' ');
+    const newRaw = newName.trim().replace(/\s+/g, ' ');
+    if (!oldClean || !newRaw) {
+      return { updated: false, category: oldClean };
+    }
+    const newClean =
+      newRaw === newRaw.toLowerCase()
+        ? newRaw.charAt(0).toUpperCase() + newRaw.slice(1)
+        : newRaw;
+
+    if (oldClean === newClean) {
+      return { updated: false, category: oldClean };
+    }
+
+    const oldLower = oldClean.toLowerCase();
+    const newLower = newClean.toLowerCase();
+    const isOldDefault = DEFAULT_PRODUCT_CATEGORIES.some(
+      (d) => d.trim().toLowerCase() === oldLower
+    );
+    const matchedNewDefault = DEFAULT_PRODUCT_CATEGORIES.find(
+      (d) => d.trim().toLowerCase() === newLower
+    );
+    const finalNewName = matchedNewDefault && newClean === matchedNewDefault ? matchedNewDefault : newClean;
+    const isExactDefaultMatch = Boolean(matchedNewDefault && finalNewName === matchedNewDefault);
+
+    setSettings((prev) => {
+      const prevCustom = Array.isArray(prev.customCategories) ? prev.customCategories : [];
+      const prevHidden = Array.isArray(prev.hiddenDefaultCategories)
+        ? prev.hiddenDefaultCategories
+        : [];
+
+      let nextHidden = prevHidden.filter((h) => h.trim().toLowerCase() !== newLower);
+      if (isOldDefault && oldLower !== newLower && !nextHidden.some((h) => h.trim().toLowerCase() === oldLower)) {
+        nextHidden = [...nextHidden, oldClean];
+      }
+      if (matchedNewDefault && !isExactDefaultMatch && !nextHidden.some((h) => h.trim().toLowerCase() === newLower)) {
+        nextHidden = [...nextHidden, matchedNewDefault];
+      }
+
+      const withoutOld = prevCustom.filter((c) => c.trim().toLowerCase() !== oldLower);
+      const nextCustom =
+        isExactDefaultMatch || withoutOld.some((c) => c.trim().toLowerCase() === newLower)
+          ? withoutOld
+          : [...withoutOld, finalNewName];
+
+      const updated: BusinessSettings = {
+        ...prev,
+        customCategories: nextCustom,
+        hiddenDefaultCategories: nextHidden,
+      };
+      settingsRef.current = updated;
+      try {
+        safeSetStorageItem(STORAGE_KEYS.SETTINGS, JSON.stringify(updated));
+      } catch {}
+      syncSettingsToFirestore(updated).catch((err) =>
+        console.warn('Firestore category rename sync error:', err)
+      );
+      return updated;
+    });
+
+    setProducts((prev) => {
+      const touched: Product[] = [];
+      const next = prev.map((p) => {
+        const currentCats = getProductCategories(p);
+        const hasOld = currentCats.some((c) => c.trim().toLowerCase() === oldLower);
+        if (!hasOld) return p;
+        const replaced = normalizeProductCategories(
+          currentCats.map((c) => (c.trim().toLowerCase() === oldLower ? finalNewName : c))
+        );
+        const updatedProduct: Product = {
+          ...p,
+          category: replaced[0] || finalNewName,
+          categories: replaced.length > 0 ? replaced : [finalNewName],
+        };
+        touched.push(updatedProduct);
+        return updatedProduct;
+      });
+      productsRef.current = next;
+      if (touched.length > 0) {
+        try {
+          idbSet(IDB_CACHE_KEYS.PRODUCTS, next).catch(() => {});
+        } catch {}
+        touched.forEach((p) => syncProductToFirestore(p).catch(() => {}));
+      }
+      return next;
+    });
+
+    return { updated: true, category: finalNewName };
+  };
+
+  const deleteCategory = (categoryName: string) => {
+    const cleaned = categoryName.trim().replace(/\s+/g, ' ');
+    if (!cleaned) return;
+    const targetLower = cleaned.toLowerCase();
+    const isDefault = DEFAULT_PRODUCT_CATEGORIES.some(
+      (d) => d.trim().toLowerCase() === targetLower
+    );
+    const fallbackCategory =
+      categories.find((c) => c.trim().toLowerCase() !== targetLower) || 'General';
+
+    setSettings((prev) => {
+      const prevCustom = Array.isArray(prev.customCategories) ? prev.customCategories : [];
+      const prevHidden = Array.isArray(prev.hiddenDefaultCategories)
+        ? prev.hiddenDefaultCategories
+        : [];
+
+      const nextCustom = prevCustom.filter((c) => c.trim().toLowerCase() !== targetLower);
+      const nextHidden =
+        isDefault && !prevHidden.some((h) => h.trim().toLowerCase() === targetLower)
+          ? [...prevHidden, cleaned]
+          : prevHidden;
+
+      const updated: BusinessSettings = {
+        ...prev,
+        customCategories: nextCustom,
+        hiddenDefaultCategories: nextHidden,
+      };
+      settingsRef.current = updated;
+      try {
+        safeSetStorageItem(STORAGE_KEYS.SETTINGS, JSON.stringify(updated));
+      } catch {}
+      syncSettingsToFirestore(updated).catch((err) =>
+        console.warn('Firestore category delete sync error:', err)
+      );
+      return updated;
+    });
+
+    setProducts((prev) => {
+      const touched: Product[] = [];
+      const next = prev.map((p) => {
+        const currentCats = getProductCategories(p);
+        if (!currentCats.some((c) => c.trim().toLowerCase() === targetLower)) return p;
+        const filtered = currentCats.filter((c) => c.trim().toLowerCase() !== targetLower);
+        const resolved = filtered.length > 0 ? filtered : [fallbackCategory];
+        const updatedProduct: Product = {
+          ...p,
+          category: resolved[0],
+          categories: resolved,
+        };
+        touched.push(updatedProduct);
+        return updatedProduct;
+      });
+      productsRef.current = next;
+      if (touched.length > 0) {
+        try {
+          idbSet(IDB_CACHE_KEYS.PRODUCTS, next).catch(() => {});
+        } catch {}
+        touched.forEach((p) => syncProductToFirestore(p).catch(() => {}));
+      }
+      return next;
+    });
+  };
+
+  const assignCategoryToProducts = (
+    productIds: string[],
+    category: ProductCategory,
+    mode: 'add' | 'remove' = 'add'
+  ) => {
+    const cleaned = category.trim().replace(/\s+/g, ' ');
+    if (!cleaned || productIds.length === 0) return;
+    const idSet = new Set(productIds);
+    const targetLower = cleaned.toLowerCase();
+
+    const finalCategory = mode === 'add' ? addCategory(cleaned).category : cleaned;
+
+    setProducts((prev) => {
+      const touched: Product[] = [];
+      const next = prev.map((p) => {
+        if (!idSet.has(p.id)) return p;
+        const current = getProductCategories(p);
+        let nextCats: ProductCategory[];
+        if (mode === 'remove') {
+          if (current.length <= 1) return p;
+          nextCats = current.filter((c) => c.trim().toLowerCase() !== targetLower);
+          if (nextCats.length === current.length || nextCats.length === 0) return p;
+        } else {
+          if (current.some((c) => c.trim().toLowerCase() === targetLower)) return p;
+          nextCats = normalizeProductCategories([...current, finalCategory]);
+        }
+        const updatedProduct: Product = {
+          ...p,
+          category: nextCats[0],
+          categories: nextCats,
+        };
+        touched.push(updatedProduct);
+        return updatedProduct;
+      });
+      productsRef.current = next;
+      if (touched.length > 0) {
+        try {
+          idbSet(IDB_CACHE_KEYS.PRODUCTS, next).catch(() => {});
+        } catch {}
+        touched.forEach((p) => syncProductToFirestore(p).catch(() => {}));
+      }
+      return next;
+    });
   };
 
   // Categorías de Modelos de Motos Especializados (predefinidos + personalizados + presentes en productos)
@@ -6863,8 +7118,17 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
       ? computeTotalVariantStock(normalizedVariants)
       : Math.max(0, Number(productData.stock) || 0);
 
+    const resolvedCategories = normalizeProductCategories(
+      productData.categories,
+      productData.category || 'Accesorios'
+    );
+    const finalCategories =
+      resolvedCategories.length > 0 ? resolvedCategories : (['Accesorios'] as ProductCategory[]);
+
     const newProduct: Product = {
       ...productData,
+      category: finalCategories[0],
+      categories: finalCategories,
       sku: (productData.sku || '').trim(),
       warehouseLocation: productData.warehouseLocation?.trim() || undefined,
       weight: cleanAddWeight,
@@ -6940,9 +7204,31 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
       ? Math.max(0, Number(updates.stock) || 0)
       : existing.stock;
 
+    let resolvedCategories: ProductCategory[];
+    if (updates.categories !== undefined) {
+      const normalized = normalizeProductCategories(
+        updates.categories,
+        updates.category || existing.category
+      );
+      resolvedCategories =
+        normalized.length > 0 ? normalized : getProductCategories(existing);
+    } else if (updates.category !== undefined) {
+      const nextPrimary = updates.category.trim().replace(/\s+/g, ' ') || existing.category;
+      const prevLower = (existing.category || '').trim().toLowerCase();
+      const nextLower = nextPrimary.toLowerCase();
+      const others = getProductCategories(existing).filter(
+        (c) => c.trim().toLowerCase() !== prevLower && c.trim().toLowerCase() !== nextLower
+      );
+      resolvedCategories = normalizeProductCategories([nextPrimary, ...others]);
+    } else {
+      resolvedCategories = getProductCategories(existing);
+    }
+
     const updated: Product = {
       ...existing,
       ...updates,
+      category: resolvedCategories[0] || existing.category,
+      categories: resolvedCategories,
       ...(updates.warehouseLocation !== undefined
         ? { warehouseLocation: updates.warehouseLocation.trim() || undefined }
         : {}),
@@ -7077,10 +7363,22 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
 
         if (existingIndex >= 0) {
           const existing = updatedList[existingIndex];
+          const importedCats =
+            Array.isArray(item.categories) && item.categories.length > 0
+              ? item.categories
+              : item.category
+              ? [item.category]
+              : undefined;
+          const resolvedCats = importedCats
+            ? normalizeProductCategories(importedCats, item.category || existing.category)
+            : getProductCategories(existing);
+          const finalCats =
+            resolvedCats.length > 0 ? resolvedCats : getProductCategories(existing);
           const updatedProd: Product = {
             ...existing,
             name: item.name ? item.name.trim() : existing.name,
-            category: item.category || existing.category,
+            category: finalCats[0] || existing.category,
+            categories: finalCats,
             description: item.description !== undefined ? item.description : existing.description,
             costPrice: typeof item.costPrice === 'number' && !isNaN(item.costPrice) ? Math.max(0, item.costPrice) : existing.costPrice,
             salePrice: typeof item.salePrice === 'number' && !isNaN(item.salePrice) ? Math.max(0, item.salePrice) : existing.salePrice,
@@ -7114,11 +7412,18 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
             typeof item.weight === 'number' && Number.isFinite(item.weight) && item.weight > 0
               ? Math.round(item.weight * 1000) / 1000
               : undefined;
+          const resolvedNewCats = normalizeProductCategories(
+            item.categories,
+            item.category || 'Accesorios'
+          );
+          const finalNewCats =
+            resolvedNewCats.length > 0 ? resolvedNewCats : (['Accesorios'] as ProductCategory[]);
           const newProd: Product = {
             id: item.id || `prod-bulk-${timestamp}-${index}`,
             sku: item.sku?.trim() || `SKU-${timestamp.toString().slice(-4)}${index}`,
             name: item.name ? item.name.trim() : 'Repuesto Sin Nombre',
-            category: item.category || 'Accesorios',
+            category: finalNewCats[0],
+            categories: finalNewCats,
             description: item.description || '',
             costPrice: typeof item.costPrice === 'number' && !isNaN(item.costPrice) ? Math.max(0, item.costPrice) : 0,
             salePrice: typeof item.salePrice === 'number' && !isNaN(item.salePrice) ? Math.max(0, item.salePrice) : 0,
@@ -21253,6 +21558,9 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
         onlineProducts,
         categories,
         addCategory,
+        renameCategory,
+        deleteCategory,
+        assignCategoryToProducts,
         modelCategories,
         addModelCategory,
         renameModelCategory,

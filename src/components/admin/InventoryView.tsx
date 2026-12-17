@@ -3,6 +3,9 @@ import { useApp } from '../../context/AppContext';
 import {
   Product,
   ProductCategory,
+  getProductCategories,
+  doesProductMatchCategory,
+  normalizeProductCategories,
   ProductVariant,
   WholesaleDiscountTier,
   productTracksInventory,
@@ -59,6 +62,7 @@ import {
   Layers,
   Palette,
   Copy,
+  Tag,
 } from 'lucide-react';
 import {
   normalizeImageUrl,
@@ -109,6 +113,9 @@ export const InventoryView: React.FC = () => {
     products,
     categories,
     addCategory,
+    renameCategory,
+    deleteCategory,
+    assignCategoryToProducts,
     modelCategories,
     addModelCategory,
     renameModelCategory,
@@ -143,6 +150,12 @@ export const InventoryView: React.FC = () => {
   const [copiedLinkProductId, setCopiedLinkProductId] = useState<string | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
 
+  const [isManageCategoriesModalOpen, setIsManageCategoriesModalOpen] = useState(false);
+  const [newCategoryManagerInput, setNewCategoryManagerInput] = useState('');
+  const [editingCategoryName, setEditingCategoryName] = useState<string | null>(null);
+  const [editingCategoryDraft, setEditingCategoryDraft] = useState('');
+  const [batchCategoryTarget, setBatchCategoryTarget] = useState<string>('');
+
   const [isManageModelsModalOpen, setIsManageModelsModalOpen] = useState(false);
   const [newModelCategoryInput, setNewModelCategoryInput] = useState('');
   const [editingModelName, setEditingModelName] = useState<string | null>(null);
@@ -175,6 +188,7 @@ export const InventoryView: React.FC = () => {
     barcode: '',
     name: '',
     category: 'Frenos' as ProductCategory,
+    categories: ['Frenos'] as ProductCategory[],
     description: '',
     costPrice: 0, // Costo único en divisas ($ USD)
     salePrice: 0, // Precio de Venta en Dólares a Tasa BCV (visible en Tienda Online y Facturas)
@@ -231,7 +245,7 @@ export const InventoryView: React.FC = () => {
 
   const filteredProducts = useMemo(() => {
     const filtered = products.filter((p) => {
-      if (selectedCategory !== 'all' && p.category !== selectedCategory) return false;
+      if (selectedCategory !== 'all' && !doesProductMatchCategory(p, selectedCategory)) return false;
       if (
         selectedModelCategory !== 'all' &&
         !doesProductMatchModelCategory(p, selectedModelCategory)
@@ -247,6 +261,7 @@ export const InventoryView: React.FC = () => {
 
       if (searchTerm.trim()) {
         const q = searchTerm.toLowerCase();
+        const catMatch = getProductCategories(p).some((c) => c.toLowerCase().includes(q));
         const modelMatch = Array.isArray(p.modelCategories)
           ? p.modelCategories.some((m) => m.toLowerCase().includes(q))
           : false;
@@ -258,6 +273,7 @@ export const InventoryView: React.FC = () => {
           (p.warehouseLocation && p.warehouseLocation.toLowerCase().includes(q)) ||
           p.brand.toLowerCase().includes(q) ||
           p.compatibility.toLowerCase().includes(q) ||
+          catMatch ||
           modelMatch ||
           doesProductVariantMatchQuery(p, q)
         );
@@ -297,6 +313,7 @@ export const InventoryView: React.FC = () => {
   });
   const [currentPage, setCurrentPage] = useState<number>(1);
   const inventoryListTopRef = useRef<HTMLDivElement | null>(null);
+  const variantsSectionRef = useRef<HTMLDivElement | null>(null);
 
   const handleChangePageSize = (nextSize: number) => {
     setPageSize(nextSize);
@@ -471,11 +488,13 @@ export const InventoryView: React.FC = () => {
               : undefined,
         }))
       : [];
+    const existingCats = getProductCategories(product);
     setFormData({
       sku: product.sku,
       barcode: product.barcode || '',
       name: product.name,
-      category: product.category,
+      category: existingCats[0] || product.category,
+      categories: existingCats,
       description: product.description,
       costPrice: normalizedDivisasCost,
       salePrice: product.salePrice,
@@ -921,7 +940,15 @@ export const InventoryView: React.FC = () => {
     const trimmed = newCategoryName.trim();
     if (!trimmed) return;
     const result = addCategory(trimmed);
-    setFormData((prev) => ({ ...prev, category: result.category }));
+    setFormData((prev) => {
+      const current = Array.isArray(prev.categories) ? prev.categories : [];
+      const nextCats = normalizeProductCategories([...current, result.category]);
+      return {
+        ...prev,
+        categories: nextCats,
+        category: nextCats[0] || result.category,
+      };
+    });
     setIsAddingCategory(false);
     setNewCategoryName('');
     showToast(
@@ -929,6 +956,102 @@ export const InventoryView: React.FC = () => {
         ? `✓ Categoría "${result.category}" agregada y seleccionada.`
         : `✓ Categoría "${result.category}" seleccionada.`
     );
+  };
+
+  const handleToggleFormCategory = (catName: string) => {
+    setFormData((prev) => {
+      const current = Array.isArray(prev.categories) ? prev.categories : [];
+      const targetLower = catName.trim().toLowerCase();
+      const exists = current.some((c) => c.trim().toLowerCase() === targetLower);
+      const next = exists
+        ? current.filter((c) => c.trim().toLowerCase() !== targetLower)
+        : normalizeProductCategories([...current, catName]);
+      return {
+        ...prev,
+        categories: next,
+        category: next[0] || prev.category,
+      };
+    });
+    if (formError) setFormError(null);
+  };
+
+  const handleAddCategoryFromManager = () => {
+    const trimmed = newCategoryManagerInput.trim();
+    if (!trimmed) return;
+    const res = addCategory(trimmed);
+    setNewCategoryManagerInput('');
+    showToast(
+      res.added
+        ? `✓ Categoría "${res.category}" agregada al inventario.`
+        : `La categoría "${res.category}" ya existe.`
+    );
+  };
+
+  const handleSaveRenameCategory = (oldName: string) => {
+    const trimmed = editingCategoryDraft.trim();
+    if (!trimmed) return;
+    const res = renameCategory(oldName, trimmed);
+    if (res.updated) {
+      if (selectedCategory.trim().toLowerCase() === oldName.trim().toLowerCase()) {
+        setSelectedCategory(res.category);
+      }
+      setFormData((prev) => {
+        const oldLower = oldName.trim().toLowerCase();
+        const current = Array.isArray(prev.categories) ? prev.categories : [];
+        const hasOld =
+          current.some((c) => c.trim().toLowerCase() === oldLower) ||
+          prev.category.trim().toLowerCase() === oldLower;
+        if (!hasOld) return prev;
+        const nextCats = normalizeProductCategories(
+          current.map((c) => (c.trim().toLowerCase() === oldLower ? res.category : c))
+        );
+        return {
+          ...prev,
+          categories: nextCats,
+          category:
+            prev.category.trim().toLowerCase() === oldLower
+              ? res.category
+              : nextCats[0] || prev.category,
+        };
+      });
+      showToast(`✓ Categoría renombrada a "${res.category}".`);
+    }
+    setEditingCategoryName(null);
+    setEditingCategoryDraft('');
+  };
+
+  const handleDeleteCategoryFromManager = (catName: string) => {
+    if (categories.length <= 1) {
+      showToast('Debe quedar al menos una categoría activa en el inventario.');
+      return;
+    }
+    deleteCategory(catName);
+    const targetLower = catName.trim().toLowerCase();
+    if (selectedCategory.trim().toLowerCase() === targetLower) {
+      setSelectedCategory('all');
+    }
+    const remainingFallback =
+      categories.find((c) => c.trim().toLowerCase() !== targetLower) || 'General';
+    setFormData((prev) => {
+      const current = Array.isArray(prev.categories) ? prev.categories : [];
+      const filtered = current.filter((c) => c.trim().toLowerCase() !== targetLower);
+      const nextCats = filtered.length > 0 ? filtered : [remainingFallback];
+      return {
+        ...prev,
+        categories: nextCats,
+        category: nextCats[0],
+      };
+    });
+    showToast(`Categoría "${catName}" eliminada.`);
+  };
+
+  const handleBatchAssignCategory = () => {
+    if (!batchCategoryTarget || selectedProductIds.length === 0) return;
+    assignCategoryToProducts(selectedProductIds, batchCategoryTarget, 'add');
+    showToast(
+      `✓ Categoría "${batchCategoryTarget}" asignada a ${selectedProductIds.length} repuesto(s).`
+    );
+    setBatchCategoryTarget('');
   };
 
   const handleToggleFormModelCategory = (modelName: string) => {
@@ -1099,13 +1222,19 @@ export const InventoryView: React.FC = () => {
       }
     }
 
-    setFormError(null);
-
-    let categoryToSave = formData.category;
+    let selectedFormCats = normalizeProductCategories(formData.categories);
     if (isAddingCategory && newCategoryName.trim()) {
       const catResult = addCategory(newCategoryName);
-      categoryToSave = catResult.category;
+      selectedFormCats = normalizeProductCategories([...selectedFormCats, catResult.category]);
     }
+    if (selectedFormCats.length === 0) {
+      setFormError('Selecciona al menos una categoría para el artículo.');
+      return;
+    }
+
+    setFormError(null);
+
+    const categoryToSave = selectedFormCats[0];
 
     const normalizedGallery = Array.from(
       new Set(
@@ -1187,6 +1316,7 @@ export const InventoryView: React.FC = () => {
       barcode: sanitizedBarcode,
       name: trimmedName,
       category: categoryToSave,
+      categories: selectedFormCats,
       description: formData.description,
       costPrice: finalCostDivisas,
       costCurrencyOrigin: 'DIVISAS',
@@ -1341,6 +1471,22 @@ export const InventoryView: React.FC = () => {
             <span>Importar Excel</span>
           </button>
 
+          {/* Gestionar Categorías de Inventario */}
+          <button
+            type="button"
+            onClick={() => {
+              setEditingCategoryName(null);
+              setEditingCategoryDraft('');
+              setNewCategoryManagerInput('');
+              setIsManageCategoriesModalOpen(true);
+            }}
+            className="px-3 py-2 bg-indigo-50 hover:bg-indigo-100 text-indigo-900 font-bold text-xs rounded-xl border border-indigo-300 shadow-2xs transition-colors flex items-center gap-1.5 cursor-pointer"
+            title="Crear, editar o eliminar categorías del inventario (existentes o nuevas)"
+          >
+            <Tag className="w-3.5 h-3.5 text-indigo-600" />
+            <span>Categorías ({categories.length})</span>
+          </button>
+
           {/* Gestionar Modelos de Motos Especializados */}
           <button
             type="button"
@@ -1372,7 +1518,12 @@ export const InventoryView: React.FC = () => {
           {/* Nuevo Repuesto Individual */}
           <button
             onClick={() => {
-              setFormData(initialFormState);
+              const defaultCat = categories[0] || 'Accesorios';
+              setFormData({
+                ...initialFormState,
+                category: defaultCat,
+                categories: [defaultCat],
+              });
               resetVariantBuilderDrafts();
               setSyncBsWithGap(true);
               setTargetProfitInput('30');
@@ -1595,6 +1746,31 @@ export const InventoryView: React.FC = () => {
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            {/* Asignación masiva a Categoría */}
+            <div className="flex items-center gap-1.5 bg-white border border-indigo-300 rounded-lg p-1">
+              <Tag className="w-3.5 h-3.5 text-indigo-600 ml-1 shrink-0" />
+              <select
+                value={batchCategoryTarget}
+                onChange={(e) => setBatchCategoryTarget(e.target.value)}
+                className="text-xs bg-transparent font-medium text-slate-800 focus:outline-hidden pr-1"
+              >
+                <option value="">Agregar categoría...</option>
+                {categories.map((cat) => (
+                  <option key={cat} value={cat}>
+                    {cat}
+                  </option>
+                ))}
+              </select>
+              <button
+                type="button"
+                onClick={handleBatchAssignCategory}
+                disabled={!batchCategoryTarget}
+                className="px-2.5 py-1 bg-indigo-600 hover:bg-indigo-700 disabled:opacity-40 text-white font-bold text-[11px] rounded-md transition-colors cursor-pointer whitespace-nowrap"
+              >
+                Agregar
+              </button>
+            </div>
+
             {/* Asignación masiva a Modelo de Moto */}
             <div className="flex items-center gap-1.5 bg-white border border-amber-300 rounded-lg p-1">
               <Bike className="w-3.5 h-3.5 text-amber-600 ml-1 shrink-0" />
@@ -1850,7 +2026,9 @@ export const InventoryView: React.FC = () => {
                             SKU: {getProductDisplaySkuSummary(product)}
                           </span>
                           <span aria-hidden="true" className="text-slate-300">·</span>
-                          <span className="font-semibold text-slate-700">{product.category}</span>
+                          <span className="font-semibold text-slate-700">
+                            {getProductCategories(product).join(' · ')}
+                          </span>
                           <span aria-hidden="true" className="text-slate-300">·</span>
                           <span className="font-semibold text-slate-700 inline-flex items-center gap-0.5">
                             <Ruler className="w-3 h-3 text-slate-400 shrink-0" />
@@ -2518,11 +2696,104 @@ export const InventoryView: React.FC = () => {
                   </div>
                 )}
 
+                {/* Paso 1: Definir si el artículo usa variantes (condiciona SKU, precios y stock) */}
+                <div
+                  className={`mb-4 rounded-xl border p-3.5 sm:p-4 flex flex-wrap items-center justify-between gap-3 transition-colors ${
+                    formData.hasVariants
+                      ? 'bg-amber-50/80 border-amber-300'
+                      : 'bg-white border-slate-200'
+                  }`}
+                >
+                  <div className="min-w-0 flex-1">
+                    <div className="flex flex-wrap items-center gap-1.5 font-bold text-slate-900 text-xs sm:text-[13px]">
+                      <Layers
+                        className={`w-4 h-4 shrink-0 ${
+                          formData.hasVariants ? 'text-amber-600' : 'text-slate-600'
+                        }`}
+                      />
+                      <span>¿Este artículo usa variantes? (Medidas, Tallas, Colores)</span>
+                    </div>
+                    <p className="text-[11px] text-slate-600 mt-0.5 leading-snug">
+                      {formData.hasVariants ? (
+                        <>
+                          Modo variantes activo: el SKU, los precios y el stock se gestionan de forma individual en cada variante más abajo.{' '}
+                          <button
+                            type="button"
+                            onClick={() =>
+                              variantsSectionRef.current?.scrollIntoView({
+                                behavior: 'smooth',
+                                block: 'start',
+                              })
+                            }
+                            className="font-bold text-amber-800 hover:text-amber-950 underline cursor-pointer"
+                          >
+                            Ir a variantes ({formData.variants.length})
+                          </button>
+                        </>
+                      ) : (
+                        'Ideal para pistones/anillos por medida (STD, 0.25, 0.50...), cascos, guantes, chaquetas o colores. Elige primero esta opción porque de ella dependen el SKU, los precios y el stock.'
+                      )}
+                    </p>
+                  </div>
+                  <div className="inline-flex items-center rounded-lg border border-slate-200 bg-slate-100 p-0.5 text-xs font-bold shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setFormData((prev) => ({
+                          ...prev,
+                          hasVariants: false,
+                        }));
+                        if (formError) setFormError(null);
+                      }}
+                      className={`px-3 py-1.5 rounded-md transition-colors cursor-pointer ${
+                        !formData.hasVariants
+                          ? 'bg-slate-900 text-white shadow-2xs'
+                          : 'text-slate-600 hover:text-slate-900'
+                      }`}
+                    >
+                      Sin variantes
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setFormData((prev) => ({
+                          ...prev,
+                          hasVariants: true,
+                          variants:
+                            prev.variants.length > 0
+                              ? prev.variants
+                              : [
+                                  {
+                                    id: createVariantId('STD', undefined, undefined, 'init'),
+                                    size: '',
+                                    color: '',
+                                    sku: '',
+                                    costPrice: prev.costPrice > 0 ? prev.costPrice : undefined,
+                                    salePrice: prev.salePrice > 0 ? prev.salePrice : undefined,
+                                    salePriceRefUSD:
+                                      prev.salePriceRefUSD > 0 ? prev.salePriceRefUSD : undefined,
+                                    stock: prev.tracksInventory ? Math.max(0, Number(prev.stock) || 0) : 0,
+                                  },
+                                ],
+                        }));
+                        if (formError) setFormError(null);
+                      }}
+                      className={`px-3 py-1.5 rounded-md transition-colors cursor-pointer ${
+                        formData.hasVariants
+                          ? 'bg-amber-500 text-slate-950 shadow-2xs'
+                          : 'text-slate-600 hover:text-slate-900'
+                      }`}
+                    >
+                      Tiene variantes
+                    </button>
+                  </div>
+                </div>
+
                 <div className="grid grid-cols-1 xl:grid-cols-12 gap-5 items-start">
                   {/* Left Column: Datos Básicos, Modelos de Moto, Precios y Stock */}
                   <div className="xl:col-span-7 space-y-4">
                     <div className="bg-white rounded-xl border border-slate-200 p-4 space-y-3.5">
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
                 {formData.hasVariants ? (
                   <div>
                     <label className="block font-semibold text-slate-700 mb-1">Código / SKU</label>
@@ -2574,83 +2845,126 @@ export const InventoryView: React.FC = () => {
                     className="w-full p-2.5 rounded-lg border border-slate-200 bg-slate-50 font-mono text-indigo-950 focus:border-indigo-500 focus:bg-white"
                   />
                 </div>
+              </div>
 
-                <div>
-                  <div className="flex items-center justify-between mb-1">
-                    <label className="block font-semibold text-slate-700">Categoría *</label>
+              {/* Categorías del Artículo (Selección múltiple + crear/editar) */}
+              <div className="rounded-xl border border-indigo-200/90 bg-indigo-50/40 p-3.5 space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <label className="font-bold text-slate-800 text-xs flex items-center gap-1.5">
+                      <Tag className="w-3.5 h-3.5 text-indigo-600" />
+                      <span>Categorías del Artículo *</span>
+                      <span className="text-[10px] font-semibold text-indigo-700 bg-indigo-100 px-1.5 py-0.5 rounded">
+                        {(formData.categories || []).length} seleccionada{(formData.categories || []).length === 1 ? '' : 's'}
+                      </span>
+                    </label>
+                    <p className="text-[11px] text-slate-500 mt-0.5">
+                      Elige una o varias categorías para este artículo, o crea/edita tus categorías al instante.
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-1.5 shrink-0">
                     <button
                       type="button"
                       onClick={() => {
-                        setIsAddingCategory((prev) => !prev);
-                        setNewCategoryName('');
+                        setEditingCategoryName(null);
+                        setEditingCategoryDraft('');
+                        setNewCategoryManagerInput('');
+                        setIsManageCategoriesModalOpen(true);
                       }}
-                      className="text-[11px] font-bold text-amber-700 hover:text-amber-800 inline-flex items-center gap-0.5 cursor-pointer"
-                      title={isAddingCategory ? 'Volver a la lista' : 'Crear una categoría nueva'}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 font-bold text-[11px] cursor-pointer"
+                      title="Editar, renombrar o eliminar categorías existentes o nuevas"
                     >
-                      {isAddingCategory ? (
-                        <>
-                          <X className="w-3 h-3" />
-                          <span>Cancelar</span>
-                        </>
-                      ) : (
-                        <>
-                          <Plus className="w-3 h-3" />
-                          <span>Nueva</span>
-                        </>
-                      )}
+                      <Edit2 className="w-3 h-3" />
+                      <span>Editar categorías</span>
                     </button>
-                  </div>
-                  {isAddingCategory ? (
-                    <div className="flex items-center gap-1.5">
-                      <input
-                        type="text"
-                        autoFocus
-                        value={newCategoryName}
-                        onChange={(e) => setNewCategoryName(e.target.value)}
-                        onKeyDown={(e) => {
-                          if (e.key === 'Enter') {
-                            e.preventDefault();
-                            handleCreateCategory();
-                          } else if (e.key === 'Escape') {
-                            e.preventDefault();
-                            setIsAddingCategory(false);
-                            setNewCategoryName('');
-                          }
-                        }}
-                        placeholder="Ej. Cascos, Filtros..."
-                        className="w-full p-2.5 rounded-lg border border-amber-400 bg-amber-50/50 focus:bg-white focus:outline-hidden text-xs font-medium"
-                      />
+                    {!isAddingCategory && (
                       <button
                         type="button"
-                        onClick={handleCreateCategory}
-                        disabled={!newCategoryName.trim()}
-                        className="px-2.5 py-2.5 bg-amber-600 hover:bg-amber-700 disabled:opacity-50 text-white font-bold rounded-lg text-xs shrink-0 cursor-pointer"
-                      >
-                        Agregar
-                      </button>
-                    </div>
-                  ) : (
-                    <select
-                      value={formData.category}
-                      onChange={(e) => {
-                        if (e.target.value === '__ADD_NEW__') {
+                        onClick={() => {
                           setIsAddingCategory(true);
                           setNewCategoryName('');
-                        } else {
-                          setFormData({ ...formData, category: e.target.value as ProductCategory });
+                        }}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-indigo-300 bg-white hover:bg-indigo-50 text-indigo-900 font-bold text-[11px] cursor-pointer"
+                      >
+                        <Plus className="w-3 h-3" />
+                        <span>Nueva</span>
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                {isAddingCategory && (
+                  <div className="flex items-center gap-2 bg-white border border-indigo-300 rounded-lg p-2">
+                    <input
+                      type="text"
+                      autoFocus
+                      value={newCategoryName}
+                      onChange={(e) => setNewCategoryName(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') {
+                          e.preventDefault();
+                          handleCreateCategory();
+                        } else if (e.key === 'Escape') {
+                          e.preventDefault();
+                          setIsAddingCategory(false);
+                          setNewCategoryName('');
                         }
                       }}
-                      className="w-full p-2.5 rounded-lg border border-slate-200 bg-slate-50 font-medium"
+                      placeholder="Ej. Cascos, Filtros, Iluminación LED..."
+                      className="flex-1 text-xs p-1.5 rounded border border-slate-200 bg-slate-50 focus:bg-white focus:outline-hidden focus:border-indigo-500"
+                    />
+                    <button
+                      type="button"
+                      onClick={handleCreateCategory}
+                      disabled={!newCategoryName.trim()}
+                      className="px-3 py-1.5 rounded-md bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white font-bold text-xs cursor-pointer"
                     >
-                      {categories.map((c) => (
-                        <option key={c} value={c}>
-                          {c}
-                        </option>
-                      ))}
-                      <option value="__ADD_NEW__">+ Agregar nueva categoría...</option>
-                    </select>
-                  )}
+                      Agregar
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setIsAddingCategory(false);
+                        setNewCategoryName('');
+                      }}
+                      className="px-2 py-1.5 text-xs text-slate-500 hover:text-slate-800 cursor-pointer"
+                    >
+                      Cancelar
+                    </button>
+                  </div>
+                )}
+
+                <div className="flex flex-wrap gap-1.5">
+                  {categories.map((cat) => {
+                    const isChecked = (formData.categories || []).some(
+                      (selected) => selected.trim().toLowerCase() === cat.trim().toLowerCase()
+                    );
+                    return (
+                      <button
+                        key={cat}
+                        type="button"
+                        onClick={() => handleToggleFormCategory(cat)}
+                        className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border text-[11px] transition-all cursor-pointer ${
+                          isChecked
+                            ? 'bg-indigo-600 border-indigo-700 text-white font-bold shadow-2xs'
+                            : 'bg-white border-slate-200 text-slate-700 font-medium hover:border-indigo-300 hover:bg-indigo-50'
+                        }`}
+                      >
+                        {isChecked ? (
+                          <Check className="w-3 h-3 text-white shrink-0" />
+                        ) : (
+                          <Plus className="w-3 h-3 text-slate-400 shrink-0" />
+                        )}
+                        <span>{cat}</span>
+                      </button>
+                    );
+                  })}
                 </div>
+                {(formData.categories || []).length === 0 && (
+                  <p className="text-[11px] text-rose-600 font-semibold">
+                    Debes seleccionar al menos una categoría para guardar este artículo.
+                  </p>
+                )}
               </div>
 
               <div>
@@ -3519,71 +3833,27 @@ export const InventoryView: React.FC = () => {
                 )}
               </div>
 
-              {/* Variantes del Artículo (Medidas, Tallas, Colores — Opcional) */}
-              <div className="bg-white rounded-xl border border-slate-200 p-4 space-y-3.5">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div>
-                    <label className="font-bold text-slate-800 text-xs flex items-center gap-1.5">
-                      <Layers className="w-3.5 h-3.5 text-amber-600 shrink-0" />
-                      <span>Variantes del Artículo (Medidas, Tallas, Colores)</span>
-                    </label>
-                    <p className="text-[11px] text-slate-500 mt-0.5">
-                      Ideal para pistones/anillos por medida (STD, 0.25, 0.50...), cascos, guantes, chaquetas o colores. Cada variante maneja su propio SKU, stock y foto opcional.
-                    </p>
+              {/* Configuración de Variantes del Artículo (visible cuando está activo arriba) */}
+              {formData.hasVariants && (
+                <div
+                  ref={variantsSectionRef}
+                  className="bg-white rounded-xl border border-amber-300 p-4 space-y-3.5"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <h4 className="font-bold text-slate-800 text-xs flex items-center gap-1.5">
+                        <Layers className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+                        <span>Configuración de Variantes (Medidas, Tallas, Colores)</span>
+                        <span className="text-[10px] font-semibold text-amber-900 bg-amber-100 px-1.5 py-0.5 rounded">
+                          {formData.variants.length}{' '}
+                          {formData.variants.length === 1 ? 'variante' : 'variantes'}
+                        </span>
+                      </h4>
+                      <p className="text-[11px] text-slate-500 mt-0.5">
+                        Define el SKU, costo, precio de venta, stock y foto opcional de cada variante.
+                      </p>
+                    </div>
                   </div>
-                  <div className="inline-flex items-center rounded-lg border border-slate-200 bg-slate-100 p-0.5 text-[11px] font-bold">
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setFormData((prev) => ({
-                          ...prev,
-                          hasVariants: false,
-                        }))
-                      }
-                      className={`px-2.5 py-1 rounded-md transition-colors cursor-pointer ${
-                        !formData.hasVariants
-                          ? 'bg-slate-900 text-white shadow-2xs'
-                          : 'text-slate-600 hover:text-slate-900'
-                      }`}
-                    >
-                      Sin variantes
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setFormData((prev) => ({
-                          ...prev,
-                          hasVariants: true,
-                          variants:
-                            prev.variants.length > 0
-                              ? prev.variants
-                              : [
-                                  {
-                                    id: createVariantId('STD', undefined, undefined, 'init'),
-                                    size: '',
-                                    color: '',
-                                    sku: '',
-                                    costPrice: prev.costPrice > 0 ? prev.costPrice : undefined,
-                                    salePrice: prev.salePrice > 0 ? prev.salePrice : undefined,
-                                    salePriceRefUSD:
-                                      prev.salePriceRefUSD > 0 ? prev.salePriceRefUSD : undefined,
-                                    stock: prev.tracksInventory ? Math.max(0, Number(prev.stock) || 0) : 0,
-                                  },
-                                ],
-                        }))
-                      }
-                      className={`px-2.5 py-1 rounded-md transition-colors cursor-pointer ${
-                        formData.hasVariants
-                          ? 'bg-amber-500 text-slate-950 shadow-2xs'
-                          : 'text-slate-600 hover:text-slate-900'
-                      }`}
-                    >
-                      Tiene variantes
-                    </button>
-                  </div>
-                </div>
-
-                {formData.hasVariants && (
                   <div className="space-y-3 pt-1">
                     {/* Generador rápido por Medidas / Tallas y Colores */}
                     <div className="rounded-xl bg-slate-50 border border-slate-200 p-3 space-y-3">
@@ -4635,8 +4905,8 @@ export const InventoryView: React.FC = () => {
                       </div>
                     )}
                   </div>
-                )}
-              </div>
+                </div>
+              )}
 
               {/* Precios al Mayor Individuales de este Repuesto (Opcional) */}
               <div className="p-3.5 rounded-xl border border-emerald-200 bg-emerald-50/50 space-y-2.5">
@@ -5609,6 +5879,187 @@ export const InventoryView: React.FC = () => {
               <button
                 type="button"
                 onClick={() => setIsManageModelsModalOpen(false)}
+                className="px-4 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white font-bold text-xs cursor-pointer shrink-0"
+              >
+                Listo
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Gestionar Categorías de Inventario Modal */}
+      {isManageCategoriesModalOpen && (
+        <div
+          onClick={() => setIsManageCategoriesModalOpen(false)}
+          className="fixed inset-0 z-[60] flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-xs"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="bg-white rounded-2xl shadow-2xl border border-slate-200 w-full max-w-xl max-h-[85vh] overflow-hidden flex flex-col animate-in fade-in zoom-in-95 duration-150"
+          >
+            <div className="p-4 sm:p-5 bg-slate-900 text-white flex items-center justify-between gap-3">
+              <div className="flex items-center gap-2.5">
+                <div className="w-9 h-9 rounded-xl bg-indigo-500/20 border border-indigo-400/30 flex items-center justify-center text-indigo-300 shrink-0">
+                  <Tag className="w-4 h-4" />
+                </div>
+                <div>
+                  <h3 className="font-bold text-sm sm:text-base">
+                    Categorías del Inventario
+                  </h3>
+                  <p className="text-[11px] text-slate-300">
+                    Crea, edita o elimina categorías existentes o nuevas. Los cambios se reflejan en tus artículos y en la tienda online.
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setIsManageCategoriesModalOpen(false)}
+                className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-white/10 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-4 border-b border-slate-200 bg-indigo-50/50">
+              <label className="block text-xs font-bold text-slate-800 mb-1.5">
+                Agregar nueva categoría al inventario
+              </label>
+              <div className="flex items-center gap-2">
+                <input
+                  type="text"
+                  value={newCategoryManagerInput}
+                  onChange={(e) => setNewCategoryManagerInput(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      handleAddCategoryFromManager();
+                    }
+                  }}
+                  placeholder="Ej. Cascos, Filtros, Iluminación, Repuestos Racing..."
+                  className="flex-1 px-3 py-2 rounded-lg border border-indigo-300 bg-white text-xs text-slate-900 focus:outline-hidden focus:border-indigo-500"
+                />
+                <button
+                  type="button"
+                  onClick={handleAddCategoryFromManager}
+                  disabled={!newCategoryManagerInput.trim()}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white font-bold text-xs cursor-pointer shrink-0"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>Agregar</span>
+                </button>
+              </div>
+            </div>
+
+            <div className="p-4 overflow-y-auto flex-1 space-y-2">
+              {categories.length === 0 ? (
+                <p className="text-center text-xs text-slate-500 py-8">
+                  No hay categorías configuradas aún. Agrega la primera arriba.
+                </p>
+              ) : (
+                categories.map((cat) => {
+                  const matchCount = products.filter((p) =>
+                    doesProductMatchCategory(p, cat)
+                  ).length;
+                  const isEditingThis = editingCategoryName === cat;
+                  return (
+                    <div
+                      key={cat}
+                      className="flex items-center justify-between gap-2 p-2.5 rounded-xl border border-slate-200 bg-slate-50/70 hover:bg-white transition-colors"
+                    >
+                      {isEditingThis ? (
+                        <div className="flex items-center gap-1.5 flex-1">
+                          <input
+                            type="text"
+                            value={editingCategoryDraft}
+                            onChange={(e) => setEditingCategoryDraft(e.target.value)}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter') {
+                                e.preventDefault();
+                                handleSaveRenameCategory(cat);
+                              } else if (e.key === 'Escape') {
+                                setEditingCategoryName(null);
+                                setEditingCategoryDraft('');
+                              }
+                            }}
+                            autoFocus
+                            className="flex-1 px-2.5 py-1.5 rounded-lg border border-indigo-400 bg-white text-xs font-semibold text-slate-900 focus:outline-hidden"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => handleSaveRenameCategory(cat)}
+                            className="px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold cursor-pointer"
+                          >
+                            Guardar
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setEditingCategoryName(null);
+                              setEditingCategoryDraft('');
+                            }}
+                            className="px-2 py-1.5 rounded-lg text-slate-500 hover:text-slate-800 text-[11px] font-semibold cursor-pointer"
+                          >
+                            Cancelar
+                          </button>
+                        </div>
+                      ) : (
+                        <>
+                          <div className="flex items-center gap-2 min-w-0">
+                            <Tag className="w-4 h-4 text-indigo-600 shrink-0" />
+                            <span className="text-xs font-bold text-slate-900 truncate">
+                              {cat}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setSelectedCategory(cat);
+                                setIsManageCategoriesModalOpen(false);
+                              }}
+                              className="px-2 py-0.5 rounded-md bg-indigo-100 hover:bg-indigo-200 text-indigo-900 font-mono text-[10px] font-bold shrink-0 cursor-pointer"
+                              title="Filtrar inventario por esta categoría"
+                            >
+                              {matchCount} rep.
+                            </button>
+                          </div>
+
+                          <div className="flex items-center gap-1 shrink-0">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setEditingCategoryName(cat);
+                                setEditingCategoryDraft(cat);
+                              }}
+                              className="p-1.5 rounded-lg text-slate-500 hover:text-slate-900 hover:bg-slate-200/70 transition-colors cursor-pointer"
+                              title="Editar / renombrar categoría"
+                            >
+                              <Edit2 className="w-3.5 h-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleDeleteCategoryFromManager(cat)}
+                              disabled={categories.length <= 1}
+                              className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 disabled:opacity-30 transition-colors cursor-pointer"
+                              title="Eliminar categoría"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        </>
+                      )}
+                    </div>
+                  );
+                })
+              )}
+            </div>
+
+            <div className="p-3.5 bg-slate-50 border-t border-slate-200 flex items-center justify-between gap-2 text-[11px] text-slate-500">
+              <span>
+                Tip: Al renombrar una categoría, todos los artículos asociados se actualizan automáticamente.
+              </span>
+              <button
+                type="button"
+                onClick={() => setIsManageCategoriesModalOpen(false)}
                 className="px-4 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white font-bold text-xs cursor-pointer shrink-0"
               >
                 Listo

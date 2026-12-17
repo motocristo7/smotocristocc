@@ -1,5 +1,5 @@
 import * as XLSX from 'xlsx';
-import { Product, ProductCategory } from '../types';
+import { Product, ProductCategory, getProductCategories, normalizeProductCategories } from '../types';
 
 export const VALID_CATEGORIES: ProductCategory[] = [
   'Frenos',
@@ -18,6 +18,7 @@ export interface ParsedProductRow {
   sku: string;
   name: string;
   category: ProductCategory;
+  categories?: ProductCategory[];
   brand: string;
   compatibility: string;
   costPrice: number;
@@ -158,7 +159,7 @@ export function downloadInventoryTemplate() {
     { Campo: 'codigo_sku', Obligatorio: 'SÍ', Descripción: 'Código único interno del repuesto (ej: SKU-101). Si ya existe en tu inventario, ACTUALIZARÁ sus datos; si no existe, lo CREARÁ.' },
     { Campo: 'codigo_barra', Obligatorio: 'OPCIONAL', Descripción: 'Código de barra del producto (EAN, UPC, o código leído con pistola lectora de código de barra).' },
     { Campo: 'nombre_repuesto', Obligatorio: 'SÍ', Descripción: 'Nombre comercial del repuesto (ej: Pastillas de Freno Bera SBR).' },
-    { Campo: 'categoria', Obligatorio: 'SÍ', Descripción: 'Categoría válida o personalizada (ej: Frenos, Motor, Transmisión, Suspensión, Eléctrico, Llantas, Tapicería, Accesorios, Lubricantes).' },
+    { Campo: 'categoria', Obligatorio: 'SÍ', Descripción: 'Categoría válida o personalizada. Puedes asignar varias separándolas por coma (ej: Frenos, Accesorios).' },
     { Campo: 'marca', Obligatorio: 'OPCIONAL', Descripción: 'Marca del repuesto (ej: Bera, Motul, Yamaha, Genérica).' },
     { Campo: 'compatibilidad', Obligatorio: 'OPCIONAL', Descripción: 'Modelos de motos en los que aplica (ej: Bera SBR, Empire Horse, Universal).' },
     { Campo: 'precio_costo_usd', Obligatorio: 'SÍ', Descripción: 'Costo en Dólares ($ USD). Solo números (ej: 5.50).' },
@@ -198,7 +199,7 @@ export function exportInventoryToExcel(products: Product[], bcvRate: number) {
       codigo_sku: p.sku,
       codigo_barra: p.barcode || '',
       nombre_repuesto: p.name,
-      categoria: p.category,
+      categoria: getProductCategories(p).join(', '),
       marca: p.brand || 'Genérica',
       compatibilidad: p.compatibility || 'Universal',
       precio_costo_usd: Number(p.costPrice.toFixed(2)),
@@ -304,7 +305,7 @@ export async function parseInventoryExcelFile(
     const rawSku = findVal(['codigo_sku', 'sku', 'codigo', 'cod', 'referencia']);
     const rawBarcode = findVal(['codigo_barra', 'codigo_barras', 'barcode', 'barra', 'codigo_de_barra', 'ean', 'upc', 'cod_barra']);
     const rawName = findVal(['nombre_repuesto', 'nombre', 'repuesto', 'producto', 'articulo', 'descripcion_corta']);
-    const rawCat = findVal(['categoria', 'rubro', 'grupo', 'linea']);
+    const rawCat = findVal(['categorias', 'categoria', 'rubro', 'grupo', 'linea']);
     const rawBrand = findVal(['marca', 'fabricante', 'brand']);
     const rawComp = findVal(['compatibilidad', 'motos_compatibles', 'aplicacion', 'modelo', 'compatible']);
     const rawCost = findVal(['precio_costo_usd', 'costo_usd', 'precio_costo', 'costo', 'cost']);
@@ -370,7 +371,17 @@ export async function parseInventoryExcelFile(
       ? String(rawBarcode).trim()
       : undefined;
 
-    const category = normalizeCategory(rawCat);
+    const parsedCategories = rawCat
+      ? normalizeProductCategories(
+          String(rawCat)
+            .split(/[,;]+/)
+            .map((part) => part.trim())
+            .filter(Boolean)
+            .map((part) => normalizeCategory(part))
+        )
+      : (['Accesorios'] as ProductCategory[]);
+    const categoriesList = parsedCategories.length > 0 ? parsedCategories : (['Accesorios'] as ProductCategory[]);
+    const category = categoriesList[0];
     const brand = rawBrand ? String(rawBrand).trim() : 'Genérica';
     const compatibility = rawComp ? String(rawComp).trim() : 'Universal';
     const warehouseLocation =
@@ -387,6 +398,7 @@ export async function parseInventoryExcelFile(
       barcode,
       name,
       category,
+      categories: categoriesList,
       brand,
       compatibility,
       costPrice,

@@ -4,6 +4,7 @@ import {
   Product,
   WholesaleDiscountTier,
   productTracksInventory,
+  getProductCategories,
 } from '../../types';
 import {
   SUGGESTED_WHOLESALE_TIERS,
@@ -64,7 +65,7 @@ export const WholesalePricingView: React.FC = () => {
           p.name.toLowerCase().includes(q) ||
           p.sku.toLowerCase().includes(q) ||
           (p.brand && p.brand.toLowerCase().includes(q)) ||
-          (p.category && p.category.toLowerCase().includes(q)) ||
+          getProductCategories(p).some((c) => c.toLowerCase().includes(q)) ||
           (p.compatibility && p.compatibility.toLowerCase().includes(q))
         );
       }
@@ -437,7 +438,7 @@ export const WholesalePricingView: React.FC = () => {
                       <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-slate-500">
                         <span className="font-mono font-bold text-slate-700">{selectedProduct.sku}</span>
                         <span>·</span>
-                        <span>{selectedProduct.category}</span>
+                        <span>{getProductCategories(selectedProduct).join(' · ')}</span>
                         <span>·</span>
                         <span>
                           {productTracksInventory(selectedProduct)
@@ -729,7 +730,7 @@ export const WholesalePricingView: React.FC = () => {
                       <td className="py-2.5 px-4">
                         <p className="font-bold text-slate-900">{prod.name}</p>
                         <p className="text-[10px] font-mono text-slate-500">
-                          {prod.sku} · {prod.category}
+                          {prod.sku} · {getProductCategories(prod).join(' · ')}
                         </p>
                       </td>
                       <td className="py-2.5 px-4 text-right font-mono font-bold text-slate-800 tabular-nums whitespace-nowrap">

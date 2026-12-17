@@ -123,6 +123,7 @@ import {
 import {
   calculateExchangeGap,
   calculatePurchaseFreight,
+  getPurchaseFreightBaseTotalUSD,
   ExchangeGapInfo,
   round2,
   round4,
@@ -704,6 +705,7 @@ interface AppContextType {
     receivedStatus: 'PENDIENTE' | 'RECIBIDA';
     receivedDate?: string;
     applyStockToInventory?: boolean;
+    declaredInvoiceTotalUSD?: number;
     hasFreight?: boolean;
     freightAmountUSD?: number;
     notes?: string;
@@ -13389,10 +13391,11 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
             .sort((a, b) => (Number(a.salePrice) || 0) - (Number(b.salePrice) || 0))[0]
         : undefined;
 
+      const itemMultiplier = it.applyFreight === false ? 1 : safeMultiplier;
       const baseUnitCost = itemHasValidVariants && anchorVariant?.costPrice
         ? round2(Math.max(0, Number(anchorVariant.costPrice) || 0))
         : round2(Math.max(0, Number(it.unitCostUSD) || 0));
-      const unitCost = round2(baseUnitCost * safeMultiplier);
+      const unitCost = round2(baseUnitCost * itemMultiplier);
       const baseCostPriceBs =
         it.costPriceBs !== undefined && Number(it.costPriceBs) > 0
           ? Number(it.costPriceBs)
@@ -13401,8 +13404,8 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
         itemHasValidVariants && unitCost > 0
           ? round2(unitCost * currentUsdtRate)
           : baseCostPriceBs !== undefined
-          ? round2(baseCostPriceBs * safeMultiplier)
-          : safeMultiplier !== 1 && it.costCurrencyOrigin !== 'BS_BCV' && unitCost > 0
+          ? round2(baseCostPriceBs * itemMultiplier)
+          : itemMultiplier !== 1 && it.costCurrencyOrigin !== 'BS_BCV' && unitCost > 0
           ? round2(unitCost * currentUsdtRate)
           : undefined;
       const baseRefCostUSD =
@@ -13413,7 +13416,7 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
         itemHasValidVariants && unitCost > 0
           ? unitCost
           : baseRefCostUSD !== undefined
-          ? round2(baseRefCostUSD * safeMultiplier)
+          ? round2(baseRefCostUSD * itemMultiplier)
           : unitCost > 0
           ? unitCost
           : undefined;
@@ -13461,13 +13464,13 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
                       : prevV.salePriceRefUSD,
                   imageUrl: iv.imageUrl !== undefined ? iv.imageUrl : prevV.imageUrl,
                 },
-                hasNewCost ? safeMultiplier : 1,
+                hasNewCost ? itemMultiplier : 1,
                 meta.nextTracksInv ? (Number(prevV.stock) || 0) + buyQty : 0
               );
               merged[mIdx] = updatedV;
               mappedItemVariants.push({ ...iv, id: prevV.id });
             } else {
-              merged.push(scalePurchaseVariantForInventory(iv, safeMultiplier, buyQty));
+              merged.push(scalePurchaseVariantForInventory(iv, itemMultiplier, buyQty));
               mappedItemVariants.push(iv);
             }
           });
@@ -13570,7 +13573,7 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
           ? normItemVariants.map((iv) =>
               scalePurchaseVariantForInventory(
                 iv,
-                safeMultiplier,
+                itemMultiplier,
                 meta.nextTracksInv ? roundPurchaseQty(iv.stock) : 0
               )
             )
@@ -13844,10 +13847,16 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
         ? 'PARCIAL'
         : 'PENDIENTE';
 
+    const cleanDeclaredInvoiceTotal =
+      orderData.declaredInvoiceTotalUSD !== undefined &&
+      Number(orderData.declaredInvoiceTotalUSD) > 0
+        ? round2(Number(orderData.declaredInvoiceTotalUSD))
+        : undefined;
+    const freightBaseUSD = getPurchaseFreightBaseTotalUSD(cleanDeclaredInvoiceTotal, totalUSD);
     const freightInfo = calculatePurchaseFreight(
       orderData.hasFreight,
       orderData.freightAmountUSD,
-      totalUSD
+      freightBaseUSD
     );
 
     const shouldApplyStock = orderData.applyStockToInventory !== false;
@@ -13868,6 +13877,7 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
       totalUSD,
       bcvRate: rate,
       totalBs,
+      declaredInvoiceTotalUSD: cleanDeclaredInvoiceTotal,
       hasFreight: freightInfo.hasFreight,
       freightAmountUSD: freightInfo.freightAmountUSD > 0 ? freightInfo.freightAmountUSD : undefined,
       freightPercentage: freightInfo.freightPercentage > 0 ? freightInfo.freightPercentage : undefined,
@@ -13974,12 +13984,13 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
             .sort((a, b) => (Number(a.salePrice) || 0) - (Number(b.salePrice) || 0))[0]
         : undefined;
 
+      const itemMultiplier = it.applyFreight === false ? 1 : safeMultiplier;
       const baseUnitCost =
         itemHasValidVariants && anchorVariant?.costPrice
           ? round2(Math.max(0, Number(anchorVariant.costPrice) || 0))
           : round4(Math.max(0, Number(it.unitCostUSD) || 0));
       const unitCost =
-        safeMultiplier === 1 ? baseUnitCost : round2(baseUnitCost * safeMultiplier);
+        itemMultiplier === 1 ? baseUnitCost : round2(baseUnitCost * itemMultiplier);
       const baseCostPriceBs =
         it.costPriceBs !== undefined && Number(it.costPriceBs) > 0
           ? Number(it.costPriceBs)
@@ -13988,8 +13999,8 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
         itemHasValidVariants && unitCost > 0
           ? round2(unitCost * currentUsdtRate)
           : baseCostPriceBs !== undefined
-          ? round2(baseCostPriceBs * safeMultiplier)
-          : safeMultiplier !== 1 && it.costCurrencyOrigin !== 'BS_BCV' && unitCost > 0
+          ? round2(baseCostPriceBs * itemMultiplier)
+          : itemMultiplier !== 1 && it.costCurrencyOrigin !== 'BS_BCV' && unitCost > 0
           ? round2(unitCost * currentUsdtRate)
           : undefined;
       const baseRefCostUSD =
@@ -14000,7 +14011,7 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
         itemHasValidVariants && unitCost > 0
           ? unitCost
           : baseRefCostUSD !== undefined
-          ? round2(baseRefCostUSD * safeMultiplier)
+          ? round2(baseRefCostUSD * itemMultiplier)
           : unitCost > 0
           ? unitCost
           : undefined;
@@ -14049,7 +14060,7 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
                       : prevV.salePriceRefUSD,
                   imageUrl: iv.imageUrl !== undefined ? iv.imageUrl : prevV.imageUrl,
                 },
-                hasNewCost ? safeMultiplier : 1,
+                hasNewCost ? itemMultiplier : 1,
                 meta.nextTracksInv ? Number(prevV.stock) || 0 : 0
               );
               if (meta.nextTracksInv) {
@@ -14058,7 +14069,7 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
               mappedItemVariants.push({ ...iv, id: prevV.id });
             } else {
               // Newly introduced variant starts at 0; step 3 adds (buyQty - 0)
-              const addedV = scalePurchaseVariantForInventory(iv, safeMultiplier, 0);
+              const addedV = scalePurchaseVariantForInventory(iv, itemMultiplier, 0);
               merged.push(addedV);
               if (meta.nextTracksInv) {
                 varMap.set(addedV.id, roundPurchaseQty((varMap.get(addedV.id) || 0) + buyQty));
@@ -14163,7 +14174,7 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
           ? normItemVariants.map((iv) =>
               scalePurchaseVariantForInventory(
                 iv,
-                safeMultiplier,
+                itemMultiplier,
                 meta.nextTracksInv ? roundPurchaseQty(iv.stock) : 0
               )
             )
@@ -14353,12 +14364,30 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
       updates.freightAmountUSD !== undefined
         ? Number(updates.freightAmountUSD) || 0
         : Number(existing.freightAmountUSD) || 0;
+    const nextDeclaredInvoiceTotal =
+      updates.declaredInvoiceTotalUSD !== undefined
+        ? Number(updates.declaredInvoiceTotalUSD) > 0
+          ? round2(Number(updates.declaredInvoiceTotalUSD))
+          : undefined
+        : existing.declaredInvoiceTotalUSD;
+    const prevFreightBase = getPurchaseFreightBaseTotalUSD(
+      existing.declaredInvoiceTotalUSD,
+      existing.totalUSD
+    );
+    const nextFreightBase = getPurchaseFreightBaseTotalUSD(
+      nextDeclaredInvoiceTotal,
+      nextTotalUSD
+    );
     const prevFreightInfo = calculatePurchaseFreight(
       existing.hasFreight,
       existing.freightAmountUSD,
-      existing.totalUSD
+      prevFreightBase
     );
-    const freightInfo = calculatePurchaseFreight(nextHasFreight, nextRawFreightAmount, nextTotalUSD);
+    const freightInfo = calculatePurchaseFreight(
+      nextHasFreight,
+      nextRawFreightAmount,
+      nextFreightBase
+    );
     const freightChanged =
       prevFreightInfo.hasFreight !== freightInfo.hasFreight ||
       Math.abs(prevFreightInfo.freightAmountUSD - freightInfo.freightAmountUSD) > 0.001 ||
@@ -14519,6 +14548,7 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
       totalUSD: nextTotalUSD,
       bcvRate: rate,
       totalBs: nextTotalBs,
+      declaredInvoiceTotalUSD: nextDeclaredInvoiceTotal,
       hasFreight: freightInfo.hasFreight,
       freightAmountUSD: freightInfo.freightAmountUSD > 0 ? freightInfo.freightAmountUSD : undefined,
       freightPercentage: freightInfo.freightPercentage > 0 ? freightInfo.freightPercentage : undefined,
@@ -14572,10 +14602,14 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
     const existing = purchaseOrdersRef.current.find((po) => po.id === id);
     if (!existing) return null;
     const shouldApply = !existing.stockApplied && applyStockToInventory;
+    const freightBaseUSD = getPurchaseFreightBaseTotalUSD(
+      existing.declaredInvoiceTotalUSD,
+      existing.totalUSD
+    );
     const freightInfo = calculatePurchaseFreight(
       existing.hasFreight,
       existing.freightAmountUSD,
-      existing.totalUSD
+      freightBaseUSD
     );
     const resolvedItems = shouldApply
       ? applyPurchaseItemsToInventory(existing.items, freightInfo.costMultiplier)

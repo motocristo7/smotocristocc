@@ -1455,6 +1455,7 @@ export interface PurchaseOrderItem {
   hasVariants?: boolean; // true cuando el artículo usa variantes (tallas, medidas, colores)
   variants?: ProductVariant[]; // Variantes del artículo (en la orden, `stock` guarda la cantidad comprada por variante)
   totalCostUSD: number;
+  applyFreight?: boolean; // true/undefined = suma automáticamente el % de flete al costo en inventario; false = excluye este artículo del flete
   isNewProduct?: boolean;
 }
 
@@ -1491,9 +1492,10 @@ export interface PurchaseOrder {
   totalUSD: number;
   bcvRate: number;
   totalBs: number;
+  declaredInvoiceTotalUSD?: number; // Monto total de la factura declarado antes de cargar artículos (opcional; base para calcular el % de flete)
   hasFreight?: boolean; // Indica si se pagó flete en el pedido
   freightAmountUSD?: number; // Monto del flete en USD (solo se prorratea al costo en inventario; no suma a totalUSD ni abonos)
-  freightPercentage?: number; // % que representa el flete sobre totalUSD (4 decimales)
+  freightPercentage?: number; // % que representa el flete sobre la base de la factura (4 decimales)
   paymentType: 'CONTADO' | 'CREDITO';
   paymentCurrencyCondition?: PurchaseOrderCurrencyCondition; // 'DIVISAS' | 'BS_BCV'
   creditDays?: number; // Días de crédito si paymentType === 'CREDITO'

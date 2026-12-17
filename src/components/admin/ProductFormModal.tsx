@@ -55,6 +55,7 @@ import {
   Copy,
   Tag,
   Sparkles,
+  Truck,
 } from 'lucide-react';
 import {
   normalizeImageUrl,
@@ -92,6 +93,7 @@ export type CategoryMutationEvent =
 
 export interface ProductFormSaveMeta {
   purchaseQuantity: number;
+  applyFreight?: boolean;
 }
 
 export interface ProductFormModalProps {
@@ -128,6 +130,10 @@ export interface ProductFormModalProps {
   categoryMutationEvent?: CategoryMutationEvent | null;
   /** Optional active freight % hint shown inside purchase_order mode. */
   freightPercentageHint?: number;
+  /** Optional exact freight multiplier (1 + freight / baseTotal) to avoid rounding drift. */
+  freightCostMultiplier?: number;
+  /** Whether freight percentage applies automatically to this item (purchase_order mode only, default true). */
+  initialApplyFreight?: boolean;
   /** Optional current warehouse stock hint for non-variant existing items edited inside a purchase order. */
   existingWarehouseStockHint?: number;
   /** Optional map of existing variant ID -> current warehouse stock shown inside a purchase order. */
@@ -188,6 +194,8 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
   onOpenManageCategories,
   categoryMutationEvent = null,
   freightPercentageHint,
+  freightCostMultiplier,
+  initialApplyFreight = true,
   existingWarehouseStockHint,
   existingVariantStockById,
 }) => {
@@ -221,6 +229,7 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
     buildInitialFormState((categories[0] || 'Accesorios') as ProductCategory, resolvedDefaultStock)
   );
   const [purchaseQuantity, setPurchaseQuantity] = useState<string>('1');
+  const [applyFreight, setApplyFreight] = useState<boolean>(initialApplyFreight !== false);
   const [formError, setFormError] = useState<string | null>(null);
   const [newPhotoUrlInput, setNewPhotoUrlInput] = useState('');
   const [syncBsWithGap, setSyncBsWithGap] = useState(true);
@@ -290,6 +299,7 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
     setNewInlineModelName('');
     setNewPhotoUrlInput('');
     setTargetProfitMode('margin');
+    setApplyFreight(initialApplyFreight !== false);
 
     if (initialProduct) {
       const baseProd: Product = {
@@ -485,8 +495,29 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
     }
   };
 
+  const activeFreightPct =
+    isPurchaseOrder && freightPercentageHint !== undefined && freightPercentageHint > 0
+      ? freightPercentageHint
+      : 0;
+  const activeFreightMultiplier =
+    isPurchaseOrder && applyFreight && activeFreightPct > 0
+      ? freightCostMultiplier !== undefined && freightCostMultiplier > 1
+        ? freightCostMultiplier
+        : 1 + activeFreightPct / 100
+      : 1;
+  const isFreightAppliedToItem = isPurchaseOrder && applyFreight && activeFreightMultiplier > 1;
+
   const formPricing = useMemo(() => {
-    const costUSD = Math.max(0, Number(formData.costPrice) || 0);
+    const baseCostUSD = Math.max(0, Number(formData.costPrice) || 0);
+    const costWithFreightUSD =
+      isFreightAppliedToItem && baseCostUSD > 0
+        ? round2(baseCostUSD * activeFreightMultiplier)
+        : baseCostUSD;
+    const freightAddedPerUnitUSD =
+      isFreightAppliedToItem && baseCostUSD > 0
+        ? round2(costWithFreightUSD - baseCostUSD)
+        : 0;
+    const costUSD = costWithFreightUSD;
     const saleUsdBcv = Math.max(0, Number(formData.salePrice) || 0);
     const saleBsBcv = round2(saleUsdBcv * rate);
     const analysis = calculateProductPricing(
@@ -502,27 +533,47 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
       rate,
       usdtRate
     );
-    return { costUSD, saleBsBcv, analysis };
-  }, [formData.costPrice, formData.salePrice, formData.salePriceRefUSD, rate, usdtRate]);
+    return {
+      baseCostUSD,
+      costWithFreightUSD,
+      freightAddedPerUnitUSD,
+      costUSD,
+      saleBsBcv,
+      analysis,
+    };
+  }, [
+    formData.costPrice,
+    formData.salePrice,
+    formData.salePriceRefUSD,
+    rate,
+    usdtRate,
+    isFreightAppliedToItem,
+    activeFreightMultiplier,
+  ]);
 
   const formVariantSummary = useMemo(() => {
     if (!formData.hasVariants || formData.variants.length === 0) {
       return null;
     }
     const analyses = formData.variants.map((v) => {
-      const costUSD = Math.max(0, Number(v.costPrice) || 0);
+      const baseCostUSD = Math.max(0, Number(v.costPrice) || 0);
+      const effectiveCostUSD =
+        isFreightAppliedToItem && baseCostUSD > 0
+          ? round2(baseCostUSD * activeFreightMultiplier)
+          : baseCostUSD;
       const saleUsdBcv = Math.max(0, Number(v.salePrice) || 0);
       const refUSD = Math.max(0, Number(v.salePriceRefUSD) || 0);
       return {
-        costUSD,
+        costUSD: baseCostUSD,
+        effectiveCostUSD,
         saleUsdBcv,
         saleBsBcv: round2(saleUsdBcv * rate),
         analysis: calculateProductPricing(
           {
-            costPrice: costUSD,
+            costPrice: effectiveCostUSD,
             costCurrencyOrigin: 'DIVISAS',
-            costPriceBs: round2(costUSD * usdtRate),
-            referenceCostUSD: costUSD,
+            costPriceBs: round2(effectiveCostUSD * usdtRate),
+            referenceCostUSD: effectiveCostUSD,
             salePrice: saleUsdBcv,
             salePriceRefUSD: refUSD,
             salePriceBsBcv: round2(saleUsdBcv * rate),
@@ -534,12 +585,15 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
     });
     const salePrices = analyses.map((a) => a.saleUsdBcv).filter((n) => n > 0);
     const costPrices = analyses.map((a) => a.costUSD).filter((n) => n > 0);
+    const effCostPrices = analyses.map((a) => a.effectiveCostUSD).filter((n) => n > 0);
     const refPrices = analyses.map((a) => a.analysis.salePriceRefUSD).filter((n) => n > 0);
 
     const minSale = salePrices.length > 0 ? Math.min(...salePrices) : 0;
     const maxSale = salePrices.length > 0 ? Math.max(...salePrices) : 0;
     const minCost = costPrices.length > 0 ? Math.min(...costPrices) : 0;
     const maxCost = costPrices.length > 0 ? Math.max(...costPrices) : 0;
+    const minCostWithFreight = effCostPrices.length > 0 ? Math.min(...effCostPrices) : 0;
+    const maxCostWithFreight = effCostPrices.length > 0 ? Math.max(...effCostPrices) : 0;
     const minRef = refPrices.length > 0 ? Math.min(...refPrices) : 0;
     const maxRef = refPrices.length > 0 ? Math.max(...refPrices) : 0;
 
@@ -550,14 +604,24 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
       maxSaleBs: round2(maxSale * rate),
       minCost,
       maxCost,
+      minCostWithFreight,
+      maxCostWithFreight,
       minRef,
       maxRef,
       hasSaleRange: minSale !== maxSale,
       hasCostRange: minCost !== maxCost,
+      hasCostWithFreightRange: minCostWithFreight !== maxCostWithFreight,
       hasRefRange: minRef !== maxRef,
       missingPriceCount: formData.variants.filter((v) => !(Number(v.salePrice) > 0)).length,
     };
-  }, [formData.hasVariants, formData.variants, rate, usdtRate]);
+  }, [
+    formData.hasVariants,
+    formData.variants,
+    rate,
+    usdtRate,
+    isFreightAppliedToItem,
+    activeFreightMultiplier,
+  ]);
 
   const formPurchaseSummary = useMemo(() => {
     if (!formData.tracksInventory) {
@@ -1261,6 +1325,7 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
 
     onSave(payloadToSave, {
       purchaseQuantity: resolvedPurchaseQty > 0 ? resolvedPurchaseQty : 1,
+      ...(isPurchaseOrder ? { applyFreight } : {}),
     });
   };
 
@@ -1338,9 +1403,17 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
                     <span>
                       Completa aquí todas las características, variantes, categorías y fotos del repuesto. Al guardar la orden se sincronizará completo en el <strong>Inventario</strong>.
                     </span>
-                    {freightPercentageHint !== undefined && freightPercentageHint > 0 && (
-                      <span className="font-mono font-bold text-amber-900 bg-amber-100 border border-amber-300 px-2 py-0.5 rounded">
-                        Flete activo (+{freightPercentageHint.toFixed(2)}%): ingresa el costo original de factura
+                    {activeFreightPct > 0 && (
+                      <span
+                        className={`font-mono font-bold px-2 py-0.5 rounded border ${
+                          applyFreight
+                            ? 'text-amber-900 bg-amber-100 border-amber-300'
+                            : 'text-slate-600 bg-white border-slate-300'
+                        }`}
+                      >
+                        {applyFreight
+                          ? `Flete +${activeFreightPct.toFixed(2)}% activo (ingresa el costo original de factura)`
+                          : 'Flete omitido en este artículo'}
                       </span>
                     )}
                   </div>
@@ -2029,6 +2102,98 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
                   </span>
                 </div>
 
+                {isPurchaseOrder && (
+                  <div
+                    className={`rounded-xl border p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3 transition-colors ${
+                      isFreightAppliedToItem
+                        ? 'bg-amber-50/90 border-amber-300'
+                        : 'bg-white border-slate-200'
+                    }`}
+                  >
+                    <label className="flex items-start gap-2.5 cursor-pointer flex-1 min-w-0">
+                      <input
+                        type="checkbox"
+                        checked={applyFreight}
+                        onChange={(e) => setApplyFreight(e.target.checked)}
+                        className="mt-0.5 rounded border-amber-400 text-amber-600 focus:ring-amber-500"
+                      />
+                      <span className="min-w-0">
+                        <span className="font-bold text-slate-900 text-xs inline-flex flex-wrap items-center gap-1.5">
+                          <Truck
+                            className={`w-3.5 h-3.5 shrink-0 ${
+                              isFreightAppliedToItem ? 'text-amber-600' : 'text-slate-400'
+                            }`}
+                          />
+                          <span>Agregar automáticamente el % de flete a este artículo</span>
+                          <span
+                            className={`font-mono text-[10px] font-extrabold px-1.5 py-0.5 rounded border ${
+                              isFreightAppliedToItem
+                                ? 'bg-amber-200/80 text-amber-950 border-amber-400'
+                                : activeFreightPct > 0
+                                ? 'bg-slate-100 text-slate-600 border-slate-300 line-through'
+                                : 'bg-slate-100 text-slate-500 border-slate-200'
+                            }`}
+                          >
+                            +{activeFreightPct.toFixed(2)}%
+                          </span>
+                        </span>
+                        <span className="block text-[11px] text-slate-600 mt-0.5 leading-snug">
+                          {activeFreightPct > 0
+                            ? applyFreight
+                              ? 'Se suma al costo en inventario y al cálculo de precio de venta/utilidad. La factura mantiene el costo original.'
+                              : 'Desmarcado: este artículo se guardará en inventario con su costo original sin flete.'
+                            : 'Agrega el monto total de la factura y activa el flete en la orden de compra para calcular este porcentaje automáticamente.'}
+                        </span>
+                      </span>
+                    </label>
+
+                    {!formData.hasVariants ? (
+                      <div className="sm:w-52 shrink-0 bg-white border border-amber-300/90 rounded-lg px-3 py-2">
+                        <span className="block text-[10px] font-bold uppercase tracking-wide text-amber-900">
+                          Costo con flete (Inventario)
+                        </span>
+                        <div className="flex items-baseline justify-between gap-2 mt-0.5">
+                          <span
+                            className={`font-mono font-black text-sm tabular-nums ${
+                              isFreightAppliedToItem ? 'text-amber-950' : 'text-slate-500'
+                            }`}
+                          >
+                            {formatUSD(formPricing.costWithFreightUSD)}
+                          </span>
+                          <span className="text-[10px] font-mono text-amber-800 font-semibold tabular-nums">
+                            {isFreightAppliedToItem && formPricing.baseCostUSD > 0
+                              ? `+${formatUSD(formPricing.freightAddedPerUnitUSD)}/u`
+                              : activeFreightPct > 0 && !applyFreight
+                              ? 'Sin flete'
+                              : '+$0.00/u'}
+                          </span>
+                        </div>
+                      </div>
+                    ) : (
+                      activeFreightPct > 0 && (
+                        <div className="sm:w-52 shrink-0 bg-white border border-amber-300/90 rounded-lg px-3 py-2">
+                          <span className="block text-[10px] font-bold uppercase tracking-wide text-amber-900">
+                            Costo c/flete (Variantes)
+                          </span>
+                          <span
+                            className={`font-mono font-bold text-xs block mt-0.5 tabular-nums ${
+                              applyFreight ? 'text-amber-950' : 'text-slate-500'
+                            }`}
+                          >
+                            {applyFreight
+                              ? formVariantSummary && formVariantSummary.minCostWithFreight > 0
+                                ? formVariantSummary.hasCostWithFreightRange
+                                  ? `${formatUSD(formVariantSummary.minCostWithFreight)} – ${formatUSD(formVariantSummary.maxCostWithFreight)}`
+                                  : formatUSD(formVariantSummary.minCostWithFreight)
+                                : `+${activeFreightPct.toFixed(2)}% por variante`
+                              : 'Sin flete'}
+                          </span>
+                        </div>
+                      )
+                    )}
+                  </div>
+                )}
+
                 {formData.hasVariants ? (
                   <div className="space-y-3">
                     <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-300 bg-amber-50/80 px-3.5 py-2.5 text-xs text-amber-950">
@@ -2161,7 +2326,9 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
                         />
                         <span className="text-[10px] text-slate-500 block mt-1.5">
                           {isPurchaseOrder
-                            ? 'Costo unitario original en factura del proveedor'
+                            ? isFreightAppliedToItem && formPricing.baseCostUSD > 0
+                              ? `Factura original · Inv. c/flete: ${formatUSD(formPricing.costWithFreightUSD)}`
+                              : 'Costo unitario original en factura del proveedor'
                             : 'Costo base en dólares / divisas'}
                         </span>
                       </div>
@@ -2230,6 +2397,11 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
                         <div>
                           <label className="block text-[10px] font-bold text-slate-600 mb-1">
                             Sugerir Precios por % Utilidad
+                            {isFreightAppliedToItem && formPricing.baseCostUSD > 0 && (
+                              <span className="ml-1 font-mono text-amber-800">
+                                (sobre {formatUSD(formPricing.costWithFreightUSD)} c/flete)
+                              </span>
+                            )}
                           </label>
                           <div className="inline-flex rounded-lg border border-slate-200 bg-slate-50 p-0.5">
                             <button
@@ -2307,7 +2479,10 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
                       <div>
                         <span className="text-[10px] uppercase tracking-wider font-extrabold flex items-center gap-1">
                           <Lock className="w-3 h-3" />
-                          <span>% Utilidad Real en Divisas (Solo Admin)</span>
+                          <span>
+                            % Utilidad Real en Divisas (Solo Admin)
+                            {isFreightAppliedToItem && ` · c/flete +${activeFreightPct.toFixed(2)}%`}
+                          </span>
                         </span>
                         <div className="flex flex-wrap items-baseline gap-3 mt-0.5 font-mono">
                           <span className="text-base font-black">
@@ -3091,14 +3266,18 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
                             const isEditingUrlForThis = variantUrlModalId === variant.id;
 
                             const vCostUSD = Math.max(0, Number(variant.costPrice) || 0);
+                            const vEffectiveCostUSD =
+                              isFreightAppliedToItem && vCostUSD > 0
+                                ? round2(vCostUSD * activeFreightMultiplier)
+                                : vCostUSD;
                             const vSaleUsdBcv = Math.max(0, Number(variant.salePrice) || 0);
                             const vSaleBsBcv = round2(vSaleUsdBcv * rate);
                             const vPricingAnalysis = calculateProductPricing(
                               {
-                                costPrice: vCostUSD,
+                                costPrice: vEffectiveCostUSD,
                                 costCurrencyOrigin: 'DIVISAS',
-                                costPriceBs: round2(vCostUSD * usdtRate),
-                                referenceCostUSD: vCostUSD,
+                                costPriceBs: round2(vEffectiveCostUSD * usdtRate),
+                                referenceCostUSD: vEffectiveCostUSD,
                                 salePrice: vSaleUsdBcv,
                                 salePriceRefUSD: Number(variant.salePriceRefUSD) || 0,
                                 salePriceBsBcv: vSaleBsBcv,
@@ -3352,7 +3531,7 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
                                 <div className="grid grid-cols-12 gap-2 items-start pt-1.5 border-t border-slate-200/80">
                                   <div className="col-span-6 sm:col-span-3">
                                     <label className="block text-[9px] font-bold uppercase text-slate-500 mb-0.5">
-                                      Costo Divisas ($)
+                                      {isPurchaseOrder ? 'Costo Factura ($)' : 'Costo Divisas ($)'}
                                     </label>
                                     <input
                                       type="number"
@@ -3373,6 +3552,11 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
                                       placeholder="0.00"
                                       className="w-full px-2 py-1.5 rounded-lg border border-slate-300 bg-white text-xs font-mono font-semibold text-slate-900 tabular-nums"
                                     />
+                                    {isFreightAppliedToItem && vCostUSD > 0 && (
+                                      <span className="text-[10px] font-mono text-amber-800 font-bold block mt-0.5 tabular-nums">
+                                        Inv. c/flete: {formatUSD(vEffectiveCostUSD)}
+                                      </span>
+                                    )}
                                   </div>
 
                                   <div className="col-span-6 sm:col-span-3">
@@ -4294,6 +4478,11 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
                         {isPurchaseOrder ? (
                           <span className="font-semibold text-amber-900 bg-amber-50 border border-amber-200 px-2 py-0.5 rounded font-mono">
                             Total compra: {formatUSD(formPurchaseSummary.totalUSD)} ({formPurchaseSummary.quantity} {summaryUnit.pluralShort})
+                            {isFreightAppliedToItem && formPurchaseSummary.totalUSD > 0 && (
+                              <span className="text-amber-700 font-normal">
+                                {' '}· Inv. c/flete: {formatUSD(round2(formPurchaseSummary.totalUSD * activeFreightMultiplier))}
+                              </span>
+                            )}
                           </span>
                         ) : formData.tracksInventory ? (
                           <span>

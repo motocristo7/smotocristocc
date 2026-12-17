@@ -24,6 +24,7 @@ import {
 import {
   calculateProductPricing,
   calculatePurchaseFreight,
+  getPurchaseFreightBaseTotalUSD,
   round2,
   round4,
 } from '../../utils/pricing';
@@ -239,6 +240,7 @@ export const PurchaseOrdersView: React.FC = () => {
   );
   const [ordApplyStock, setOrdApplyStock] = useState<boolean>(true);
   const [ordSyncInventoryDelta, setOrdSyncInventoryDelta] = useState<boolean>(true);
+  const [ordDeclaredInvoiceTotalUSD, setOrdDeclaredInvoiceTotalUSD] = useState<string>('');
   const [ordHasFreight, setOrdHasFreight] = useState<boolean>(false);
   const [ordFreightAmountUSD, setOrdFreightAmountUSD] = useState<string>('');
   const [ordPaymentOption, setOrdPaymentOption] = useState<'PENDIENTE' | 'ABONO' | 'PAGADO'>('PENDIENTE');
@@ -533,6 +535,7 @@ export const PurchaseOrdersView: React.FC = () => {
     setOrdReceivedDate(new Date().toISOString().split('T')[0]);
     setOrdApplyStock(true);
     setOrdSyncInventoryDelta(true);
+    setOrdDeclaredInvoiceTotalUSD('');
     setOrdHasFreight(false);
     setOrdFreightAmountUSD('');
     setOrdPaymentOption('PENDIENTE');
@@ -585,6 +588,11 @@ export const PurchaseOrdersView: React.FC = () => {
     setOrdReceivedDate(po.receivedDate || new Date().toISOString().split('T')[0]);
     setOrdApplyStock(!po.stockApplied);
     setOrdSyncInventoryDelta(true);
+    setOrdDeclaredInvoiceTotalUSD(
+      po.declaredInvoiceTotalUSD && Number(po.declaredInvoiceTotalUSD) > 0
+        ? String(po.declaredInvoiceTotalUSD)
+        : ''
+    );
     const hasSavedFreight = Boolean(po.hasFreight && Number(po.freightAmountUSD) > 0);
     setOrdHasFreight(hasSavedFreight);
     setOrdFreightAmountUSD(hasSavedFreight ? String(po.freightAmountUSD) : '');
@@ -852,6 +860,7 @@ export const PurchaseOrdersView: React.FC = () => {
         hasVariants: false,
         variants: [],
         totalCostUSD: round2(unitCost),
+        applyFreight: true,
         isNewProduct: false,
       },
     ]);
@@ -866,6 +875,7 @@ export const PurchaseOrdersView: React.FC = () => {
       extraReservedSkus: [] as Array<{ sku: string; name: string }>,
       extraReservedBarcodes: [] as Array<{ barcode: string; name: string }>,
       initialPurchaseQuantity: 1,
+      initialApplyFreight: true,
       existingWarehouseStockHint: undefined as number | undefined,
       existingVariantStockById: undefined as Record<string, number> | undefined,
       sessionKey: 'closed',
@@ -946,6 +956,8 @@ export const PurchaseOrdersView: React.FC = () => {
         extraReservedSkus,
         extraReservedBarcodes,
         initialPurchaseQuantity: 1,
+        initialApplyFreight:
+          excludeRowIdx >= 0 ? ordItems[excludeRowIdx]?.applyFreight !== false : true,
         existingVariantStockById: stockMap,
         sessionKey: `addvar-${prod.id}-${productModalTarget.seq}`,
       };
@@ -1063,6 +1075,7 @@ export const PurchaseOrdersView: React.FC = () => {
       extraReservedSkus,
       extraReservedBarcodes,
       initialPurchaseQuantity: Math.max(0.001, Number(it.quantity) || 1),
+      initialApplyFreight: it.applyFreight !== false,
       existingWarehouseStockHint:
         existingProd && !mergedHasVariants && tracksInv
           ? Number(existingProd.stock) || 0
@@ -1183,6 +1196,7 @@ export const PurchaseOrdersView: React.FC = () => {
       hasVariants: hasVars,
       variants: cleanVariants,
       totalCostUSD,
+      applyFreight: meta.applyFreight !== undefined ? meta.applyFreight : existingItem?.applyFreight ?? true,
       isNewProduct,
     };
 
@@ -1307,14 +1321,24 @@ export const PurchaseOrdersView: React.FC = () => {
     [ordItems]
   );
 
+  const ordDeclaredInvoiceTotalNum = useMemo(() => {
+    const parsed = parseFloat(ordDeclaredInvoiceTotalUSD);
+    return Number.isFinite(parsed) && parsed > 0 ? round2(parsed) : 0;
+  }, [ordDeclaredInvoiceTotalUSD]);
+
   const ordFreightAmountNum = useMemo(() => {
     const parsed = parseFloat(ordFreightAmountUSD);
     return Number.isFinite(parsed) && parsed > 0 ? round2(parsed) : 0;
   }, [ordFreightAmountUSD]);
 
+  const ordFreightBaseUSD = useMemo(
+    () => getPurchaseFreightBaseTotalUSD(ordDeclaredInvoiceTotalNum, ordTotalUSD),
+    [ordDeclaredInvoiceTotalNum, ordTotalUSD]
+  );
+
   const ordFreightInfo = useMemo(
-    () => calculatePurchaseFreight(ordHasFreight, ordFreightAmountNum, ordTotalUSD),
-    [ordHasFreight, ordFreightAmountNum, ordTotalUSD]
+    () => calculatePurchaseFreight(ordHasFreight, ordFreightAmountNum, ordFreightBaseUSD),
+    [ordHasFreight, ordFreightAmountNum, ordFreightBaseUSD]
   );
 
   const handleSaveOrder = (e: React.FormEvent) => {
@@ -1379,6 +1403,7 @@ export const PurchaseOrdersView: React.FC = () => {
         receivedDate: ordReceivedStatus === 'RECIBIDA' ? ordReceivedDate : undefined,
         applyStockToInventory: ordApplyStock,
         syncInventoryDelta: ordSyncInventoryDelta,
+        declaredInvoiceTotalUSD: ordDeclaredInvoiceTotalNum > 0 ? ordDeclaredInvoiceTotalNum : 0,
         hasFreight: ordHasFreight,
         freightAmountUSD: ordHasFreight ? ordFreightAmountNum : 0,
         payments: ordPayments,
@@ -1427,6 +1452,7 @@ export const PurchaseOrdersView: React.FC = () => {
       receivedStatus: ordReceivedStatus,
       receivedDate: ordReceivedStatus === 'RECIBIDA' ? ordReceivedDate : undefined,
       applyStockToInventory: ordApplyStock,
+      declaredInvoiceTotalUSD: ordDeclaredInvoiceTotalNum > 0 ? ordDeclaredInvoiceTotalNum : undefined,
       hasFreight: ordHasFreight,
       freightAmountUSD: ordHasFreight ? ordFreightAmountNum : 0,
       notes: ordNotes.trim() || undefined,
@@ -2171,7 +2197,7 @@ export const PurchaseOrdersView: React.FC = () => {
                                 const poFreight = calculatePurchaseFreight(
                                   po.hasFreight,
                                   po.freightAmountUSD,
-                                  po.totalUSD
+                                  getPurchaseFreightBaseTotalUSD(po.declaredInvoiceTotalUSD, po.totalUSD)
                                 );
                                 return (
                                   <div
@@ -2226,9 +2252,14 @@ export const PurchaseOrdersView: React.FC = () => {
                                           {formatUSD(item.totalCostUSD)}
                                         </strong>
                                       </span>
-                                      {poFreight.costMultiplier > 1 && (
+                                      {poFreight.costMultiplier > 1 && item.applyFreight !== false && (
                                         <span className="block text-[10px] text-amber-800">
                                           Inv: {formatUSD(round2(item.unitCostUSD * poFreight.costMultiplier))} c/u
+                                        </span>
+                                      )}
+                                      {poFreight.costMultiplier > 1 && item.applyFreight === false && (
+                                        <span className="block text-[10px] text-slate-400">
+                                          Sin flete
                                         </span>
                                       )}
                                     </div>
@@ -2295,7 +2326,7 @@ export const PurchaseOrdersView: React.FC = () => {
                               const poFreight = calculatePurchaseFreight(
                                 po.hasFreight,
                                 po.freightAmountUSD,
-                                po.totalUSD
+                                getPurchaseFreightBaseTotalUSD(po.declaredInvoiceTotalUSD, po.totalUSD)
                               );
                               return (
                                 <div className="flex items-center justify-between text-[11px] text-amber-800">
@@ -2966,6 +2997,142 @@ export const PurchaseOrdersView: React.FC = () => {
                 )}
               </div>
 
+              {/* Total de Factura y Flete (antes de agregar los artículos para conocer el % desde el primero) */}
+              <div className="bg-amber-50/70 rounded-2xl border border-amber-200 p-4 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h4 className="text-xs font-bold uppercase tracking-wider text-amber-950 flex items-center gap-1.5">
+                    <Receipt className="w-4 h-4 text-amber-600" />
+                    <span>Monto Total de la Factura y Flete</span>
+                  </h4>
+                  {ordHasFreight && ordFreightInfo.freightPercentage > 0 && (
+                    <span className="text-[11px] font-mono font-extrabold bg-amber-200/80 text-amber-950 border border-amber-400 px-2 py-0.5 rounded-lg">
+                      Flete: +{ordFreightInfo.freightPercentage.toFixed(2)}%
+                    </span>
+                  )}
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 items-start">
+                  <div className="bg-white rounded-xl border border-amber-200/90 p-3">
+                    <label className="block text-xs font-bold text-slate-800 mb-1">
+                      Monto total de la factura ($ USD)
+                    </label>
+                    <input
+                      type="number"
+                      step="any"
+                      min={0}
+                      value={ordDeclaredInvoiceTotalUSD}
+                      onChange={(e) => setOrdDeclaredInvoiceTotalUSD(e.target.value)}
+                      placeholder="Ej: 500.00 (antes de cargar artículos)"
+                      className="w-full px-3 py-2 bg-slate-50 focus:bg-white border border-slate-300 rounded-lg text-sm font-mono font-bold text-slate-900 focus:outline-none focus:ring-2 focus:ring-amber-500"
+                    />
+                    {ordDeclaredInvoiceTotalNum > 0 ? (
+                      <div className="mt-1.5 flex flex-wrap items-center justify-between gap-1 text-[10px]">
+                        {Math.abs(ordTotalUSD - ordDeclaredInvoiceTotalNum) <= 0.01 ? (
+                          <span className="font-bold text-emerald-700">
+                            ✓ Cuadra exacto con los artículos cargados ({formatUSD(ordTotalUSD)})
+                          </span>
+                        ) : ordTotalUSD < ordDeclaredInvoiceTotalNum ? (
+                          <span className="font-semibold text-amber-800 font-mono">
+                            Cargado: {formatUSD(ordTotalUSD)} · Faltan{' '}
+                            {formatUSD(round2(ordDeclaredInvoiceTotalNum - ordTotalUSD))}
+                          </span>
+                        ) : (
+                          <span className="font-semibold text-rose-700 font-mono">
+                            Cargado: {formatUSD(ordTotalUSD)} · Excede por{' '}
+                            {formatUSD(round2(ordTotalUSD - ordDeclaredInvoiceTotalNum))}
+                          </span>
+                        )}
+                        {ordItems.length > 0 &&
+                          Math.abs(ordTotalUSD - ordDeclaredInvoiceTotalNum) > 0.01 && (
+                            <button
+                              type="button"
+                              onClick={() => setOrdDeclaredInvoiceTotalUSD(String(ordTotalUSD))}
+                              className="font-sans font-bold text-amber-900 underline hover:text-amber-700 cursor-pointer"
+                            >
+                              Usar {formatUSD(ordTotalUSD)}
+                            </button>
+                          )}
+                      </div>
+                    ) : (
+                      <p className="text-[10px] text-slate-500 mt-1 leading-snug">
+                        Ingrésalo antes de cargar cada artículo para calcular el % de flete desde el primer producto (sin flete).
+                      </p>
+                    )}
+                  </div>
+
+                  <div className="bg-white rounded-xl border border-amber-200/90 p-3">
+                    <label className="flex items-start gap-2.5 text-xs text-slate-900 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={ordHasFreight}
+                        onChange={(e) => {
+                          const checked = e.target.checked;
+                          setOrdHasFreight(checked);
+                          if (!checked) setOrdFreightAmountUSD('');
+                        }}
+                        className="mt-0.5 rounded text-amber-600 focus:ring-amber-500"
+                      />
+                      <span className="flex-1">
+                        <span className="font-bold inline-flex items-center gap-1.5">
+                          <Truck className="w-3.5 h-3.5 text-amber-600" />
+                          <span>¿Se pagó flete en este pedido?</span>
+                        </span>
+                        <span className="block text-[11px] text-slate-600 mt-0.5 leading-snug">
+                          El porcentaje se podrá sumar automáticamente a cada artículo al llenar su ficha. La factura y los abonos conservan sus costos y total originales.
+                        </span>
+                      </span>
+                    </label>
+                  </div>
+                </div>
+
+                {ordHasFreight && (
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 bg-white rounded-xl border border-amber-200/90 p-3">
+                    <div>
+                      <label className="block text-[11px] font-bold text-slate-700 mb-1">
+                        Monto del flete ($ USD) *
+                      </label>
+                      <input
+                        type="number"
+                        step="any"
+                        min={0}
+                        value={ordFreightAmountUSD}
+                        onChange={(e) => setOrdFreightAmountUSD(e.target.value)}
+                        placeholder="0.00"
+                        className="w-full px-3 py-2 bg-slate-50 border border-slate-300 rounded-lg text-sm font-mono font-bold text-slate-900 focus:outline-none focus:ring-2 focus:ring-amber-500"
+                      />
+                    </div>
+
+                    <div className="bg-amber-50 border border-amber-200 rounded-lg px-3 py-2 flex flex-col justify-center">
+                      <span className="text-[10px] font-bold uppercase text-amber-800">
+                        % del flete sobre factura
+                      </span>
+                      <span className="font-mono font-extrabold text-base text-amber-950">
+                        {ordFreightInfo.freightPercentage.toFixed(2)}%
+                      </span>
+                      <span className="text-[10px] text-amber-700">
+                        {ordDeclaredInvoiceTotalNum > 0
+                          ? `sobre ${formatUSD(ordDeclaredInvoiceTotalNum)} (total factura)`
+                          : ordTotalUSD > 0
+                          ? `sobre ${formatUSD(ordTotalUSD)} (artículos)`
+                          : 'Ingresa el monto total de la factura'}
+                      </span>
+                    </div>
+
+                    <div className="bg-slate-50 border border-slate-200 rounded-lg px-3 py-2 flex flex-col justify-center">
+                      <span className="text-[10px] font-bold uppercase text-slate-600">
+                        Total con flete (Ref. Inv.)
+                      </span>
+                      <span className="font-mono font-bold text-base text-slate-900">
+                        {formatUSD(round2(ordFreightBaseUSD + ordFreightAmountNum))}
+                      </span>
+                      <span className="text-[10px] text-slate-500">
+                        Factura a pagar: {formatUSD(ordTotalUSD > 0 ? ordTotalUSD : ordDeclaredInvoiceTotalNum)}
+                      </span>
+                    </div>
+                  </div>
+                )}
+              </div>
+
               {/* Section 2: Repuestos que se están comprando */}
               <div className="bg-slate-50 rounded-2xl border border-slate-200 p-4 space-y-3">
                 <div className="flex flex-wrap items-center justify-between gap-2">
@@ -3097,10 +3264,11 @@ export const PurchaseOrdersView: React.FC = () => {
                             }) || 'Por variante'
                           : it.sku || 'AUTO';
                         const activeBcv = parseFloat(ordBcvRate) > 0 ? parseFloat(ordBcvRate) : bcvRate;
-                        const effectiveInventoryUnitCost =
-                          ordFreightInfo.costMultiplier > 1
-                            ? round2(it.unitCostUSD * ordFreightInfo.costMultiplier)
-                            : it.unitCostUSD;
+                        const itemAppliesFreight =
+                          ordFreightInfo.costMultiplier > 1 && it.applyFreight !== false;
+                        const effectiveInventoryUnitCost = itemAppliesFreight
+                          ? round2(it.unitCostUSD * ordFreightInfo.costMultiplier)
+                          : it.unitCostUSD;
                         const itemPricing = calculateProductPricing(
                           {
                             costPrice: effectiveInventoryUnitCost,
@@ -3197,6 +3365,11 @@ export const PurchaseOrdersView: React.FC = () => {
                                         Mayor
                                       </span>
                                     )}
+                                    {ordFreightInfo.costMultiplier > 1 && it.applyFreight === false && (
+                                      <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-500 border border-slate-200 text-[10px] font-semibold">
+                                        Sin flete
+                                      </span>
+                                    )}
                                   </div>
                                   <div className="flex flex-wrap items-center gap-2 text-[10px] font-mono text-slate-500 mt-0.5">
                                     <span className="truncate max-w-60" title={skuDisplay}>
@@ -3250,7 +3423,7 @@ export const PurchaseOrdersView: React.FC = () => {
                                       <span className="font-mono font-semibold text-slate-800">
                                         {formatUSD(it.unitCostUSD)}
                                       </span>
-                                      {ordFreightInfo.costMultiplier > 1 && (
+                                      {itemAppliesFreight && (
                                         <span className="text-[9px] font-mono text-amber-800 font-bold block">
                                           Inv: {formatUSD(effectiveInventoryUnitCost)}
                                         </span>
@@ -3296,7 +3469,7 @@ export const PurchaseOrdersView: React.FC = () => {
                                         }
                                         className="w-22 px-2 py-1 bg-slate-50 border border-slate-300 rounded-lg font-mono text-xs text-right"
                                       />
-                                      {ordFreightInfo.costMultiplier > 1 && (
+                                      {itemAppliesFreight && (
                                         <span
                                           className="text-[9px] font-mono text-amber-800 font-bold block text-right mt-0.5"
                                           title="Costo unitario que se guardará en inventario con el porcentaje de flete incluido"
@@ -3419,7 +3592,7 @@ export const PurchaseOrdersView: React.FC = () => {
                         </span>
                         {ordHasFreight && ordFreightAmountNum > 0 && (
                           <span className="text-[10px] text-amber-300 block mt-0.5">
-                            El flete (+{formatUSD(ordFreightAmountNum)} · {ordFreightInfo.freightPercentage.toFixed(2)}%) solo se suma al costo en inventario; la factura y los abonos mantienen este total original.
+                            El flete (+{formatUSD(ordFreightAmountNum)} · {ordFreightInfo.freightPercentage.toFixed(2)}%) solo se suma al costo en inventario de los artículos con flete activo; la factura y los abonos mantienen este total original.
                           </span>
                         )}
                       </div>
@@ -3436,76 +3609,6 @@ export const PurchaseOrdersView: React.FC = () => {
                     </div>
                   </div>
                 )}
-
-                {/* Flete del pedido (se prorratea solo al costo en inventario) */}
-                <div className="bg-amber-50/60 border border-amber-200 rounded-xl p-3.5 space-y-3">
-                  <label className="flex items-start gap-2.5 text-xs text-slate-900 cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={ordHasFreight}
-                      onChange={(e) => {
-                        const checked = e.target.checked;
-                        setOrdHasFreight(checked);
-                        if (!checked) setOrdFreightAmountUSD('');
-                      }}
-                      className="mt-0.5 rounded text-amber-600 focus:ring-amber-500"
-                    />
-                    <span className="flex-1">
-                      <span className="font-bold inline-flex items-center gap-1.5">
-                        <Truck className="w-3.5 h-3.5 text-amber-600" />
-                        <span>¿Se pagó flete en este pedido?</span>
-                      </span>
-                      <span className="block text-[11px] text-slate-600 mt-0.5">
-                        El porcentaje del flete se sumará automáticamente al costo de cada producto en inventario. La factura y los abonos conservan sus costos y total originales.
-                      </span>
-                    </span>
-                  </label>
-
-                  {ordHasFreight && (
-                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 bg-white rounded-xl border border-amber-200/80 p-3">
-                      <div>
-                        <label className="block text-[11px] font-bold text-slate-700 mb-1">
-                          Monto del flete ($ USD) *
-                        </label>
-                        <input
-                          type="number"
-                          step="any"
-                          min={0}
-                          value={ordFreightAmountUSD}
-                          onChange={(e) => setOrdFreightAmountUSD(e.target.value)}
-                          placeholder="0.00"
-                          className="w-full px-3 py-2 bg-slate-50 border border-slate-300 rounded-lg text-sm font-mono font-bold text-slate-900 focus:outline-none focus:ring-2 focus:ring-amber-500"
-                        />
-                      </div>
-
-                      <div className="bg-amber-50 border border-amber-200 rounded-lg px-3 py-2 flex flex-col justify-center">
-                        <span className="text-[10px] font-bold uppercase text-amber-800">
-                          % del flete sobre factura
-                        </span>
-                        <span className="font-mono font-extrabold text-base text-amber-950">
-                          {ordFreightInfo.freightPercentage.toFixed(2)}%
-                        </span>
-                        <span className="text-[10px] text-amber-700">
-                          {ordTotalUSD > 0
-                            ? `sobre ${formatUSD(ordTotalUSD)}`
-                            : 'Agrega repuestos para calcular'}
-                        </span>
-                      </div>
-
-                      <div className="bg-slate-50 border border-slate-200 rounded-lg px-3 py-2 flex flex-col justify-center">
-                        <span className="text-[10px] font-bold uppercase text-slate-600">
-                          Total con flete (Ref. Inv.)
-                        </span>
-                        <span className="font-mono font-bold text-base text-slate-900">
-                          {formatUSD(round2(ordTotalUSD + ordFreightAmountNum))}
-                        </span>
-                        <span className="text-[10px] text-slate-500">
-                          Factura a pagar: {formatUSD(ordTotalUSD)}
-                        </span>
-                      </div>
-                    </div>
-                  )}
-                </div>
 
                 {(!editingOrder || !editingOrder.stockApplied) && (
                   <label className="flex items-start gap-2.5 text-xs text-slate-800 cursor-pointer bg-emerald-50 p-3 rounded-xl border border-emerald-200">
@@ -4589,8 +4692,11 @@ export const PurchaseOrdersView: React.FC = () => {
                       ? ` (incluyendo +${calculatePurchaseFreight(
                           receiveModalOrder.hasFreight,
                           receiveModalOrder.freightAmountUSD,
-                          receiveModalOrder.totalUSD
-                        ).freightPercentage.toFixed(2)}% de flete)`
+                          getPurchaseFreightBaseTotalUSD(
+                            receiveModalOrder.declaredInvoiceTotalUSD,
+                            receiveModalOrder.totalUSD
+                          )
+                        ).freightPercentage.toFixed(2)}% de flete en los artículos marcados)`
                       : ''}.
                   </span>
                 </label>
@@ -4699,7 +4805,10 @@ export const PurchaseOrdersView: React.FC = () => {
                 const detailFreight = calculatePurchaseFreight(
                   detailOrder.hasFreight,
                   detailOrder.freightAmountUSD,
-                  detailOrder.totalUSD
+                  getPurchaseFreightBaseTotalUSD(
+                    detailOrder.declaredInvoiceTotalUSD,
+                    detailOrder.totalUSD
+                  )
                 );
                 return (
                   <div className="flex flex-wrap items-center justify-between gap-2 bg-amber-50 px-3.5 py-2.5 rounded-xl border border-amber-200 text-amber-950">
@@ -5246,6 +5355,12 @@ export const PurchaseOrdersView: React.FC = () => {
             ? ordFreightInfo.freightPercentage
             : undefined
         }
+        freightCostMultiplier={
+          ordHasFreight && ordFreightInfo.costMultiplier > 1
+            ? ordFreightInfo.costMultiplier
+            : undefined
+        }
+        initialApplyFreight={productModalData.initialApplyFreight}
         zIndexClass="z-[70]"
         sessionKey={productModalData.sessionKey}
         onSave={handleSaveProductFromModal}

@@ -95,6 +95,17 @@ export function calculatePurchaseFreight(
   };
 }
 
+export function getPurchaseFreightBaseTotalUSD(
+  declaredInvoiceTotalUSD: number | undefined,
+  itemsTotalUSD: number
+): number {
+  const declared = Number(declaredInvoiceTotalUSD);
+  if (Number.isFinite(declared) && declared > 0) {
+    return round2(declared);
+  }
+  return Math.max(0, Number(itemsTotalUSD) || 0);
+}
+
 export function getEffectiveUsdtRate(bcvRate: number, usdtRate?: number): number {
   const safeBcv = Number(bcvRate) > 0 ? Number(bcvRate) : 1;
   const safeUsdt = Number(usdtRate) > 0 ? Number(usdtRate) : safeBcv;

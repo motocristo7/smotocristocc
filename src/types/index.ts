@@ -1478,6 +1478,9 @@ export interface PurchaseOrder {
   totalUSD: number;
   bcvRate: number;
   totalBs: number;
+  hasFreight?: boolean; // Indica si se pagó flete en el pedido
+  freightAmountUSD?: number; // Monto del flete en USD (solo se prorratea al costo en inventario; no suma a totalUSD ni abonos)
+  freightPercentage?: number; // % que representa el flete sobre totalUSD (4 decimales)
   paymentType: 'CONTADO' | 'CREDITO';
   paymentCurrencyCondition?: PurchaseOrderCurrencyCondition; // 'DIVISAS' | 'BS_BCV'
   creditDays?: number; // Días de crédito si paymentType === 'CREDITO'

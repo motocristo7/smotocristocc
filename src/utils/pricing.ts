@@ -64,6 +64,37 @@ export function round4(value: number): number {
   return Math.round(value * 10000) / 10000;
 }
 
+export interface PurchaseFreightInfo {
+  hasFreight: boolean;
+  freightAmountUSD: number;
+  freightPercentage: number; // % que representa el flete sobre el total original de la factura (hasta 4 decimales)
+  costMultiplier: number; // 1 + freightAmountUSD / invoiceTotalUSD (1 si no aplica)
+}
+
+export function calculatePurchaseFreight(
+  hasFreight: boolean | undefined,
+  freightAmountUSD: number | undefined,
+  invoiceTotalUSD: number
+): PurchaseFreightInfo {
+  const safeTotal = Math.max(0, Number(invoiceTotalUSD) || 0);
+  const safeAmount = hasFreight ? round2(Math.max(0, Number(freightAmountUSD) || 0)) : 0;
+  if (!hasFreight || safeAmount <= 0 || safeTotal <= 0) {
+    return {
+      hasFreight: Boolean(hasFreight && safeAmount > 0),
+      freightAmountUSD: safeAmount,
+      freightPercentage: 0,
+      costMultiplier: 1,
+    };
+  }
+  const ratio = safeAmount / safeTotal;
+  return {
+    hasFreight: true,
+    freightAmountUSD: safeAmount,
+    freightPercentage: round4(ratio * 100),
+    costMultiplier: 1 + ratio,
+  };
+}
+
 export function getEffectiveUsdtRate(bcvRate: number, usdtRate?: number): number {
   const safeBcv = Number(bcvRate) > 0 ? Number(bcvRate) : 1;
   const safeUsdt = Number(usdtRate) > 0 ? Number(usdtRate) : safeBcv;

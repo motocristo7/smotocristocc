@@ -36,6 +36,7 @@ import {
   hasValidWhatsAppPhone,
 } from '../../utils/whatsapp';
 import { downloadServiceOrderPDF } from '../../utils/pdfInvoice';
+import { productHasVariants } from '../../utils/productVariants';
 import { uploadImageToGoogleDrive } from '../../services/storageService';
 import { GoogleDriveConnectCard } from './GoogleDriveConnectCard';
 import {
@@ -746,7 +747,13 @@ const ServicePartsPicker: React.FC<ServicePartsPickerProps> = ({
         const compatNorm = normalizeText(p.compatibility);
         const locNorm = normalizeText(p.warehouseLocation);
         const catNorm = normalizeText(p.category);
-        const combined = `${nameNorm} ${skuNorm} ${barcodeNorm} ${brandNorm} ${compatNorm} ${locNorm} ${catNorm}`;
+        const variantSkusNorm = productHasVariants(p)
+          ? p.variants!.map((v) => normalizeText(v.sku)).filter(Boolean)
+          : [];
+        const variantBarcodesNorm = productHasVariants(p)
+          ? p.variants!.map((v) => normalizeText(v.barcode)).filter(Boolean)
+          : [];
+        const combined = `${nameNorm} ${skuNorm} ${barcodeNorm} ${brandNorm} ${compatNorm} ${locNorm} ${catNorm} ${variantSkusNorm.join(' ')} ${variantBarcodesNorm.join(' ')}`;
 
         if (tokens.length === 0) {
           return { product: p, score: !productTracksInventory(p) || p.stock > 0 ? 10 : 1 };
@@ -757,7 +764,14 @@ const ServicePartsPicker: React.FC<ServicePartsPickerProps> = ({
         }
 
         let score = 40;
-        if (skuNorm === q || barcodeNorm === q) score += 100;
+        if (
+          skuNorm === q ||
+          barcodeNorm === q ||
+          variantSkusNorm.includes(q) ||
+          variantBarcodesNorm.includes(q)
+        ) {
+          score += 100;
+        }
         else if (nameNorm.startsWith(q)) score += 70;
         else if (nameNorm.includes(q)) score += 50;
         if (!productTracksInventory(p) || p.stock > 0) score += 15;

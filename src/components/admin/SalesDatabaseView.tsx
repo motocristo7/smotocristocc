@@ -30,6 +30,7 @@ import {
   buildMercadoLibreDeliveryStatusWhatsAppMessage,
 } from '../../utils/whatsapp';
 import { downloadInvoicePDF } from '../../utils/pdfInvoice';
+import { doesProductVariantMatchQuery } from '../../utils/productVariants';
 import {
   formatScheduledSettlementVenezuela,
   isPendingTreasurySettlement,
@@ -1494,7 +1495,8 @@ export const SalesDatabaseView: React.FC = () => {
           (p.barcode && p.barcode.toLowerCase().includes(q)) ||
           (p.brand && p.brand.toLowerCase().includes(q)) ||
           (p.compatibility && p.compatibility.toLowerCase().includes(q)) ||
-          modelMatch
+          modelMatch ||
+          doesProductVariantMatchQuery(p, q)
         );
       })
       .slice(0, 8);

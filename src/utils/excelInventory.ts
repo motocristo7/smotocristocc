@@ -1,5 +1,6 @@
 import * as XLSX from 'xlsx';
 import { Product, ProductCategory, getProductCategories, normalizeProductCategories } from '../types';
+import { productHasVariants, getProductVariantBarcodes } from './productVariants';
 
 export const VALID_CATEGORIES: ProductCategory[] = [
   'Frenos',
@@ -197,7 +198,7 @@ export function exportInventoryToExcel(products: Product[], bcvRate: number) {
     const usesInv = p.tracksInventory !== false;
     return {
       codigo_sku: p.sku,
-      codigo_barra: p.barcode || '',
+      codigo_barra: productHasVariants(p) ? getProductVariantBarcodes(p).join(', ') : p.barcode || '',
       nombre_repuesto: p.name,
       categoria: getProductCategories(p).join(', '),
       marca: p.brand || 'Genérica',

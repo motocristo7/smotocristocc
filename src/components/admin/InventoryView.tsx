@@ -919,6 +919,39 @@ export const InventoryView: React.FC = () => {
     return null;
   };
 
+  const findVariantBarcodeConflict = (
+    rawBarcode: string,
+    currentVariantId: string,
+    currentIndex: number
+  ): string | null => {
+    const clean = rawBarcode.trim().toLowerCase();
+    if (!clean) return null;
+
+    const intraDup = formData.variants.find(
+      (v, idx) =>
+        (currentVariantId ? v.id !== currentVariantId : idx !== currentIndex) &&
+        (v.barcode || '').trim().toLowerCase() === clean
+    );
+    if (intraDup) {
+      return 'Repetido en otra variante de este artículo';
+    }
+
+    const otherProd = products.find((p) => {
+      if (p.id === editingProduct?.id) return false;
+      if (!productHasVariants(p) && (p.barcode || '').trim().toLowerCase() === clean) {
+        return true;
+      }
+      if (productHasVariants(p)) {
+        return p.variants!.some((v) => (v.barcode || '').trim().toLowerCase() === clean);
+      }
+      return false;
+    });
+    if (otherProd) {
+      return `Ya usado en: ${otherProd.name}`;
+    }
+    return null;
+  };
+
   const normalizedFormSku = formData.sku.trim().toLowerCase();
   const duplicateSkuProduct = useMemo(() => {
     if (!normalizedFormSku || formData.hasVariants) return null;
@@ -1184,6 +1217,7 @@ export const InventoryView: React.FC = () => {
             .filter(Boolean)
             .join(' ') ||
           missingPriceVariant.sku ||
+          missingPriceVariant.barcode ||
           'Sin etiqueta';
         setFormError(
           `⚠️ Cada variante debe tener su propio Precio de Venta BCV mayor a $0. Completa el precio de "${vName}".`
@@ -1216,6 +1250,38 @@ export const InventoryView: React.FC = () => {
         if (existingOther) {
           setFormError(
             `⚠️ El SKU de variante "${variant.sku}" ya está registrado en el inventario (${existingOther.name}). No se permiten SKUs repetidos.`
+          );
+          return;
+        }
+      }
+
+      const seenVariantBarcodes = new Set<string>();
+      for (const variant of normalizedVariants) {
+        const vBarcodeLower = (variant.barcode || '').trim().toLowerCase();
+        if (!vBarcodeLower) continue;
+        if (seenVariantBarcodes.has(vBarcodeLower)) {
+          setFormError(
+            `⚠️ El código de barra "${variant.barcode}" está repetido dentro de este mismo repuesto. Cada variante debe tener un código de barra único.`
+          );
+          return;
+        }
+        seenVariantBarcodes.add(vBarcodeLower);
+
+        const existingOther = products.find((p) => {
+          if (p.id === editingProduct?.id) return false;
+          if (!productHasVariants(p) && (p.barcode || '').trim().toLowerCase() === vBarcodeLower) {
+            return true;
+          }
+          if (productHasVariants(p)) {
+            return p.variants!.some(
+              (ov) => (ov.barcode || '').trim().toLowerCase() === vBarcodeLower
+            );
+          }
+          return false;
+        });
+        if (existingOther) {
+          setFormError(
+            `⚠️ El código de barra "${variant.barcode}" ya está registrado en el inventario (${existingOther.name}). No se permiten códigos de barra repetidos.`
           );
           return;
         }
@@ -1257,7 +1323,8 @@ export const InventoryView: React.FC = () => {
     const finalImageUrls =
       normalizedGallery.length > 0 ? normalizedGallery : [finalImageUrl];
 
-    const sanitizedBarcode = formData.barcode.trim() || undefined;
+    const hasValidVariants = Boolean(formData.hasVariants && normalizedVariants.length > 0);
+    const sanitizedBarcode = hasValidVariants ? undefined : formData.barcode.trim() || undefined;
     const sanitizedLocation = formData.warehouseLocation.trim() || undefined;
     const parsedWeightRaw = parseFloat(String(formData.weight || '').replace(',', '.'));
     const sanitizedWeight =
@@ -1270,8 +1337,6 @@ export const InventoryView: React.FC = () => {
           ? 'g'
           : 'kg'
         : undefined;
-
-    const hasValidVariants = Boolean(formData.hasVariants && normalizedVariants.length > 0);
     const anchorVariant = hasValidVariants
       ? normalizedVariants
           .slice()
@@ -2040,7 +2105,7 @@ export const InventoryView: React.FC = () => {
                               <span>{product.brand}</span>
                             </>
                           )}
-                          {product.barcode && (
+                          {!productHasVariants(product) && product.barcode && (
                             <>
                               <span aria-hidden="true" className="text-slate-300">·</span>
                               <span className="font-mono text-indigo-700 inline-flex items-center gap-0.5">
@@ -2089,7 +2154,7 @@ export const InventoryView: React.FC = () => {
                                 type="button"
                                 onClick={() => handleStartEdit(product)}
                                 className="text-left text-[11px] text-slate-600 hover:text-amber-800 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 leading-snug cursor-pointer"
-                                title="Editar variantes (medidas, tallas, colores, SKU y fotos)"
+                                title="Editar variantes (medidas, tallas, colores, SKU, código de barra y fotos)"
                               >
                                 <Layers className="w-3 h-3 text-amber-600 shrink-0" />
                                 <span className="font-semibold text-slate-800">
@@ -2123,6 +2188,15 @@ export const InventoryView: React.FC = () => {
                                       )}
                                       <span className="font-sans font-semibold text-slate-700">{vLabel}</span>
                                       {v.sku && <span className="text-slate-500">({v.sku})</span>}
+                                      {v.barcode && (
+                                        <span
+                                          className="text-indigo-700 inline-flex items-center gap-0.5"
+                                          title="Código de barra de esta variante"
+                                        >
+                                          <Barcode className="w-2.5 h-2.5 text-indigo-500 shrink-0" />
+                                          {v.barcode}
+                                        </span>
+                                      )}
                                       {vUnitPrice > 0 && (
                                         <span className="text-emerald-700 font-semibold">· {formatUSD(vUnitPrice)}</span>
                                       )}
@@ -2716,7 +2790,7 @@ export const InventoryView: React.FC = () => {
                     <p className="text-[11px] text-slate-600 mt-0.5 leading-snug">
                       {formData.hasVariants ? (
                         <>
-                          Modo variantes activo: el SKU, los precios y el stock se gestionan de forma individual en cada variante más abajo.{' '}
+                          Modo variantes activo: el SKU, el código de barra, los precios y el stock se gestionan de forma individual en cada variante más abajo.{' '}
                           <button
                             type="button"
                             onClick={() =>
@@ -2731,7 +2805,7 @@ export const InventoryView: React.FC = () => {
                           </button>
                         </>
                       ) : (
-                        'Ideal para pistones/anillos por medida (STD, 0.25, 0.50...), cascos, guantes, chaquetas o colores. Elige primero esta opción porque de ella dependen el SKU, los precios y el stock.'
+                        'Ideal para pistones/anillos por medida (STD, 0.25, 0.50...), cascos, guantes, chaquetas o colores. Elige primero esta opción porque de ella dependen el SKU, el código de barra, los precios y el stock.'
                       )}
                     </p>
                   </div>
@@ -2768,6 +2842,7 @@ export const InventoryView: React.FC = () => {
                                     size: '',
                                     color: '',
                                     sku: '',
+                                    barcode: '',
                                     costPrice: prev.costPrice > 0 ? prev.costPrice : undefined,
                                     salePrice: prev.salePrice > 0 ? prev.salePrice : undefined,
                                     salePriceRefUSD:
@@ -2829,22 +2904,51 @@ export const InventoryView: React.FC = () => {
                   </div>
                 )}
 
-                <div>
-                  <label className="block font-semibold text-slate-700 mb-1 flex items-center justify-between">
-                    <span className="flex items-center gap-1.5">
-                      <Barcode className="w-3.5 h-3.5 text-indigo-600" />
-                      <span>Código de Barra</span>
-                    </span>
-                    <span className="text-[10px] text-slate-400 font-normal">Opcional</span>
-                  </label>
-                  <input
-                    type="text"
-                    value={formData.barcode}
-                    onChange={(e) => setFormData({ ...formData, barcode: e.target.value })}
-                    placeholder="Ej. 7591234567890 (o lector)"
-                    className="w-full p-2.5 rounded-lg border border-slate-200 bg-slate-50 font-mono text-indigo-950 focus:border-indigo-500 focus:bg-white"
-                  />
-                </div>
+                {formData.hasVariants ? (
+                  <div>
+                    <label className="font-semibold text-slate-700 mb-1 flex items-center justify-between gap-2">
+                      <span className="flex items-center gap-1.5">
+                        <Barcode className="w-3.5 h-3.5 text-slate-400" />
+                        <span>Código de Barra</span>
+                      </span>
+                      <span className="inline-flex items-center gap-1 text-[10px] font-semibold text-amber-800">
+                        <Lock className="w-3 h-3 shrink-0" />
+                        Bloqueado
+                      </span>
+                    </label>
+                    <div className="w-full p-2.5 rounded-lg border border-amber-200 bg-amber-50/70 text-amber-950 text-[11px] leading-snug">
+                      <span className="font-bold block">Solo por variante</span>
+                      <span className="text-amber-800">
+                        Cada variante define su propio código de barra abajo.
+                      </span>
+                      {formData.barcode.trim() && (
+                        <span className="block text-[10px] text-amber-700 font-mono mt-0.5 break-all">
+                          Anterior: {formData.barcode.trim()} (no se usará en modo variantes)
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                ) : (
+                  <div>
+                    <label className="font-semibold text-slate-700 mb-1 flex items-center justify-between">
+                      <span className="flex items-center gap-1.5">
+                        <Barcode className="w-3.5 h-3.5 text-indigo-600" />
+                        <span>Código de Barra</span>
+                      </span>
+                      <span className="text-[10px] text-slate-400 font-normal">Opcional</span>
+                    </label>
+                    <input
+                      type="text"
+                      value={formData.barcode}
+                      onChange={(e) => setFormData({ ...formData, barcode: e.target.value })}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') e.preventDefault();
+                      }}
+                      placeholder="Ej. 7591234567890 (o lector)"
+                      className="w-full p-2.5 rounded-lg border border-slate-200 bg-slate-50 font-mono text-indigo-950 focus:border-indigo-500 focus:bg-white"
+                    />
+                  </div>
+                )}
               </div>
 
               {/* Categorías del Artículo (Selección múltiple + crear/editar) */}
@@ -3850,7 +3954,7 @@ export const InventoryView: React.FC = () => {
                         </span>
                       </h4>
                       <p className="text-[11px] text-slate-500 mt-0.5">
-                        Define el SKU, costo, precio de venta, stock y foto opcional de cada variante.
+                        Define el SKU, código de barra, costo, precio de venta, stock y foto opcional de cada variante.
                       </p>
                     </div>
                   </div>
@@ -4209,7 +4313,8 @@ export const InventoryView: React.FC = () => {
                                         (v.size || '').trim() ||
                                         (v.color || '').trim() ||
                                         (v.customLabel || '').trim() ||
-                                        (v.sku || '').trim()
+                                        (v.sku || '').trim() ||
+                                        (v.barcode || '').trim()
                                     );
                                     const existingKeys = new Set(
                                       cleanedPrev.map(
@@ -4233,6 +4338,7 @@ export const InventoryView: React.FC = () => {
                                               }
                                             : {}),
                                           sku: '',
+                                          barcode: '',
                                           costPrice:
                                             prev.costPrice > 0 ? prev.costPrice : undefined,
                                           salePrice:
@@ -4302,6 +4408,7 @@ export const InventoryView: React.FC = () => {
                                       size: '',
                                       color: '',
                                       sku: '',
+                                      barcode: '',
                                       customLabel: '',
                                       stock: prev.tracksInventory ? variantMatrixDefaultStock : 0,
                                     },
@@ -4336,6 +4443,11 @@ export const InventoryView: React.FC = () => {
                               variant.id,
                               vIdx
                             );
+                            const barcodeConflict = findVariantBarcodeConflict(
+                              variant.barcode || '',
+                              variant.id,
+                              vIdx
+                            );
                             const hasOwnPhoto = Boolean((variant.imageUrl || '').trim());
                             const generalPreview = galleryImages[0] || formData.imageUrl || '';
                             const isUploadingThisVariant = uploadingVariantId === variant.id;
@@ -4364,7 +4476,7 @@ export const InventoryView: React.FC = () => {
                                 className="rounded-xl border border-slate-200 bg-slate-50/70 p-3 space-y-2.5"
                               >
                                 <div className="grid grid-cols-12 gap-2 items-start">
-                                  <div className="col-span-6 sm:col-span-3">
+                                  <div className={formData.tracksInventory ? 'col-span-6 sm:col-span-4' : 'col-span-6 sm:col-span-5'}>
                                     <label className="block text-[9px] font-bold uppercase text-slate-500 mb-0.5">
                                       Medida / Talla
                                     </label>
@@ -4385,38 +4497,7 @@ export const InventoryView: React.FC = () => {
                                     />
                                   </div>
 
-                                  <div className="col-span-6 sm:col-span-3">
-                                    <label className="block text-[9px] font-bold uppercase text-slate-500 mb-0.5">
-                                      SKU de esta variante
-                                    </label>
-                                    <input
-                                      type="text"
-                                      value={variant.sku || ''}
-                                      onChange={(e) => {
-                                        const val = e.target.value;
-                                        setFormData((prev) => ({
-                                          ...prev,
-                                          variants: prev.variants.map((it, i) =>
-                                            i === vIdx ? { ...it, sku: val } : it
-                                          ),
-                                        }));
-                                        if (formError) setFormError(null);
-                                      }}
-                                      placeholder="Ej. PIS-B150-025"
-                                      className={`w-full px-2 py-1.5 rounded-lg border text-xs font-mono font-semibold ${
-                                        skuConflict
-                                          ? 'border-rose-400 bg-rose-50 text-rose-900'
-                                          : 'border-slate-200 bg-white text-slate-900'
-                                      }`}
-                                    />
-                                    {skuConflict && (
-                                      <p className="text-[10px] text-rose-600 font-semibold mt-0.5 leading-tight">
-                                        {skuConflict}
-                                      </p>
-                                    )}
-                                  </div>
-
-                                  <div className={formData.tracksInventory ? 'col-span-7 sm:col-span-3' : 'col-span-10 sm:col-span-5'}>
+                                  <div className={formData.tracksInventory ? 'col-span-6 sm:col-span-4' : 'col-span-6 sm:col-span-5'}>
                                     <label className="block text-[9px] font-bold uppercase text-slate-500 mb-0.5">
                                       Color (opc.)
                                     </label>
@@ -4466,7 +4547,7 @@ export const InventoryView: React.FC = () => {
                                   </div>
 
                                   {formData.tracksInventory && (
-                                    <div className="col-span-3 sm:col-span-2">
+                                    <div className="col-span-8 sm:col-span-2">
                                       <label className="block text-[9px] font-bold uppercase text-slate-500 mb-0.5">
                                         Stock
                                       </label>
@@ -4493,7 +4574,11 @@ export const InventoryView: React.FC = () => {
                                     </div>
                                   )}
 
-                                  <div className="col-span-2 sm:col-span-1 flex items-center justify-end gap-1 pt-4">
+                                  <div
+                                    className={`${
+                                      formData.tracksInventory ? 'col-span-4 pt-4' : 'col-span-12 sm:pt-4'
+                                    } sm:col-span-2 flex items-center justify-end gap-1`}
+                                  >
                                     <button
                                       type="button"
                                       onClick={() => {
@@ -4507,6 +4592,7 @@ export const InventoryView: React.FC = () => {
                                               String(prev.variants.length + 1)
                                             ),
                                             sku: '',
+                                            barcode: '',
                                           };
                                           const nextVariants = [
                                             ...prev.variants.slice(0, vIdx + 1),
@@ -4548,6 +4634,75 @@ export const InventoryView: React.FC = () => {
                                     >
                                       <Trash2 className="w-3.5 h-3.5" />
                                     </button>
+                                  </div>
+                                </div>
+
+                                {/* SKU y Código de barra individuales de esta variante */}
+                                <div className="grid grid-cols-12 gap-2 items-start">
+                                  <div className="col-span-12 sm:col-span-6">
+                                    <label className="block text-[9px] font-bold uppercase text-slate-500 mb-0.5">
+                                      SKU de esta variante
+                                    </label>
+                                    <input
+                                      type="text"
+                                      value={variant.sku || ''}
+                                      onChange={(e) => {
+                                        const val = e.target.value;
+                                        setFormData((prev) => ({
+                                          ...prev,
+                                          variants: prev.variants.map((it, i) =>
+                                            i === vIdx ? { ...it, sku: val } : it
+                                          ),
+                                        }));
+                                        if (formError) setFormError(null);
+                                      }}
+                                      placeholder="Ej. PIS-B150-025"
+                                      className={`w-full px-2 py-1.5 rounded-lg border text-xs font-mono font-semibold ${
+                                        skuConflict
+                                          ? 'border-rose-400 bg-rose-50 text-rose-900'
+                                          : 'border-slate-200 bg-white text-slate-900'
+                                      }`}
+                                    />
+                                    {skuConflict && (
+                                      <p className="text-[10px] text-rose-600 font-semibold mt-0.5 leading-tight">
+                                        {skuConflict}
+                                      </p>
+                                    )}
+                                  </div>
+
+                                  <div className="col-span-12 sm:col-span-6">
+                                    <label className="text-[9px] font-bold uppercase text-slate-500 mb-0.5 flex items-center gap-1">
+                                      <Barcode className="w-3 h-3 text-indigo-500 shrink-0" />
+                                      <span>Código de barra (opc.)</span>
+                                    </label>
+                                    <input
+                                      type="text"
+                                      value={variant.barcode || ''}
+                                      onChange={(e) => {
+                                        const val = e.target.value;
+                                        setFormData((prev) => ({
+                                          ...prev,
+                                          variants: prev.variants.map((it, i) =>
+                                            i === vIdx ? { ...it, barcode: val } : it
+                                          ),
+                                        }));
+                                        if (formError) setFormError(null);
+                                      }}
+                                      onKeyDown={(e) => {
+                                        if (e.key === 'Enter') e.preventDefault();
+                                      }}
+                                      placeholder="Ej. 7591234567890 (o lector)"
+                                      className={`w-full px-2 py-1.5 rounded-lg border text-xs font-mono font-semibold ${
+                                        barcodeConflict
+                                          ? 'border-rose-400 bg-rose-50 text-rose-900'
+                                          : 'border-slate-200 bg-white text-indigo-950 focus:border-indigo-500'
+                                      }`}
+                                    />
+                                    {barcodeConflict && (
+                                      <p className="text-[10px] text-rose-600 font-semibold mt-0.5 leading-tight">
+                                        {barcodeConflict}
+                                      </p>
+                                    )}
                                   </div>
                                 </div>
 
@@ -4891,6 +5046,7 @@ export const InventoryView: React.FC = () => {
                                   size: '',
                                   color: '',
                                   sku: '',
+                                  barcode: '',
                                   customLabel: '',
                                   stock: prev.tracksInventory ? variantMatrixDefaultStock : 0,
                                 },

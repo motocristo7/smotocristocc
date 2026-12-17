@@ -333,6 +333,7 @@ export interface ProductVariant {
   colorHex?: string; // Código HEX opcional para swatch visual
   customLabel?: string; // Atributo opcional (ej. Material, Acabado, Diseño)
   sku?: string; // SKU específico de esta variante
+  barcode?: string; // Código de barra específico de esta variante (EAN / UPC)
   stock: number; // Existencia individual de esta variante
   costPrice?: number; // Costo en Divisas ($ USD) propio de esta variante
   salePrice?: number; // Precio de venta comercial USD-BCV propio de esta variante

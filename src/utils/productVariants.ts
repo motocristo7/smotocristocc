@@ -87,6 +87,7 @@ export function normalizeProductVariants(
     const color = (raw.color || '').trim();
     const customLabel = (raw.customLabel || '').trim();
     const sku = (raw.sku || '').trim();
+    const barcode = (raw.barcode || '').trim();
     const imageUrl = normalizeImageUrl((raw.imageUrl || '').trim());
     const rawStock = Number(raw.stock);
     const stock = Number.isFinite(rawStock) && rawStock > 0 ? round3(rawStock) : 0;
@@ -102,7 +103,7 @@ export function normalizeProductVariants(
         ? round2(rawSalePriceRefUSD)
         : undefined;
 
-    if (!size && !color && !customLabel && !sku) {
+    if (!size && !color && !customLabel && !sku && !barcode) {
       return;
     }
 
@@ -123,6 +124,7 @@ export function normalizeProductVariants(
       ...(color ? { color, colorHex } : {}),
       ...(customLabel ? { customLabel } : {}),
       ...(sku ? { sku } : {}),
+      ...(barcode ? { barcode } : {}),
       stock,
       ...(costPrice !== undefined ? { costPrice } : {}),
       ...(salePrice !== undefined ? { salePrice } : {}),
@@ -471,7 +473,8 @@ export function doesProductVariantMatchQuery(product: Product, queryLower: strin
       (v.size && v.size.toLowerCase().includes(queryLower)) ||
       (v.color && v.color.toLowerCase().includes(queryLower)) ||
       (v.customLabel && v.customLabel.toLowerCase().includes(queryLower)) ||
-      (v.sku && v.sku.toLowerCase().includes(queryLower))
+      (v.sku && v.sku.toLowerCase().includes(queryLower)) ||
+      (v.barcode && v.barcode.toLowerCase().includes(queryLower))
   );
 }
 
@@ -501,6 +504,34 @@ export function getProductDisplaySkuSummary(
   if (skus.length === 0) return 'Por variante';
   if (skus.length <= 3) return skus.join(', ');
   return `${skus.slice(0, 2).join(', ')} (+${skus.length - 2})`;
+}
+
+export function getProductVariantBarcodes(
+  product?: Pick<Product, 'hasVariants' | 'variants'> | null
+): string[] {
+  if (!productHasVariants(product)) return [];
+  const barcodes: string[] = [];
+  const seen = new Set<string>();
+  product!.variants!.forEach((v) => {
+    const clean = (v.barcode || '').trim();
+    if (!clean) return;
+    const key = clean.toLowerCase();
+    if (seen.has(key)) return;
+    seen.add(key);
+    barcodes.push(clean);
+  });
+  return barcodes;
+}
+
+export function getProductDisplayBarcodeSummary(
+  product?: Pick<Product, 'barcode' | 'hasVariants' | 'variants'> | null
+): string {
+  if (!product) return '';
+  if (!productHasVariants(product)) return (product.barcode || '').trim();
+  const barcodes = getProductVariantBarcodes(product);
+  if (barcodes.length === 0) return '';
+  if (barcodes.length <= 2) return barcodes.join(', ');
+  return `${barcodes.slice(0, 2).join(', ')} (+${barcodes.length - 2})`;
 }
 
 export function getProductAllImages(

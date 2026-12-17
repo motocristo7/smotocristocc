@@ -37,6 +37,7 @@ import {
   getProductVariantDimensions,
   doesProductVariantMatchQuery,
   getProductDisplaySkuSummary,
+  getProductDisplayBarcodeSummary,
   getVariantEffectiveCostPrice,
   getProductVariantPriceRange,
 } from '../../utils/productVariants';
@@ -665,11 +666,11 @@ export const PosView: React.FC = () => {
             costPrice: editCostUSD !== '' ? Number(editCostUSD) : 0,
             stock: editStock !== '' ? Number(editStock) : editingProduct.stock,
             sku: finalSku,
+            barcode: editBarcode.trim() || undefined,
           }),
       brand: editBrand.trim() || 'Genérico',
       compatibility: editCompatibility.trim() || 'Universal',
       warehouseLocation: editLocation.trim() || undefined,
-      barcode: editBarcode.trim() || undefined,
     };
 
     // Si el repuesto está registrado en el catálogo permanente de inventario, actualizarlo
@@ -2206,6 +2207,29 @@ export const PosView: React.FC = () => {
                   type="text"
                   value={productSearch}
                   onChange={(e) => setProductSearch(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key !== 'Enter') return;
+                    const q = productSearch.trim().toLowerCase();
+                    if (!q) return;
+                    for (const prod of products) {
+                      if (productHasVariants(prod)) {
+                        const matchedVar = prod.variants!.find(
+                          (v) => (v.barcode || '').trim().toLowerCase() === q
+                        );
+                        if (matchedVar) {
+                          e.preventDefault();
+                          handleAddToCart(prod, matchedVar.id);
+                          setProductSearch('');
+                          return;
+                        }
+                      } else if ((prod.barcode || '').trim().toLowerCase() === q) {
+                        e.preventDefault();
+                        handleAddToCart(prod);
+                        setProductSearch('');
+                        return;
+                      }
+                    }
+                  }}
                   placeholder="Buscar repuesto por nombre, SKU, código de barra o moto (o escanear lector)..."
                   className="w-full pl-10 pr-8 py-2 text-xs rounded-lg border border-slate-200 bg-slate-50 focus:bg-white focus:outline-hidden focus:border-amber-500"
                 />
@@ -2327,12 +2351,19 @@ export const PosView: React.FC = () => {
                     <div className="flex items-center justify-between text-[10px] text-slate-400 font-mono mb-1">
                       <div className="flex items-center gap-1.5 flex-wrap">
                         <span>{getProductDisplaySkuSummary(product)}</span>
-                        {product.barcode && (
-                          <span className="text-indigo-700 bg-indigo-50 border border-indigo-200/50 px-1 py-0.2 rounded flex items-center gap-0.5" title="Código de barra">
-                            <Barcode className="w-2.5 h-2.5 text-indigo-500" />
-                            <span>{product.barcode}</span>
-                          </span>
-                        )}
+                        {(() => {
+                          const barcodeSummary = getProductDisplayBarcodeSummary(product);
+                          if (!barcodeSummary) return null;
+                          return (
+                            <span
+                              className="text-indigo-700 bg-indigo-50 border border-indigo-200/50 px-1 py-0.2 rounded flex items-center gap-0.5"
+                              title={hasVariants ? 'Códigos de barra de las variantes' : 'Código de barra'}
+                            >
+                              <Barcode className="w-2.5 h-2.5 text-indigo-500" />
+                              <span>{barcodeSummary}</span>
+                            </span>
+                          );
+                        })()}
                       </div>
                       <div className="flex items-center gap-1.5">
                         <button
@@ -5866,7 +5897,7 @@ export const PosView: React.FC = () => {
                         </div>
                       </div>
                       <div className="p-2.5 rounded-lg border border-amber-200 bg-amber-50/70 text-[11px] text-amber-950">
-                        <strong>Artículo con variantes:</strong> El precio, costo, stock y SKUs individuales ({getProductDisplaySkuSummary(editingProduct)}) se administran por variante desde el módulo de <strong>Inventario</strong>.
+                        <strong>Artículo con variantes:</strong> El precio, costo, stock, SKUs y códigos de barra individuales ({getProductDisplaySkuSummary(editingProduct)}) se administran por variante desde el módulo de <strong>Inventario</strong>.
                       </div>
                     </div>
                   );
@@ -6363,6 +6394,12 @@ export const PosView: React.FC = () => {
                         </p>
                         <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-[11px] text-slate-500 mt-0.5">
                           {v.sku && <span className="font-mono">SKU: {v.sku}</span>}
+                          {v.barcode && (
+                            <span className="font-mono text-indigo-700 inline-flex items-center gap-0.5" title="Código de barra">
+                              <Barcode className="w-3 h-3 text-indigo-500 shrink-0" />
+                              {v.barcode}
+                            </span>
+                          )}
                           <span
                             className={`font-semibold ${
                               !tracksInv

@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect, useRef, useCallback } from 'react';
 import { useApp } from '../../context/AppContext';
 import {
   Product,
@@ -46,6 +46,8 @@ import {
 } from '../../utils/excelPurchaseOrder';
 import { ImportPurchaseOrderExcelModal } from './ImportPurchaseOrderExcelModal';
 import { ProductFormModal, ProductFormSaveMeta } from './ProductFormModal';
+import { safeSetStorageJson } from '../../utils/safeStorage';
+import { idbGet, idbSet, idbDelete } from '../../utils/indexedDbCache';
 import {
   Truck,
   Plus,
@@ -81,6 +83,7 @@ import {
   ChevronDown,
   ChevronUp,
   Lock,
+  RotateCcw,
 } from 'lucide-react';
 
 type ActiveTab = 'ordenes' | 'proveedores';
@@ -102,6 +105,275 @@ type ProductModalTarget =
 
 const roundPurchaseQty = (value: number): number =>
   Math.max(0.001, Math.round((Number(value) || 0) * 1000) / 1000);
+
+const PO_NEW_DRAFT_STORAGE_KEY = 'servimotos_po_draft_new_v1';
+const PO_EDIT_DRAFTS_STORAGE_KEY = 'servimotos_po_draft_edits_v1';
+const PO_PRODUCT_DRAFT_STORAGE_KEY = 'servimotos_po_product_draft_v1';
+
+interface PurchaseOrderDraft {
+  orderNumber: string;
+  createdDate: string;
+  bcvRate: string;
+  supplierId: string;
+  supplierName?: string;
+  supplierInvoice: string;
+  items: PurchaseOrderItem[];
+  paymentType: 'CONTADO' | 'CREDITO';
+  currencyCondition: PurchaseOrderCurrencyCondition;
+  creditDays: number;
+  creditDueDate: string;
+  receivedStatus: 'PENDIENTE' | 'RECIBIDA';
+  receivedDate: string;
+  applyStock: boolean;
+  syncInventoryDelta: boolean;
+  declaredInvoiceTotalUSD: string;
+  hasFreight: boolean;
+  freightAmountUSD: string;
+  paymentOption: 'PENDIENTE' | 'ABONO' | 'PAGADO';
+  initialPaidUSD: string;
+  payCurrency: PurchasePaymentCurrency;
+  payMethod: string;
+  payReference: string;
+  payTreasuryAccountId: string;
+  payments: PurchasePaymentRecord[];
+  notes: string;
+  notifyVendorOnSave: boolean;
+  savedAt: string;
+}
+
+type PurchaseOrderEditDraftMap = Record<string, PurchaseOrderDraft>;
+
+const cloneOrderItems = (items: PurchaseOrderItem[]): PurchaseOrderItem[] =>
+  items.map((it) => ({
+    ...it,
+    categories: Array.isArray(it.categories) ? [...it.categories] : undefined,
+    modelCategories: Array.isArray(it.modelCategories) ? [...it.modelCategories] : undefined,
+    imageUrls: Array.isArray(it.imageUrls) ? [...it.imageUrls] : undefined,
+    wholesaleTiers: Array.isArray(it.wholesaleTiers)
+      ? it.wholesaleTiers.map((t) => ({ ...t }))
+      : undefined,
+    variants: Array.isArray(it.variants) ? it.variants.map((v) => ({ ...v })) : undefined,
+  }));
+
+const cloneOrderPayments = (payments: PurchasePaymentRecord[]): PurchasePaymentRecord[] =>
+  payments.map((p) => ({ ...p }));
+
+const hasMeaningfulNewOrderDraft = (
+  draft: Partial<PurchaseOrderDraft> | null | undefined
+): boolean => {
+  if (!draft || typeof draft !== 'object') return false;
+  if (Array.isArray(draft.items) && draft.items.length > 0) return true;
+  if ((draft.supplierInvoice || '').trim()) return true;
+  if ((draft.orderNumber || '').trim()) return true;
+  if ((draft.declaredInvoiceTotalUSD || '').trim()) return true;
+  if (Boolean(draft.hasFreight)) return true;
+  if ((draft.freightAmountUSD || '').trim()) return true;
+  if ((draft.notes || '').trim()) return true;
+  if ((draft.initialPaidUSD || '').trim()) return true;
+  if ((draft.payReference || '').trim()) return true;
+  return false;
+};
+
+const isValidDraftObject = (value: unknown): value is PurchaseOrderDraft => {
+  if (!value || typeof value !== 'object') return false;
+  const candidate = value as Partial<PurchaseOrderDraft>;
+  return Array.isArray(candidate.items);
+};
+
+const readLocalNewOrderDraft = (): PurchaseOrderDraft | null => {
+  if (typeof window === 'undefined') return null;
+  try {
+    const raw = window.localStorage.getItem(PO_NEW_DRAFT_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed: unknown = JSON.parse(raw);
+    if (!isValidDraftObject(parsed) || !hasMeaningfulNewOrderDraft(parsed)) return null;
+    return parsed;
+  } catch {
+    return null;
+  }
+};
+
+const readLocalEditOrderDrafts = (): PurchaseOrderEditDraftMap => {
+  if (typeof window === 'undefined') return {};
+  try {
+    const raw = window.localStorage.getItem(PO_EDIT_DRAFTS_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed: unknown = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
+    const clean: PurchaseOrderEditDraftMap = {};
+    Object.entries(parsed as Record<string, unknown>).forEach(([key, val]) => {
+      if (isValidDraftObject(val)) {
+        clean[key] = val;
+      }
+    });
+    return clean;
+  } catch {
+    return {};
+  }
+};
+
+const removeLocalProductDraft = (): void => {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.removeItem(PO_PRODUCT_DRAFT_STORAGE_KEY);
+  } catch {
+    // ignore
+  }
+};
+
+const isInlineQtyInputFocused = (): boolean => {
+  if (typeof document === 'undefined') return false;
+  const active = document.activeElement;
+  return Boolean(active instanceof HTMLElement && active.dataset.poInlineQty === 'true');
+};
+
+const buildPaymentsSignature = (payments: PurchasePaymentRecord[]): string =>
+  JSON.stringify(
+    (payments || []).map((p) => ({
+      id: p.id || '',
+      date: p.date ? p.date.split('T')[0] : '',
+      amountUSD: round2(Math.max(0, Number(p.amountUSD) || 0)),
+      amountBs: round2(Math.max(0, Number(p.amountBs) || 0)),
+      bcvRate: round4(Number(p.bcvRate) || 0),
+      currencyCategory: p.currencyCategory || 'DIVISAS',
+      paymentMethod: (p.paymentMethod || '').trim(),
+      reference: (p.reference || '').trim(),
+      notes: (p.notes || '').trim(),
+      treasuryAccountId: (p.treasuryAccountId || '').trim(),
+    }))
+  );
+
+const buildEditOrderSignature = (input: {
+  orderNumber: string;
+  fallbackOrderNumber: string;
+  createdDate: string;
+  bcvRate: string;
+  fallbackBcvRate: number;
+  supplierId: string;
+  supplierInvoice: string;
+  items: PurchaseOrderItem[];
+  paymentType: 'CONTADO' | 'CREDITO';
+  currencyCondition: PurchaseOrderCurrencyCondition;
+  creditDays: number;
+  creditDueDate: string;
+  receivedStatus: 'PENDIENTE' | 'RECIBIDA';
+  receivedDate: string;
+  declaredInvoiceTotalUSD: number;
+  hasFreight: boolean;
+  freightAmountUSD: number;
+  notes: string;
+}): string => {
+  const parsedBcv = parseFloat(input.bcvRate);
+  const resolvedBcv = round4(!isNaN(parsedBcv) && parsedBcv > 0 ? parsedBcv : input.fallbackBcvRate);
+  return JSON.stringify({
+    orderNumber: input.orderNumber.trim() || input.fallbackOrderNumber,
+    createdDate: input.createdDate || '',
+    bcvRate: resolvedBcv,
+    supplierId: input.supplierId || '',
+    supplierInvoice: input.supplierInvoice.trim(),
+    paymentType: input.paymentType,
+    currencyCondition: input.currencyCondition || 'DIVISAS',
+    creditDays: input.paymentType === 'CREDITO' ? Number(input.creditDays) || 0 : 0,
+    creditDueDate: input.paymentType === 'CREDITO' ? input.creditDueDate || '' : '',
+    receivedStatus: input.receivedStatus,
+    receivedDate: input.receivedStatus === 'RECIBIDA' ? input.receivedDate || '' : '',
+    declaredInvoiceTotalUSD: input.declaredInvoiceTotalUSD > 0 ? round2(input.declaredInvoiceTotalUSD) : 0,
+    hasFreight: Boolean(input.hasFreight),
+    freightAmountUSD: input.hasFreight && input.freightAmountUSD > 0 ? round2(input.freightAmountUSD) : 0,
+    notes: input.notes.trim(),
+    items: (input.items || []).map((it) => ({
+      id: it.id || '',
+      productId: it.productId || '',
+      sku: it.sku || '',
+      barcode: it.barcode || '',
+      name: it.name || '',
+      category: it.category || '',
+      categories: Array.isArray(it.categories) ? it.categories : [],
+      description: it.description || '',
+      brand: it.brand || '',
+      compatibility: it.compatibility || '',
+      modelCategories: Array.isArray(it.modelCategories) ? it.modelCategories : [],
+      warehouseLocation: it.warehouseLocation || '',
+      weight: it.weight ?? null,
+      weightUnit: it.weightUnit || '',
+      unitOfMeasure: it.unitOfMeasure || '',
+      tracksInventory: it.tracksInventory !== false,
+      productionTimeLabel: it.productionTimeLabel || '',
+      productionTimeNote: it.productionTimeNote || '',
+      imageUrl: it.imageUrl || '',
+      imageUrls: Array.isArray(it.imageUrls) ? it.imageUrls : [],
+      quantity: roundPurchaseQty(Number(it.quantity) || 0),
+      unitCostUSD: round4(Number(it.unitCostUSD) || 0),
+      salePriceUSD: round4(Number(it.salePriceUSD) || 0),
+      salePriceRefUSD: it.salePriceRefUSD !== undefined ? round4(Number(it.salePriceRefUSD) || 0) : null,
+      salePriceBsBcv: it.salePriceBsBcv !== undefined ? round2(Number(it.salePriceBsBcv) || 0) : null,
+      targetProfitPct: it.targetProfitPct ?? null,
+      minStock: it.minStock ?? null,
+      wholesaleTiers: Array.isArray(it.wholesaleTiers) ? it.wholesaleTiers : [],
+      hasVariants: Boolean(it.hasVariants),
+      variants: Array.isArray(it.variants) ? it.variants : [],
+      totalCostUSD: round2(Number(it.totalCostUSD) || 0),
+      applyFreight: it.applyFreight !== false,
+    })),
+  });
+};
+
+const mergeResolvedOrderItemIds = (
+  currentItems: PurchaseOrderItem[],
+  resolvedItems: PurchaseOrderItem[]
+): PurchaseOrderItem[] => {
+  if (!resolvedItems || resolvedItems.length === 0) return currentItems;
+  let changed = false;
+  const byId = new Map<string, PurchaseOrderItem>();
+  resolvedItems.forEach((it) => {
+    if (it.id) byId.set(it.id, it);
+  });
+  const sameLength = currentItems.length === resolvedItems.length;
+  const next = currentItems.map((it, idx) => {
+    const match = (it.id ? byId.get(it.id) : undefined) || (sameLength ? resolvedItems[idx] : undefined);
+    if (!match) return it;
+    let itemChanged = false;
+    let nextProductId = it.productId;
+    let nextIsNew = it.isNewProduct;
+    if (!nextProductId && match.productId) {
+      nextProductId = match.productId;
+      nextIsNew = false;
+      itemChanged = true;
+    } else if (match.isNewProduct === false && it.isNewProduct !== false && match.productId) {
+      nextIsNew = false;
+      itemChanged = true;
+    }
+    let nextVariants = it.variants;
+    if (
+      Array.isArray(it.variants) &&
+      Array.isArray(match.variants) &&
+      it.variants.length === match.variants.length
+    ) {
+      let varChanged = false;
+      const mappedVars = it.variants.map((v, vIdx) => {
+        const mv = match.variants![vIdx];
+        if (!v.id && mv?.id) {
+          varChanged = true;
+          return { ...v, id: mv.id };
+        }
+        return v;
+      });
+      if (varChanged) {
+        nextVariants = mappedVars;
+        itemChanged = true;
+      }
+    }
+    if (!itemChanged) return it;
+    changed = true;
+    return {
+      ...it,
+      productId: nextProductId,
+      isNewProduct: nextIsNew,
+      variants: nextVariants,
+    };
+  });
+  return changed ? next : currentItems;
+};
 
 const PAYMENT_CURRENCY_OPTIONS: Array<{
   currency: PurchasePaymentCurrency;
@@ -254,6 +526,35 @@ export const PurchaseOrdersView: React.FC = () => {
   const [ordNotifyVendorOnSave, setOrdNotifyVendorOnSave] = useState<boolean>(false);
   const [ordError, setOrdError] = useState<string | null>(null);
   const [saveFeedback, setSaveFeedback] = useState<string | null>(null);
+
+  // Automatic draft persistence & auto-save state
+  const [savedNewDraft, setSavedNewDraft] = useState<PurchaseOrderDraft | null>(() =>
+    readLocalNewOrderDraft()
+  );
+  const [savedEditDrafts, setSavedEditDrafts] = useState<PurchaseOrderEditDraftMap>(() =>
+    readLocalEditOrderDrafts()
+  );
+  const [confirmDiscardNewDraft, setConfirmDiscardNewDraft] = useState(false);
+  const [confirmDiscardEditOrderId, setConfirmDiscardEditOrderId] = useState<string | null>(null);
+  const [confirmResetModalDraft, setConfirmResetModalDraft] = useState(false);
+  const [orderAutoSaveState, setOrderAutoSaveState] = useState<
+    'idle' | 'draft' | 'saved' | 'pending_action'
+  >('idle');
+  const [orderDraftRestoredBanner, setOrderDraftRestoredBanner] = useState<string | null>(null);
+
+  const orderFormRef = useRef<HTMLFormElement | null>(null);
+  const isOrderModalOpenRef = useRef(isOrderModalOpen);
+  const editingOrderRef = useRef<PurchaseOrder | null>(editingOrder);
+  const detailOrderRef = useRef<PurchaseOrder | null>(null);
+  const savedEditDraftsRef = useRef<PurchaseOrderEditDraftMap>(savedEditDrafts);
+  const newDraftOwnedRef = useRef(false);
+  const skipNextOrderAutoSaveRef = useRef(false);
+  const lastSavedEditSignatureRef = useRef<string>('');
+  const orderDraftTimerRef = useRef<number | null>(null);
+  const orderAutoSaveTimerRef = useRef<number | null>(null);
+  const saveFeedbackTimerRef = useRef<number | null>(null);
+  const newDraftMutationSeqRef = useRef(0);
+  const editDraftMutationSeqRef = useRef(0);
 
   // Product picker inside Order Modal
   const [partSearch, setPartSearch] = useState('');
@@ -518,103 +819,392 @@ export const PurchaseOrdersView: React.FC = () => {
     setIsSupplierModalOpen(false);
   };
 
+  // --- AUTO-SAVE & DRAFT HELPERS ---
+  const showSaveFeedback = useCallback((message: string, durationMs = 4500) => {
+    setSaveFeedback(message);
+    if (saveFeedbackTimerRef.current !== null) {
+      window.clearTimeout(saveFeedbackTimerRef.current);
+    }
+    saveFeedbackTimerRef.current = window.setTimeout(() => {
+      setSaveFeedback(null);
+      saveFeedbackTimerRef.current = null;
+    }, durationMs);
+  }, []);
+
+  const showOrderValidationError = useCallback((message: string) => {
+    setOrdError(message);
+    if (orderFormRef.current) {
+      orderFormRef.current.scrollTo({ top: 0, behavior: 'smooth' });
+    }
+  }, []);
+
+  const clearPendingOrderTimers = useCallback(() => {
+    if (orderDraftTimerRef.current !== null) {
+      window.clearTimeout(orderDraftTimerRef.current);
+      orderDraftTimerRef.current = null;
+    }
+    if (orderAutoSaveTimerRef.current !== null) {
+      window.clearTimeout(orderAutoSaveTimerRef.current);
+      orderAutoSaveTimerRef.current = null;
+    }
+  }, []);
+
+  const clearNewOrderDraft = useCallback(
+    (options?: { clearProductDraft?: boolean; skipStateUpdate?: boolean }) => {
+      newDraftMutationSeqRef.current += 1;
+      newDraftOwnedRef.current = false;
+      if (typeof window !== 'undefined') {
+        try {
+          window.localStorage.removeItem(PO_NEW_DRAFT_STORAGE_KEY);
+        } catch {
+          // ignore
+        }
+      }
+      idbDelete(PO_NEW_DRAFT_STORAGE_KEY).catch(() => {});
+      if (options?.clearProductDraft) {
+        removeLocalProductDraft();
+      }
+      if (!options?.skipStateUpdate) {
+        setSavedNewDraft(null);
+        setConfirmDiscardNewDraft(false);
+      }
+    },
+    []
+  );
+
+  const persistEditOrderDraftNow = useCallback(
+    (orderId: string, draft: PurchaseOrderDraft, skipStateUpdate = false) => {
+      editDraftMutationSeqRef.current += 1;
+      const nextMap: PurchaseOrderEditDraftMap = {
+        ...savedEditDraftsRef.current,
+        [orderId]: draft,
+      };
+      savedEditDraftsRef.current = nextMap;
+      safeSetStorageJson(PO_EDIT_DRAFTS_STORAGE_KEY, nextMap);
+      idbSet(PO_EDIT_DRAFTS_STORAGE_KEY, nextMap).catch(() => {});
+      if (!skipStateUpdate) {
+        setSavedEditDrafts(nextMap);
+      }
+    },
+    []
+  );
+
+  const clearEditOrderDraft = useCallback((orderId: string, skipStateUpdate = false) => {
+    if (!savedEditDraftsRef.current[orderId]) return;
+    editDraftMutationSeqRef.current += 1;
+    const nextMap: PurchaseOrderEditDraftMap = { ...savedEditDraftsRef.current };
+    delete nextMap[orderId];
+    savedEditDraftsRef.current = nextMap;
+    if (Object.keys(nextMap).length === 0) {
+      if (typeof window !== 'undefined') {
+        try {
+          window.localStorage.removeItem(PO_EDIT_DRAFTS_STORAGE_KEY);
+        } catch {
+          // ignore
+        }
+      }
+      idbDelete(PO_EDIT_DRAFTS_STORAGE_KEY).catch(() => {});
+    } else {
+      safeSetStorageJson(PO_EDIT_DRAFTS_STORAGE_KEY, nextMap);
+      idbSet(PO_EDIT_DRAFTS_STORAGE_KEY, nextMap).catch(() => {});
+    }
+    if (!skipStateUpdate) {
+      setSavedEditDrafts(nextMap);
+      setConfirmDiscardEditOrderId((prev) => (prev === orderId ? null : prev));
+    }
+  }, []);
+
+  // Hydrate newer/richer drafts from IndexedDB (e.g. if localStorage hit quota or stripped an offline photo)
+  useEffect(() => {
+    let cancelled = false;
+    const initialNewSeq = newDraftMutationSeqRef.current;
+    const initialEditSeq = editDraftMutationSeqRef.current;
+
+    idbGet<PurchaseOrderDraft>(PO_NEW_DRAFT_STORAGE_KEY)
+      .then((idbDraft) => {
+        if (
+          cancelled ||
+          isOrderModalOpenRef.current ||
+          newDraftMutationSeqRef.current !== initialNewSeq ||
+          !isValidDraftObject(idbDraft) ||
+          !hasMeaningfulNewOrderDraft(idbDraft)
+        ) {
+          return;
+        }
+        setSavedNewDraft((prev) => {
+          if (!prev || (idbDraft.savedAt || '') >= (prev.savedAt || '')) {
+            return idbDraft;
+          }
+          return prev;
+        });
+      })
+      .catch(() => {});
+
+    idbGet<PurchaseOrderEditDraftMap>(PO_EDIT_DRAFTS_STORAGE_KEY)
+      .then((idbMap) => {
+        if (
+          cancelled ||
+          isOrderModalOpenRef.current ||
+          editDraftMutationSeqRef.current !== initialEditSeq ||
+          !idbMap ||
+          typeof idbMap !== 'object'
+        ) {
+          return;
+        }
+        setSavedEditDrafts((prev) => {
+          const merged: PurchaseOrderEditDraftMap = { ...prev };
+          let changed = false;
+          Object.entries(idbMap).forEach(([orderId, draft]) => {
+            if (!isValidDraftObject(draft)) return;
+            const existing = merged[orderId];
+            if (!existing || (draft.savedAt || '') >= (existing.savedAt || '')) {
+              merged[orderId] = draft;
+              changed = true;
+            }
+          });
+          if (changed) {
+            savedEditDraftsRef.current = merged;
+            return merged;
+          }
+          return prev;
+        });
+      })
+      .catch(() => {});
+
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const visibleEditDraftEntries = useMemo(() => {
+    const orderById = new Map<string, PurchaseOrder>();
+    purchaseOrders.forEach((po) => orderById.set(po.id, po));
+    return Object.entries(savedEditDrafts)
+      .map(([orderId, draft]) => {
+        const order = orderById.get(orderId);
+        if (!order) return null;
+        if (order.updatedAt && draft.savedAt && draft.savedAt < order.updatedAt) {
+          return null;
+        }
+        return { order, draft };
+      })
+      .filter((entry): entry is { order: PurchaseOrder; draft: PurchaseOrderDraft } => entry !== null);
+  }, [savedEditDrafts, purchaseOrders]);
+
+  const applyDraftFieldsToForm = (draft: PurchaseOrderDraft, fallbackSupplierId: string) => {
+    const supplierExists =
+      draft.supplierId && (suppliers.length === 0 || suppliers.some((s) => s.id === draft.supplierId));
+    setOrdOrderNumber(draft.orderNumber || '');
+    setOrdCreatedDate(draft.createdDate || new Date().toISOString().split('T')[0]);
+    setOrdBcvRate(draft.bcvRate || String(settings.bcvRate || 1));
+    setOrdSupplierId(supplierExists ? draft.supplierId : fallbackSupplierId);
+    setOrdSupplierInvoice(draft.supplierInvoice || '');
+    setOrdItems(cloneOrderItems(Array.isArray(draft.items) ? draft.items : []));
+    setOrdPaymentType(draft.paymentType === 'CONTADO' ? 'CONTADO' : 'CREDITO');
+    setOrdCurrencyCondition(draft.currencyCondition === 'BS_BCV' ? 'BS_BCV' : 'DIVISAS');
+    setOrdCreditDays(Number(draft.creditDays) > 0 ? Number(draft.creditDays) : 15);
+    setOrdCreditDueDate(draft.creditDueDate || computeSuggestedDueDate(Number(draft.creditDays) || 15));
+    setOrdReceivedStatus(draft.receivedStatus === 'RECIBIDA' ? 'RECIBIDA' : 'PENDIENTE');
+    setOrdReceivedDate(draft.receivedDate || new Date().toISOString().split('T')[0]);
+    setOrdApplyStock(draft.applyStock !== false);
+    setOrdSyncInventoryDelta(draft.syncInventoryDelta !== false);
+    setOrdDeclaredInvoiceTotalUSD(draft.declaredInvoiceTotalUSD || '');
+    setOrdHasFreight(Boolean(draft.hasFreight));
+    setOrdFreightAmountUSD(draft.freightAmountUSD || '');
+    setOrdPaymentOption(
+      draft.paymentOption === 'PAGADO' || draft.paymentOption === 'ABONO'
+        ? draft.paymentOption
+        : 'PENDIENTE'
+    );
+    setOrdInitialPaidUSD(draft.initialPaidUSD || '');
+    setOrdPayCurrency(
+      draft.payCurrency === 'BS' || draft.payCurrency === 'USDT' ? draft.payCurrency : 'DIVISAS'
+    );
+    setOrdPayMethod(draft.payMethod || 'Divisas ($ Efectivo)');
+    setOrdPayReference(draft.payReference || '');
+    setOrdPayTreasuryAccountId(
+      draft.payTreasuryAccountId || suggestTreasuryAccountId(draft.payCurrency || 'DIVISAS')
+    );
+    setOrdPayments(cloneOrderPayments(Array.isArray(draft.payments) ? draft.payments : []));
+    setOrdNotes(draft.notes || '');
+    setOrdNotifyVendorOnSave(Boolean(draft.notifyVendorOnSave));
+  };
+
   // --- ORDER MODAL HANDLERS ---
-  const openNewOrderModal = (preselectedSupplierId?: string) => {
+  const openNewOrderModal = (
+    preselectedSupplierId?: string,
+    options?: { ignoreDraft?: boolean; draftOverride?: PurchaseOrderDraft | null }
+  ) => {
+    clearPendingOrderTimers();
+    const candidateDraft = options?.ignoreDraft
+      ? null
+      : options?.draftOverride !== undefined
+      ? options.draftOverride
+      : savedNewDraft;
+    const shouldRestore = Boolean(
+      candidateDraft &&
+        hasMeaningfulNewOrderDraft(candidateDraft) &&
+        (!preselectedSupplierId ||
+          !candidateDraft.supplierId ||
+          candidateDraft.supplierId === preselectedSupplierId)
+    );
+
+    editingOrderRef.current = null;
     setEditingOrder(null);
-    setOrdOrderNumber('');
-    setOrdCreatedDate(new Date().toISOString().split('T')[0]);
-    setOrdBcvRate(String(settings.bcvRate || 1));
-    setOrdSupplierId(preselectedSupplierId || suppliers[0]?.id || '');
-    setOrdSupplierInvoice('');
-    setOrdItems([]);
-    setOrdPaymentType('CREDITO');
-    setOrdCurrencyCondition('DIVISAS');
-    setOrdCreditDays(15);
-    setOrdCreditDueDate(computeSuggestedDueDate(15));
-    setOrdReceivedStatus('PENDIENTE');
-    setOrdReceivedDate(new Date().toISOString().split('T')[0]);
-    setOrdApplyStock(true);
-    setOrdSyncInventoryDelta(true);
-    setOrdDeclaredInvoiceTotalUSD('');
-    setOrdHasFreight(false);
-    setOrdFreightAmountUSD('');
-    setOrdPaymentOption('PENDIENTE');
-    setOrdInitialPaidUSD('');
-    setOrdPayCurrency('DIVISAS');
-    setOrdPayMethod('Divisas ($ Efectivo)');
-    setOrdPayReference('');
-    setOrdPayTreasuryAccountId(suggestTreasuryAccountId('DIVISAS'));
-    setOrdPayments([]);
-    setOrdNotes('');
-    setOrdNotifyVendorOnSave(true);
+    lastSavedEditSignatureRef.current = '';
+    skipNextOrderAutoSaveRef.current = true;
+    setConfirmResetModalDraft(false);
     setOrdError(null);
     setPartSearch('');
     setProductModalTarget(null);
     setIsImportExcelModalOpen(false);
-    setShowQuickSupplierForm(suppliers.length === 0);
     setQSupCode(suggestNextSupplierCode());
     setQSupName('');
     setQSupVendorName('');
     setQSupVendorPhone('');
+
+    if (shouldRestore && candidateDraft) {
+      applyDraftFieldsToForm(candidateDraft, preselectedSupplierId || suppliers[0]?.id || '');
+      newDraftOwnedRef.current = true;
+      setShowQuickSupplierForm(false);
+      setOrderAutoSaveState('draft');
+      setOrderDraftRestoredBanner('Se recuperó tu borrador guardado automáticamente.');
+    } else {
+      setOrdOrderNumber('');
+      setOrdCreatedDate(new Date().toISOString().split('T')[0]);
+      setOrdBcvRate(String(settings.bcvRate || 1));
+      setOrdSupplierId(preselectedSupplierId || suppliers[0]?.id || '');
+      setOrdSupplierInvoice('');
+      setOrdItems([]);
+      setOrdPaymentType('CREDITO');
+      setOrdCurrencyCondition('DIVISAS');
+      setOrdCreditDays(15);
+      setOrdCreditDueDate(computeSuggestedDueDate(15));
+      setOrdReceivedStatus('PENDIENTE');
+      setOrdReceivedDate(new Date().toISOString().split('T')[0]);
+      setOrdApplyStock(true);
+      setOrdSyncInventoryDelta(true);
+      setOrdDeclaredInvoiceTotalUSD('');
+      setOrdHasFreight(false);
+      setOrdFreightAmountUSD('');
+      setOrdPaymentOption('PENDIENTE');
+      setOrdInitialPaidUSD('');
+      setOrdPayCurrency('DIVISAS');
+      setOrdPayMethod('Divisas ($ Efectivo)');
+      setOrdPayReference('');
+      setOrdPayTreasuryAccountId(suggestTreasuryAccountId('DIVISAS'));
+      setOrdPayments([]);
+      setOrdNotes('');
+      setOrdNotifyVendorOnSave(true);
+      newDraftOwnedRef.current = false;
+      setShowQuickSupplierForm(suppliers.length === 0);
+      setOrderAutoSaveState('idle');
+      setOrderDraftRestoredBanner(null);
+    }
+
+    isOrderModalOpenRef.current = true;
     setIsOrderModalOpen(true);
   };
 
   const openEditOrderModal = (po: PurchaseOrder) => {
-    setEditingOrder(po);
-    setOrdOrderNumber(po.orderNumber || '');
-    setOrdCreatedDate(
-      po.createdAt ? po.createdAt.split('T')[0] : new Date().toISOString().split('T')[0]
-    );
-    setOrdBcvRate(String(po.bcvRate || settings.bcvRate || 1));
-    setOrdSupplierId(po.supplierId);
-    setOrdSupplierInvoice(po.supplierInvoiceNumber || '');
-    setOrdItems(
-      po.items.map((it) => ({
-        ...it,
-        categories: Array.isArray(it.categories) ? [...it.categories] : undefined,
-        modelCategories: Array.isArray(it.modelCategories) ? [...it.modelCategories] : undefined,
-        imageUrls: Array.isArray(it.imageUrls) ? [...it.imageUrls] : undefined,
-        wholesaleTiers: Array.isArray(it.wholesaleTiers)
-          ? it.wholesaleTiers.map((t) => ({ ...t }))
-          : undefined,
-        variants: Array.isArray(it.variants) ? it.variants.map((v) => ({ ...v })) : undefined,
-      }))
-    );
-    setOrdPaymentType(po.paymentType);
-    setOrdCurrencyCondition(po.paymentCurrencyCondition || 'DIVISAS');
-    setOrdCreditDays(po.creditDays || 15);
-    setOrdCreditDueDate(po.creditDueDate || computeSuggestedDueDate(po.creditDays || 15));
-    setOrdReceivedStatus(po.receivedStatus);
-    setOrdReceivedDate(po.receivedDate || new Date().toISOString().split('T')[0]);
-    setOrdApplyStock(!po.stockApplied);
-    setOrdSyncInventoryDelta(true);
-    setOrdDeclaredInvoiceTotalUSD(
-      po.declaredInvoiceTotalUSD && Number(po.declaredInvoiceTotalUSD) > 0
-        ? String(po.declaredInvoiceTotalUSD)
-        : ''
-    );
+    clearPendingOrderTimers();
     const hasSavedFreight = Boolean(po.hasFreight && Number(po.freightAmountUSD) > 0);
-    setOrdHasFreight(hasSavedFreight);
-    setOrdFreightAmountUSD(hasSavedFreight ? String(po.freightAmountUSD) : '');
-    setOrdPaymentOption(
-      po.paymentStatus === 'PAGADO'
-        ? 'PAGADO'
-        : po.paymentStatus === 'PARCIAL'
-        ? 'ABONO'
-        : 'PENDIENTE'
-    );
-    setOrdInitialPaidUSD(po.paidAmountUSD ? String(po.paidAmountUSD) : '');
-    setOrdPayCurrency(po.initialPaymentCurrency || 'DIVISAS');
-    setOrdPayMethod(po.initialPaymentMethod || 'Divisas ($ Efectivo)');
-    setOrdPayReference('');
-    setOrdPayments((po.payments || []).map((p) => ({ ...p })));
-    setOrdNotes(po.notes || '');
-    setOrdNotifyVendorOnSave(false);
+    const persistedCreatedDate = po.createdAt
+      ? po.createdAt.split('T')[0]
+      : new Date().toISOString().split('T')[0];
+    const persistedBcvStr = String(po.bcvRate || settings.bcvRate || 1);
+    const persistedCreditDays = po.creditDays || 15;
+    const persistedCreditDueDate = po.creditDueDate || computeSuggestedDueDate(persistedCreditDays);
+    const persistedReceivedDate = po.receivedDate || new Date().toISOString().split('T')[0];
+    const persistedDeclaredTotal =
+      po.declaredInvoiceTotalUSD && Number(po.declaredInvoiceTotalUSD) > 0
+        ? round2(Number(po.declaredInvoiceTotalUSD))
+        : 0;
+    const persistedFreightAmount = hasSavedFreight ? round2(Number(po.freightAmountUSD) || 0) : 0;
+    const persistedItems = cloneOrderItems(po.items);
+
+    const persistedSignature = buildEditOrderSignature({
+      orderNumber: po.orderNumber || '',
+      fallbackOrderNumber: po.orderNumber || '',
+      createdDate: persistedCreatedDate,
+      bcvRate: persistedBcvStr,
+      fallbackBcvRate: po.bcvRate || settings.bcvRate || 1,
+      supplierId: po.supplierId,
+      supplierInvoice: po.supplierInvoiceNumber || '',
+      items: persistedItems,
+      paymentType: po.paymentType,
+      currencyCondition: po.paymentCurrencyCondition || 'DIVISAS',
+      creditDays: persistedCreditDays,
+      creditDueDate: persistedCreditDueDate,
+      receivedStatus: po.receivedStatus,
+      receivedDate: persistedReceivedDate,
+      declaredInvoiceTotalUSD: persistedDeclaredTotal,
+      hasFreight: hasSavedFreight,
+      freightAmountUSD: persistedFreightAmount,
+      notes: po.notes || '',
+    });
+
+    editingOrderRef.current = po;
+    setEditingOrder(po);
+    lastSavedEditSignatureRef.current = persistedSignature;
+    newDraftOwnedRef.current = false;
+    setConfirmResetModalDraft(false);
     setOrdError(null);
     setPartSearch('');
     setProductModalTarget(null);
     setIsImportExcelModalOpen(false);
     setShowQuickSupplierForm(false);
+
+    const localDraft = savedEditDraftsRef.current[po.id];
+    const hasFreshDraft = Boolean(
+      localDraft && (!po.updatedAt || !localDraft.savedAt || localDraft.savedAt >= po.updatedAt)
+    );
+    skipNextOrderAutoSaveRef.current = !hasFreshDraft;
+
+    if (hasFreshDraft && localDraft) {
+      applyDraftFieldsToForm(localDraft, po.supplierId);
+      setOrderAutoSaveState('pending_action');
+      setOrderDraftRestoredBanner('Se recuperaron los cambios en borrador de esta orden.');
+    } else {
+      if (localDraft) {
+        clearEditOrderDraft(po.id);
+      }
+      setOrdOrderNumber(po.orderNumber || '');
+      setOrdCreatedDate(persistedCreatedDate);
+      setOrdBcvRate(persistedBcvStr);
+      setOrdSupplierId(po.supplierId);
+      setOrdSupplierInvoice(po.supplierInvoiceNumber || '');
+      setOrdItems(persistedItems);
+      setOrdPaymentType(po.paymentType);
+      setOrdCurrencyCondition(po.paymentCurrencyCondition || 'DIVISAS');
+      setOrdCreditDays(persistedCreditDays);
+      setOrdCreditDueDate(persistedCreditDueDate);
+      setOrdReceivedStatus(po.receivedStatus);
+      setOrdReceivedDate(persistedReceivedDate);
+      setOrdApplyStock(!po.stockApplied);
+      setOrdSyncInventoryDelta(true);
+      setOrdDeclaredInvoiceTotalUSD(persistedDeclaredTotal > 0 ? String(po.declaredInvoiceTotalUSD) : '');
+      setOrdHasFreight(hasSavedFreight);
+      setOrdFreightAmountUSD(hasSavedFreight ? String(po.freightAmountUSD) : '');
+      setOrdPaymentOption(
+        po.paymentStatus === 'PAGADO'
+          ? 'PAGADO'
+          : po.paymentStatus === 'PARCIAL'
+          ? 'ABONO'
+          : 'PENDIENTE'
+      );
+      setOrdInitialPaidUSD(po.paidAmountUSD ? String(po.paidAmountUSD) : '');
+      setOrdPayCurrency(po.initialPaymentCurrency || 'DIVISAS');
+      setOrdPayMethod(po.initialPaymentMethod || 'Divisas ($ Efectivo)');
+      setOrdPayReference('');
+      setOrdPayments(cloneOrderPayments(po.payments || []));
+      setOrdNotes(po.notes || '');
+      setOrdNotifyVendorOnSave(false);
+      setOrderAutoSaveState('idle');
+      setOrderDraftRestoredBanner(null);
+    }
+
+    isOrderModalOpenRef.current = true;
     setIsOrderModalOpen(true);
   };
 
@@ -1341,23 +1931,512 @@ export const PurchaseOrdersView: React.FC = () => {
     [ordHasFreight, ordFreightAmountNum, ordFreightBaseUSD]
   );
 
+  const hasPendingEditPaymentChanges = useMemo(() => {
+    if (!editingOrder) return false;
+    return buildPaymentsSignature(ordPayments) !== buildPaymentsSignature(editingOrder.payments || []);
+  }, [editingOrder, ordPayments]);
+
+  isOrderModalOpenRef.current = isOrderModalOpen;
+  editingOrderRef.current = editingOrder;
+  detailOrderRef.current = detailOrder;
+
+  const latestOrderFormRef = useRef({
+    ordOrderNumber,
+    ordCreatedDate,
+    ordBcvRate,
+    ordSupplierId,
+    ordSupplierInvoice,
+    ordItems,
+    ordPaymentType,
+    ordCurrencyCondition,
+    ordCreditDays,
+    ordCreditDueDate,
+    ordReceivedStatus,
+    ordReceivedDate,
+    ordApplyStock,
+    ordSyncInventoryDelta,
+    ordDeclaredInvoiceTotalUSD,
+    ordDeclaredInvoiceTotalNum,
+    ordHasFreight,
+    ordFreightAmountUSD,
+    ordFreightAmountNum,
+    ordPaymentOption,
+    ordInitialPaidUSD,
+    ordPayCurrency,
+    ordPayMethod,
+    ordPayReference,
+    ordPayTreasuryAccountId,
+    ordPayments,
+    ordNotes,
+    ordNotifyVendorOnSave,
+    suppliers,
+    bcvRate,
+    updatePurchaseOrder,
+  });
+  latestOrderFormRef.current = {
+    ordOrderNumber,
+    ordCreatedDate,
+    ordBcvRate,
+    ordSupplierId,
+    ordSupplierInvoice,
+    ordItems,
+    ordPaymentType,
+    ordCurrencyCondition,
+    ordCreditDays,
+    ordCreditDueDate,
+    ordReceivedStatus,
+    ordReceivedDate,
+    ordApplyStock,
+    ordSyncInventoryDelta,
+    ordDeclaredInvoiceTotalUSD,
+    ordDeclaredInvoiceTotalNum,
+    ordHasFreight,
+    ordFreightAmountUSD,
+    ordFreightAmountNum,
+    ordPaymentOption,
+    ordInitialPaidUSD,
+    ordPayCurrency,
+    ordPayMethod,
+    ordPayReference,
+    ordPayTreasuryAccountId,
+    ordPayments,
+    ordNotes,
+    ordNotifyVendorOnSave,
+    suppliers,
+    bcvRate,
+    updatePurchaseOrder,
+  };
+
+  const buildCurrentDraftSnapshot = useCallback(
+    (overrides?: { items?: PurchaseOrderItem[]; savedAt?: string }): PurchaseOrderDraft => {
+      const snap = latestOrderFormRef.current;
+      const supplierName = snap.suppliers.find((s) => s.id === snap.ordSupplierId)?.name;
+      return {
+        orderNumber: snap.ordOrderNumber,
+        createdDate: snap.ordCreatedDate,
+        bcvRate: snap.ordBcvRate,
+        supplierId: snap.ordSupplierId,
+        supplierName,
+        supplierInvoice: snap.ordSupplierInvoice,
+        items: cloneOrderItems(overrides?.items ?? snap.ordItems),
+        paymentType: snap.ordPaymentType,
+        currencyCondition: snap.ordCurrencyCondition,
+        creditDays: snap.ordCreditDays,
+        creditDueDate: snap.ordCreditDueDate,
+        receivedStatus: snap.ordReceivedStatus,
+        receivedDate: snap.ordReceivedDate,
+        applyStock: snap.ordApplyStock,
+        syncInventoryDelta: snap.ordSyncInventoryDelta,
+        declaredInvoiceTotalUSD: snap.ordDeclaredInvoiceTotalUSD,
+        hasFreight: snap.ordHasFreight,
+        freightAmountUSD: snap.ordFreightAmountUSD,
+        paymentOption: snap.ordPaymentOption,
+        initialPaidUSD: snap.ordInitialPaidUSD,
+        payCurrency: snap.ordPayCurrency,
+        payMethod: snap.ordPayMethod,
+        payReference: snap.ordPayReference,
+        payTreasuryAccountId: snap.ordPayTreasuryAccountId,
+        payments: cloneOrderPayments(snap.ordPayments),
+        notes: snap.ordNotes,
+        notifyVendorOnSave: snap.ordNotifyVendorOnSave,
+        savedAt: overrides?.savedAt || new Date().toISOString(),
+      };
+    },
+    []
+  );
+
+  const flushNewOrderDraftNow = useCallback(
+    (options?: { skipStateUpdate?: boolean }): boolean => {
+      if (!isOrderModalOpenRef.current || editingOrderRef.current) return false;
+      const draft = buildCurrentDraftSnapshot();
+      if (hasMeaningfulNewOrderDraft(draft)) {
+        newDraftOwnedRef.current = true;
+        newDraftMutationSeqRef.current += 1;
+        safeSetStorageJson(PO_NEW_DRAFT_STORAGE_KEY, draft);
+        idbSet(PO_NEW_DRAFT_STORAGE_KEY, draft).catch(() => {});
+        if (!options?.skipStateUpdate) {
+          setSavedNewDraft(draft);
+          setOrderAutoSaveState('draft');
+        }
+        return true;
+      }
+      if (newDraftOwnedRef.current) {
+        clearNewOrderDraft({ skipStateUpdate: options?.skipStateUpdate });
+        if (!options?.skipStateUpdate) {
+          setOrderAutoSaveState('idle');
+        }
+      }
+      return false;
+    },
+    [buildCurrentDraftSnapshot, clearNewOrderDraft]
+  );
+
+  const flushEditOrderDraftNow = useCallback(
+    (options?: { skipStateUpdate?: boolean; minSavedAt?: string }) => {
+      const currentOrder = editingOrderRef.current;
+      if (!isOrderModalOpenRef.current || !currentOrder) return;
+      const snap = latestOrderFormRef.current;
+      const currentSig = buildEditOrderSignature({
+        orderNumber: snap.ordOrderNumber,
+        fallbackOrderNumber: currentOrder.orderNumber,
+        createdDate: snap.ordCreatedDate,
+        bcvRate: snap.ordBcvRate,
+        fallbackBcvRate: currentOrder.bcvRate || snap.bcvRate || 1,
+        supplierId: snap.ordSupplierId,
+        supplierInvoice: snap.ordSupplierInvoice,
+        items: snap.ordItems,
+        paymentType: snap.ordPaymentType,
+        currencyCondition: snap.ordCurrencyCondition,
+        creditDays: snap.ordCreditDays,
+        creditDueDate: snap.ordCreditDueDate,
+        receivedStatus: snap.ordReceivedStatus,
+        receivedDate: snap.ordReceivedDate,
+        declaredInvoiceTotalUSD: snap.ordDeclaredInvoiceTotalNum,
+        hasFreight: snap.ordHasFreight,
+        freightAmountUSD: snap.ordFreightAmountNum,
+        notes: snap.ordNotes,
+      });
+      const hasPendingPayments =
+        buildPaymentsSignature(snap.ordPayments) !==
+        buildPaymentsSignature(currentOrder.payments || []);
+      if (currentSig === lastSavedEditSignatureRef.current && !hasPendingPayments) {
+        clearEditOrderDraft(currentOrder.id, Boolean(options?.skipStateUpdate));
+        return;
+      }
+      const nowIso = new Date().toISOString();
+      const floorIso = options?.minSavedAt || currentOrder.updatedAt || '';
+      const savedAt = floorIso && floorIso > nowIso ? floorIso : nowIso;
+      persistEditOrderDraftNow(
+        currentOrder.id,
+        buildCurrentDraftSnapshot({ savedAt }),
+        Boolean(options?.skipStateUpdate)
+      );
+    },
+    [buildCurrentDraftSnapshot, clearEditOrderDraft, persistEditOrderDraftNow]
+  );
+
+  const flushEditAutoSave = useCallback(
+    (options?: { ignoreFocus?: boolean; skipStateUpdate?: boolean }): 'saved' | 'unchanged' | 'deferred' => {
+      const currentOrder = editingOrderRef.current;
+      if (!isOrderModalOpenRef.current || !currentOrder) return 'unchanged';
+      const snap = latestOrderFormRef.current;
+
+      const currentSig = buildEditOrderSignature({
+        orderNumber: snap.ordOrderNumber,
+        fallbackOrderNumber: currentOrder.orderNumber,
+        createdDate: snap.ordCreatedDate,
+        bcvRate: snap.ordBcvRate,
+        fallbackBcvRate: currentOrder.bcvRate || snap.bcvRate || 1,
+        supplierId: snap.ordSupplierId,
+        supplierInvoice: snap.ordSupplierInvoice,
+        items: snap.ordItems,
+        paymentType: snap.ordPaymentType,
+        currencyCondition: snap.ordCurrencyCondition,
+        creditDays: snap.ordCreditDays,
+        creditDueDate: snap.ordCreditDueDate,
+        receivedStatus: snap.ordReceivedStatus,
+        receivedDate: snap.ordReceivedDate,
+        declaredInvoiceTotalUSD: snap.ordDeclaredInvoiceTotalNum,
+        hasFreight: snap.ordHasFreight,
+        freightAmountUSD: snap.ordFreightAmountNum,
+        notes: snap.ordNotes,
+      });
+
+      const hasPendingPayments =
+        buildPaymentsSignature(snap.ordPayments) !==
+        buildPaymentsSignature(currentOrder.payments || []);
+
+      if (currentSig === lastSavedEditSignatureRef.current) {
+        if (hasPendingPayments) {
+          flushEditOrderDraftNow({
+            skipStateUpdate: options?.skipStateUpdate,
+            minSavedAt: currentOrder.updatedAt,
+          });
+          if (!options?.skipStateUpdate) {
+            setOrderAutoSaveState('pending_action');
+          }
+          return 'deferred';
+        }
+        clearEditOrderDraft(currentOrder.id, Boolean(options?.skipStateUpdate));
+        return 'unchanged';
+      }
+
+      const invalidForSync =
+        !snap.ordSupplierId ||
+        snap.ordItems.length === 0 ||
+        (snap.ordHasFreight && snap.ordFreightAmountNum <= 0);
+      const blockedByQtyFocus =
+        Boolean(currentOrder.stockApplied) && !options?.ignoreFocus && isInlineQtyInputFocused();
+
+      if (invalidForSync || blockedByQtyFocus) {
+        flushEditOrderDraftNow({
+          skipStateUpdate: options?.skipStateUpdate,
+          minSavedAt: currentOrder.updatedAt,
+        });
+        if (!options?.skipStateUpdate && invalidForSync) {
+          setOrderAutoSaveState('pending_action');
+        }
+        return 'deferred';
+      }
+
+      const parsedBcv = parseFloat(snap.ordBcvRate);
+      const nextBcvRate =
+        !isNaN(parsedBcv) && parsedBcv > 0 ? parsedBcv : currentOrder.bcvRate || snap.bcvRate || 1;
+      const originalDatePart = currentOrder.createdAt ? currentOrder.createdAt.split('T')[0] : '';
+      const nextCreatedAt =
+        snap.ordCreatedDate && snap.ordCreatedDate !== originalDatePart
+          ? `${snap.ordCreatedDate}T12:00:00.000Z`
+          : currentOrder.createdAt;
+
+      const updated = snap.updatePurchaseOrder(currentOrder.id, {
+        orderNumber: snap.ordOrderNumber.trim() || currentOrder.orderNumber,
+        createdAt: nextCreatedAt,
+        bcvRate: nextBcvRate,
+        supplierId: snap.ordSupplierId,
+        supplierInvoiceNumber: snap.ordSupplierInvoice.trim() || undefined,
+        items: snap.ordItems,
+        paymentType: snap.ordPaymentType,
+        paymentCurrencyCondition: snap.ordCurrencyCondition,
+        creditDays: snap.ordPaymentType === 'CREDITO' ? snap.ordCreditDays : undefined,
+        creditDueDate: snap.ordPaymentType === 'CREDITO' ? snap.ordCreditDueDate : undefined,
+        receivedStatus: snap.ordReceivedStatus,
+        receivedDate: snap.ordReceivedStatus === 'RECIBIDA' ? snap.ordReceivedDate : undefined,
+        applyStockToInventory: false,
+        syncInventoryDelta: currentOrder.stockApplied ? snap.ordSyncInventoryDelta : false,
+        declaredInvoiceTotalUSD:
+          snap.ordDeclaredInvoiceTotalNum > 0 ? snap.ordDeclaredInvoiceTotalNum : 0,
+        hasFreight: snap.ordHasFreight,
+        freightAmountUSD: snap.ordHasFreight ? snap.ordFreightAmountNum : 0,
+        initialPaymentCurrency: snap.ordPayCurrency,
+        initialPaymentMethod: snap.ordPayMethod,
+        notes: snap.ordNotes.trim() || undefined,
+      });
+
+      if (!updated) {
+        flushEditOrderDraftNow({
+          skipStateUpdate: options?.skipStateUpdate,
+          minSavedAt: currentOrder.updatedAt,
+        });
+        return 'deferred';
+      }
+
+      const syncedItems = mergeResolvedOrderItemIds(snap.ordItems, updated.items);
+      editingOrderRef.current = updated;
+      latestOrderFormRef.current = {
+        ...latestOrderFormRef.current,
+        ordItems: syncedItems,
+      };
+      lastSavedEditSignatureRef.current = buildEditOrderSignature({
+        orderNumber: snap.ordOrderNumber,
+        fallbackOrderNumber: updated.orderNumber,
+        createdDate: snap.ordCreatedDate,
+        bcvRate: snap.ordBcvRate,
+        fallbackBcvRate: updated.bcvRate || snap.bcvRate || 1,
+        supplierId: snap.ordSupplierId,
+        supplierInvoice: snap.ordSupplierInvoice,
+        items: syncedItems,
+        paymentType: snap.ordPaymentType,
+        currencyCondition: snap.ordCurrencyCondition,
+        creditDays: snap.ordCreditDays,
+        creditDueDate: snap.ordCreditDueDate,
+        receivedStatus: snap.ordReceivedStatus,
+        receivedDate: snap.ordReceivedDate,
+        declaredInvoiceTotalUSD: snap.ordDeclaredInvoiceTotalNum,
+        hasFreight: snap.ordHasFreight,
+        freightAmountUSD: snap.ordFreightAmountNum,
+        notes: snap.ordNotes,
+      });
+
+      if (!options?.skipStateUpdate) {
+        setEditingOrder(updated);
+        setOrdItems((prev) => mergeResolvedOrderItemIds(prev, updated.items));
+        if (detailOrderRef.current?.id === updated.id) {
+          setDetailOrder(updated);
+        }
+      }
+
+      if (hasPendingPayments) {
+        const nowIso = new Date().toISOString();
+        const savedAt =
+          updated.updatedAt && updated.updatedAt > nowIso ? updated.updatedAt : nowIso;
+        persistEditOrderDraftNow(
+          updated.id,
+          buildCurrentDraftSnapshot({ items: syncedItems, savedAt }),
+          Boolean(options?.skipStateUpdate)
+        );
+        if (!options?.skipStateUpdate) {
+          setOrderAutoSaveState('pending_action');
+        }
+      } else {
+        clearEditOrderDraft(updated.id, Boolean(options?.skipStateUpdate));
+        if (!options?.skipStateUpdate) {
+          setOrderAutoSaveState('saved');
+          setOrderDraftRestoredBanner(null);
+        }
+      }
+
+      return 'saved';
+    },
+    [
+      buildCurrentDraftSnapshot,
+      clearEditOrderDraft,
+      flushEditOrderDraftNow,
+      persistEditOrderDraftNow,
+    ]
+  );
+
+  // Schedule debounced local draft & auto-save whenever any order modal field changes
+  useEffect(() => {
+    if (!isOrderModalOpen) {
+      clearPendingOrderTimers();
+      return;
+    }
+    if (skipNextOrderAutoSaveRef.current) {
+      skipNextOrderAutoSaveRef.current = false;
+      return;
+    }
+
+    clearPendingOrderTimers();
+
+    if (!editingOrder) {
+      orderDraftTimerRef.current = window.setTimeout(() => {
+        flushNewOrderDraftNow();
+      }, 350);
+    } else {
+      orderDraftTimerRef.current = window.setTimeout(() => {
+        flushEditOrderDraftNow();
+      }, 350);
+      orderAutoSaveTimerRef.current = window.setTimeout(() => {
+        flushEditAutoSave({ ignoreFocus: false });
+      }, 1500);
+    }
+
+    return () => {
+      clearPendingOrderTimers();
+    };
+  }, [
+    isOrderModalOpen,
+    editingOrder,
+    ordOrderNumber,
+    ordCreatedDate,
+    ordBcvRate,
+    ordSupplierId,
+    ordSupplierInvoice,
+    ordItems,
+    ordPaymentType,
+    ordCurrencyCondition,
+    ordCreditDays,
+    ordCreditDueDate,
+    ordReceivedStatus,
+    ordReceivedDate,
+    ordApplyStock,
+    ordSyncInventoryDelta,
+    ordDeclaredInvoiceTotalUSD,
+    ordHasFreight,
+    ordFreightAmountUSD,
+    ordPaymentOption,
+    ordInitialPaidUSD,
+    ordPayCurrency,
+    ordPayMethod,
+    ordPayReference,
+    ordPayTreasuryAccountId,
+    ordPayments,
+    ordNotes,
+    ordNotifyVendorOnSave,
+    clearPendingOrderTimers,
+    flushNewOrderDraftNow,
+    flushEditOrderDraftNow,
+    flushEditAutoSave,
+  ]);
+
+  // Flush unsaved order changes on tab switch (unmount), page reload/close, or app hide
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const flushOnExit = () => {
+      clearPendingOrderTimers();
+      if (!isOrderModalOpenRef.current) return;
+      if (editingOrderRef.current) {
+        flushEditOrderDraftNow({ skipStateUpdate: true });
+        flushEditAutoSave({ ignoreFocus: true, skipStateUpdate: true });
+      } else {
+        flushNewOrderDraftNow({ skipStateUpdate: true });
+      }
+    };
+    const handleVisibilityChange = () => {
+      if (document.visibilityState !== 'hidden' || !isOrderModalOpenRef.current) return;
+      if (editingOrderRef.current) {
+        flushEditOrderDraftNow({ skipStateUpdate: false });
+        flushEditAutoSave({ ignoreFocus: false, skipStateUpdate: false });
+      } else {
+        flushNewOrderDraftNow({ skipStateUpdate: false });
+      }
+    };
+    window.addEventListener('pagehide', flushOnExit);
+    window.addEventListener('beforeunload', flushOnExit);
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    return () => {
+      window.removeEventListener('pagehide', flushOnExit);
+      window.removeEventListener('beforeunload', flushOnExit);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+      if (saveFeedbackTimerRef.current !== null) {
+        window.clearTimeout(saveFeedbackTimerRef.current);
+        saveFeedbackTimerRef.current = null;
+      }
+      flushOnExit();
+    };
+  }, [clearPendingOrderTimers, flushEditAutoSave, flushEditOrderDraftNow, flushNewOrderDraftNow]);
+
+  const closeOrderModal = useCallback(() => {
+    clearPendingOrderTimers();
+    const currentOrder = editingOrderRef.current;
+    if (currentOrder) {
+      const targetNum = currentOrder.orderNumber;
+      const result = flushEditAutoSave({ ignoreFocus: true });
+      const latestOrder = editingOrderRef.current || currentOrder;
+      const pendingPayments =
+        buildPaymentsSignature(latestOrderFormRef.current.ordPayments) !==
+        buildPaymentsSignature(latestOrder.payments || []);
+      if (result === 'saved' && !pendingPayments) {
+        showSaveFeedback(`Cambios de la orden #${targetNum} guardados automáticamente.`);
+      } else if (result === 'deferred' || pendingPayments) {
+        showSaveFeedback(
+          `Cambios pendientes de la orden #${targetNum} guardados en borrador. Ábrela de nuevo para completarlos.`,
+          5500
+        );
+      }
+    } else {
+      const savedDraft = flushNewOrderDraftNow();
+      if (savedDraft) {
+        showSaveFeedback('Borrador guardado automáticamente. Puedes retomarlo cuando quieras.');
+      }
+    }
+    isOrderModalOpenRef.current = false;
+    setIsOrderModalOpen(false);
+    setProductModalTarget(null);
+    setConfirmResetModalDraft(false);
+    setOrderDraftRestoredBanner(null);
+  }, [clearPendingOrderTimers, flushEditAutoSave, flushNewOrderDraftNow, showSaveFeedback]);
+
   const handleSaveOrder = (e: React.FormEvent) => {
     e.preventDefault();
     setOrdError(null);
 
     if (!ordSupplierId) {
-      setOrdError('Debes seleccionar o agregar un proveedor.');
+      showOrderValidationError('Debes seleccionar o agregar un proveedor.');
       return;
     }
     if (ordItems.length === 0) {
-      setOrdError('Agrega al menos un repuesto a la orden de compra.');
+      showOrderValidationError('Agrega al menos un repuesto a la orden de compra.');
       return;
     }
     if (ordHasFreight && ordFreightAmountNum <= 0) {
-      setOrdError('Ingresa el monto del flete mayor a $0.00 o desmarca la casilla de flete.');
+      showOrderValidationError(
+        'Ingresa el monto del flete mayor a $0.00 o desmarca la casilla de flete.'
+      );
       return;
     }
-    if (ordApplyStock && (!editingOrder || !editingOrder.stockApplied)) {
+    const targetEditingOrder = editingOrderRef.current || editingOrder;
+    if (ordApplyStock && (!targetEditingOrder || !targetEditingOrder.stockApplied)) {
       const missingSalePrice = ordItems.find((it) => {
         if (it.hasVariants && Array.isArray(it.variants) && it.variants.length > 0) {
           return it.variants.some((v) => !(Number(v.salePrice) > 0));
@@ -1365,12 +2444,14 @@ export const PurchaseOrdersView: React.FC = () => {
         return it.salePriceUSD === undefined || Number(it.salePriceUSD) <= 0;
       });
       if (missingSalePrice) {
-        setOrdError(
+        showOrderValidationError(
           `Ingresa un Precio de Venta ($ USD) mayor a $0.00 para "${missingSalePrice.name}" antes de ingresarlo al inventario.`
         );
         return;
       }
     }
+
+    clearPendingOrderTimers();
 
     const paidAmount =
       ordPaymentOption === 'PAGADO'
@@ -1379,22 +2460,25 @@ export const PurchaseOrdersView: React.FC = () => {
         ? Math.min(ordTotalUSD, Math.max(0, parseFloat(ordInitialPaidUSD) || 0))
         : 0;
 
-    if (editingOrder) {
+    if (targetEditingOrder) {
       const parsedBcv = parseFloat(ordBcvRate);
-      const nextBcvRate = !isNaN(parsedBcv) && parsedBcv > 0 ? parsedBcv : editingOrder.bcvRate || bcvRate;
-      const originalDatePart = editingOrder.createdAt ? editingOrder.createdAt.split('T')[0] : '';
+      const nextBcvRate =
+        !isNaN(parsedBcv) && parsedBcv > 0 ? parsedBcv : targetEditingOrder.bcvRate || bcvRate;
+      const originalDatePart = targetEditingOrder.createdAt
+        ? targetEditingOrder.createdAt.split('T')[0]
+        : '';
       const nextCreatedAt =
         ordCreatedDate && ordCreatedDate !== originalDatePart
           ? `${ordCreatedDate}T12:00:00.000Z`
-          : editingOrder.createdAt;
+          : targetEditingOrder.createdAt;
 
-      const updated = updatePurchaseOrder(editingOrder.id, {
-        orderNumber: ordOrderNumber.trim() || editingOrder.orderNumber,
+      const updated = updatePurchaseOrder(targetEditingOrder.id, {
+        orderNumber: ordOrderNumber.trim() || targetEditingOrder.orderNumber,
         createdAt: nextCreatedAt,
         bcvRate: nextBcvRate,
         supplierId: ordSupplierId,
         supplierInvoiceNumber: ordSupplierInvoice.trim() || undefined,
-        items: ordItems,
+        items: mergeResolvedOrderItemIds(ordItems, targetEditingOrder.items),
         paymentType: ordPaymentType,
         paymentCurrencyCondition: ordCurrencyCondition,
         creditDays: ordPaymentType === 'CREDITO' ? ordCreditDays : undefined,
@@ -1411,20 +2495,24 @@ export const PurchaseOrdersView: React.FC = () => {
         initialPaymentMethod: ordPayMethod,
         notes: ordNotes.trim() || undefined,
       });
+      clearEditOrderDraft(targetEditingOrder.id);
+      removeLocalProductDraft();
+      isOrderModalOpenRef.current = false;
+      editingOrderRef.current = null;
       setIsOrderModalOpen(false);
       setProductModalTarget(null);
+      setOrderDraftRestoredBanner(null);
       if (updated) {
         if (detailOrder?.id === updated.id) {
           setDetailOrder(updated);
         }
-        setSaveFeedback(
+        showSaveFeedback(
           `Orden #${updated.orderNumber} actualizada correctamente${
-            editingOrder.stockApplied && ordSyncInventoryDelta
+            targetEditingOrder.stockApplied && ordSyncInventoryDelta
               ? ' (inventario sincronizado)'
               : ''
           }.`
         );
-        window.setTimeout(() => setSaveFeedback(null), 4500);
         if (ordNotifyVendorOnSave) {
           triggerWhatsAppDebtNotification(updated);
         }
@@ -1458,15 +2546,20 @@ export const PurchaseOrdersView: React.FC = () => {
       notes: ordNotes.trim() || undefined,
     });
 
+    isOrderModalOpenRef.current = false;
     setIsOrderModalOpen(false);
     setProductModalTarget(null);
+    setOrderDraftRestoredBanner(null);
     if (created) {
+      clearNewOrderDraft({ clearProductDraft: true });
       const firstPay = created.payments?.[0];
       if (firstPay?.deductedFromTreasury && firstPay.treasuryAccountName) {
-        setSaveFeedback(
-          `Orden #${created.orderNumber} registrada y pago inicial descontado de Tesorería (${firstPay.treasuryAccountName}).`
+        showSaveFeedback(
+          `Orden #${created.orderNumber} registrada y pago inicial descontado de Tesorería (${firstPay.treasuryAccountName}).`,
+          5000
         );
-        window.setTimeout(() => setSaveFeedback(null), 5000);
+      } else {
+        showSaveFeedback(`Orden #${created.orderNumber} registrada correctamente.`);
       }
       if (ordNotifyVendorOnSave) {
         triggerWhatsAppDebtNotification(created);
@@ -1743,8 +2836,20 @@ export const PurchaseOrdersView: React.FC = () => {
             onClick={() => openNewOrderModal()}
             className="inline-flex items-center gap-2 px-4 py-2.5 bg-slate-900 hover:bg-slate-800 text-white font-semibold text-xs rounded-xl shadow-sm transition-colors cursor-pointer"
           >
-            <Plus className="w-4 h-4 text-amber-400" />
-            <span>Nueva Orden de Compra</span>
+            {savedNewDraft ? (
+              <>
+                <RotateCcw className="w-4 h-4 text-amber-400" />
+                <span>
+                  Continuar Borrador
+                  {savedNewDraft.items.length > 0 ? ` (${savedNewDraft.items.length})` : ''}
+                </span>
+              </>
+            ) : (
+              <>
+                <Plus className="w-4 h-4 text-amber-400" />
+                <span>Nueva Orden de Compra</span>
+              </>
+            )}
           </button>
         </div>
       </div>
@@ -1763,6 +2868,129 @@ export const PurchaseOrdersView: React.FC = () => {
           >
             <X className="w-3.5 h-3.5" />
           </button>
+        </div>
+      )}
+
+      {/* Auto-saved new order draft recovery banner */}
+      {savedNewDraft && (() => {
+        const draftTotal = round2(
+          savedNewDraft.items.reduce((sum, it) => sum + (Number(it.totalCostUSD) || 0), 0)
+        );
+        const draftSupplier =
+          suppliers.find((s) => s.id === savedNewDraft.supplierId)?.name ||
+          savedNewDraft.supplierName;
+        return (
+          <div className="bg-amber-50 border border-amber-300 text-amber-950 rounded-xl px-4 py-3 text-xs flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-2xs">
+            <div className="flex items-start gap-2.5 min-w-0">
+              <RotateCcw className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
+              <div className="min-w-0">
+                <p className="font-bold text-slate-900">
+                  Borrador de orden de compra guardado automáticamente
+                </p>
+                <p className="text-[11px] text-amber-900 mt-0.5 truncate">
+                  {draftSupplier ? `${draftSupplier} · ` : ''}
+                  {savedNewDraft.supplierInvoice.trim()
+                    ? `Factura ${savedNewDraft.supplierInvoice.trim()} · `
+                    : ''}
+                  {savedNewDraft.items.length}{' '}
+                  {savedNewDraft.items.length === 1 ? 'repuesto' : 'repuestos'}
+                  {draftTotal > 0 ? ` · ${formatUSD(draftTotal)}` : ''}
+                </p>
+              </div>
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => openNewOrderModal(undefined, { draftOverride: savedNewDraft })}
+                className="px-3 py-1.5 bg-slate-900 hover:bg-slate-800 text-white font-bold rounded-lg text-[11px] cursor-pointer transition-colors"
+              >
+                Continuar orden
+              </button>
+              {confirmDiscardNewDraft ? (
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => clearNewOrderDraft({ clearProductDraft: true })}
+                    className="px-2.5 py-1.5 bg-rose-600 hover:bg-rose-700 text-white font-bold rounded-lg text-[11px] cursor-pointer"
+                  >
+                    Sí, descartar
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setConfirmDiscardNewDraft(false)}
+                    className="px-2 py-1.5 text-slate-600 hover:text-slate-900 font-semibold text-[11px] cursor-pointer"
+                  >
+                    No
+                  </button>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => setConfirmDiscardNewDraft(true)}
+                  className="px-3 py-1.5 bg-white hover:bg-amber-100 text-amber-950 border border-amber-300 font-semibold rounded-lg text-[11px] cursor-pointer transition-colors"
+                >
+                  Descartar
+                </button>
+              )}
+            </div>
+          </div>
+        );
+      })()}
+
+      {/* Auto-saved pending edits on existing orders */}
+      {visibleEditDraftEntries.length > 0 && (
+        <div className="space-y-2">
+          {visibleEditDraftEntries.map(({ order, draft }) => (
+            <div
+              key={order.id}
+              className="bg-amber-50/80 border border-amber-300 text-amber-950 rounded-xl px-4 py-2.5 text-xs flex flex-col sm:flex-row sm:items-center justify-between gap-2.5"
+            >
+              <div className="min-w-0">
+                <p className="font-bold text-slate-900">
+                  Cambios pendientes en borrador · Orden #{order.orderNumber}
+                </p>
+                <p className="text-[11px] text-amber-900 truncate">
+                  {order.supplierName} · {draft.items.length}{' '}
+                  {draft.items.length === 1 ? 'repuesto' : 'repuestos'} · Ábrela para revisar y aplicar con Actualizar Orden.
+                </p>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => openEditOrderModal(order)}
+                  className="px-3 py-1.5 bg-slate-900 hover:bg-slate-800 text-white font-bold rounded-lg text-[11px] cursor-pointer"
+                >
+                  Continuar edición
+                </button>
+                {confirmDiscardEditOrderId === order.id ? (
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => clearEditOrderDraft(order.id)}
+                      className="px-2.5 py-1.5 bg-rose-600 hover:bg-rose-700 text-white font-bold rounded-lg text-[11px] cursor-pointer"
+                    >
+                      Sí, descartar
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setConfirmDiscardEditOrderId(null)}
+                      className="px-2 py-1.5 text-slate-600 hover:text-slate-900 font-semibold text-[11px] cursor-pointer"
+                    >
+                      No
+                    </button>
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => setConfirmDiscardEditOrderId(order.id)}
+                    className="px-3 py-1.5 bg-white hover:bg-amber-100 text-amber-950 border border-amber-300 font-semibold rounded-lg text-[11px] cursor-pointer"
+                  >
+                    Descartar
+                  </button>
+                )}
+              </div>
+            </div>
+          ))}
         </div>
       )}
 
@@ -2432,7 +3660,14 @@ export const PurchaseOrdersView: React.FC = () => {
                                 title="Editar orden de compra (repuestos, montos, proveedor, fechas y pagos)"
                               >
                                 <Edit3 className="w-3.5 h-3.5 text-amber-700" />
-                                <span>Editar</span>
+                                <span>
+                                  {savedEditDrafts[po.id] &&
+                                  (!po.updatedAt ||
+                                    !savedEditDrafts[po.id].savedAt ||
+                                    savedEditDrafts[po.id].savedAt >= po.updatedAt)
+                                    ? 'Editar (borrador)'
+                                    : 'Editar'}
+                                </span>
                               </button>
                               <button
                                 type="button"
@@ -2794,28 +4029,69 @@ export const PurchaseOrdersView: React.FC = () => {
       {isOrderModalOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-xs">
           <div className="bg-white rounded-2xl shadow-2xl border border-slate-200 w-full max-w-4xl overflow-hidden flex flex-col max-h-[94vh]">
-            <div className="px-6 py-4 bg-slate-900 text-white flex items-center justify-between shrink-0">
-              <div className="flex items-center gap-2.5">
-                <Truck className="w-5 h-5 text-amber-400" />
-                <h3 className="font-bold text-base">
-                  {editingOrder
-                    ? `Editar Orden de Compra #${editingOrder.orderNumber}`
-                    : 'Nueva Orden de Compra a Proveedor'}
-                </h3>
+            <div className="px-6 py-4 bg-slate-900 text-white flex items-center justify-between gap-3 shrink-0">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <Truck className="w-5 h-5 text-amber-400 shrink-0" />
+                <div className="min-w-0">
+                  <h3 className="font-bold text-base truncate">
+                    {editingOrder
+                      ? `Editar Orden de Compra #${editingOrder.orderNumber}`
+                      : 'Nueva Orden de Compra a Proveedor'}
+                  </h3>
+                  <p className="text-[11px] text-slate-300 mt-0.5">
+                    {orderAutoSaveState === 'saved'
+                      ? 'Cambios guardados automáticamente'
+                      : orderAutoSaveState === 'draft'
+                      ? 'Borrador guardado automáticamente'
+                      : orderAutoSaveState === 'pending_action'
+                      ? 'Cambios guardados en borrador · pulsa Actualizar Orden para aplicar'
+                      : 'Los cambios se guardan automáticamente'}
+                  </p>
+                </div>
               </div>
               <button
                 type="button"
-                onClick={() => {
-                  setIsOrderModalOpen(false);
-                  setProductModalTarget(null);
-                }}
-                className="p-1.5 rounded-lg text-slate-300 hover:text-white hover:bg-slate-800 cursor-pointer"
+                onClick={closeOrderModal}
+                className="p-1.5 rounded-lg text-slate-300 hover:text-white hover:bg-slate-800 cursor-pointer shrink-0"
               >
                 <X className="w-5 h-5" />
               </button>
             </div>
 
-            <form onSubmit={handleSaveOrder} className="p-6 overflow-y-auto space-y-5 flex-1">
+            <form
+              ref={orderFormRef}
+              onSubmit={handleSaveOrder}
+              className="p-6 overflow-y-auto space-y-5 flex-1"
+            >
+              {orderDraftRestoredBanner && (
+                <div className="p-3 rounded-xl bg-amber-50 border border-amber-300 text-amber-950 text-xs flex flex-wrap items-center justify-between gap-2">
+                  <span className="font-medium">{orderDraftRestoredBanner}</span>
+                  {editingOrder ? (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const baseOrder = editingOrderRef.current || editingOrder;
+                        clearEditOrderDraft(baseOrder.id);
+                        openEditOrderModal(baseOrder);
+                      }}
+                      className="px-2.5 py-1 bg-white hover:bg-amber-100 border border-amber-300 rounded-lg text-[11px] font-semibold text-amber-950 cursor-pointer"
+                    >
+                      Descartar borrador
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        clearNewOrderDraft({ clearProductDraft: true });
+                        openNewOrderModal(undefined, { ignoreDraft: true });
+                      }}
+                      className="px-2.5 py-1 bg-white hover:bg-amber-100 border border-amber-300 rounded-lg text-[11px] font-semibold text-amber-950 cursor-pointer"
+                    >
+                      Empezar en blanco
+                    </button>
+                  )}
+                </div>
+              )}
               {ordError && (
                 <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs font-medium flex items-center gap-2">
                   <AlertTriangle className="w-4 h-4 shrink-0" />
@@ -3449,9 +4725,15 @@ export const PurchaseOrdersView: React.FC = () => {
                                         step={allowsDecimalQty ? 'any' : 1}
                                         min={allowsDecimalQty ? 0.001 : 1}
                                         value={it.quantity}
+                                        data-po-inline-qty="true"
                                         onChange={(e) =>
                                           handleUpdateOrderItem(idx, 'quantity', e.target.value)
                                         }
+                                        onBlur={() => {
+                                          if (editingOrderRef.current) {
+                                            flushEditAutoSave({ ignoreFocus: true });
+                                          }
+                                        }}
                                         className="w-16 px-2 py-1 bg-slate-50 border border-slate-300 rounded-lg font-mono text-xs text-center"
                                       />
                                     </div>
@@ -4107,6 +5389,12 @@ export const PurchaseOrdersView: React.FC = () => {
                       </div>
                     </div>
 
+                    {hasPendingEditPaymentChanges && (
+                      <div className="px-3 py-2 rounded-xl bg-amber-50 border border-amber-200 text-amber-950 text-[11px]">
+                        Los cambios en pagos o abonos se guardan en borrador y se aplican a Tesorería al pulsar <strong>Actualizar Orden</strong>.
+                      </div>
+                    )}
+
                     {ordPayments.length === 0 ? (
                       <div className="bg-white border border-dashed border-slate-300 rounded-xl p-3 text-center text-xs text-slate-500">
                         Sin pagos registrados (la orden quedará como <strong>PENDIENTE</strong>). Usa <strong>+ Agregar Pago / Abono</strong> si deseas registrar un pago.
@@ -4340,21 +5628,73 @@ export const PurchaseOrdersView: React.FC = () => {
                 </span>
               </label>
 
-              <div className="flex items-center justify-end gap-2 pt-3 border-t border-slate-200">
-                <button
-                  type="button"
-                  onClick={() => setIsOrderModalOpen(false)}
-                  className="px-4 py-2 text-xs font-semibold text-slate-600 hover:bg-slate-100 rounded-xl cursor-pointer"
-                >
-                  Cancelar
-                </button>
-                <button
-                  type="submit"
-                  className="px-5 py-2.5 bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold rounded-xl cursor-pointer shadow-sm inline-flex items-center gap-2"
-                >
-                  <Check className="w-4 h-4 text-amber-400" />
-                  <span>{editingOrder ? 'Actualizar Orden' : 'Guardar Orden de Compra'}</span>
-                </button>
+              {ordError && (
+                <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs font-medium flex items-center gap-2">
+                  <AlertTriangle className="w-4 h-4 shrink-0" />
+                  <span>{ordError}</span>
+                </div>
+              )}
+
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-3 border-t border-slate-200">
+                <div className="flex items-center gap-2 text-[11px] text-slate-500">
+                  {!editingOrder && orderAutoSaveState === 'draft' && (
+                    confirmResetModalDraft ? (
+                      <div className="flex items-center gap-1.5">
+                        <span className="font-medium text-slate-700">¿Limpiar borrador?</span>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            clearNewOrderDraft({ clearProductDraft: true });
+                            openNewOrderModal(undefined, { ignoreDraft: true });
+                          }}
+                          className="px-2 py-1 bg-rose-600 hover:bg-rose-700 text-white font-bold rounded-lg cursor-pointer"
+                        >
+                          Sí
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setConfirmResetModalDraft(false)}
+                          className="px-2 py-1 text-slate-600 hover:text-slate-900 font-semibold cursor-pointer"
+                        >
+                          No
+                        </button>
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => setConfirmResetModalDraft(true)}
+                        className="text-slate-600 hover:text-slate-900 underline font-medium cursor-pointer"
+                      >
+                        Empezar en blanco
+                      </button>
+                    )
+                  )}
+                  {editingOrder && (
+                    <span>
+                      {orderAutoSaveState === 'saved'
+                        ? 'Cambios guardados automáticamente'
+                        : orderAutoSaveState === 'pending_action'
+                        ? 'Cambios guardados en borrador · pulsa Actualizar Orden para aplicar'
+                        : 'Los cambios se guardan automáticamente'}
+                    </span>
+                  )}
+                </div>
+                <div className="flex items-center gap-2 ml-auto">
+                  <button
+                    type="button"
+                    onClick={closeOrderModal}
+                    className="px-4 py-2 text-xs font-semibold text-slate-600 hover:bg-slate-100 rounded-xl cursor-pointer"
+                  >
+                    Cerrar
+                  </button>
+                  <button
+                    type="submit"
+                    className="px-5 py-2.5 bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold rounded-xl cursor-pointer shadow-sm inline-flex items-center gap-2"
+                  >
+                    <Check className="w-4 h-4 text-amber-400" />
+                    <span>{editingOrder ? 'Actualizar Orden' : 'Guardar Orden de Compra'}</span>
+                  </button>
+                </div>
               </div>
             </form>
           </div>
@@ -5311,6 +6651,7 @@ export const PurchaseOrdersView: React.FC = () => {
                 onClick={() => {
                   if (confirmDelete.type === 'order') {
                     deletePurchaseOrder(confirmDelete.id);
+                    clearEditOrderDraft(confirmDelete.id);
                   } else {
                     deleteSupplier(confirmDelete.id);
                   }
@@ -5363,6 +6704,9 @@ export const PurchaseOrdersView: React.FC = () => {
         initialApplyFreight={productModalData.initialApplyFreight}
         zIndexClass="z-[70]"
         sessionKey={productModalData.sessionKey}
+        draftStorageKey={
+          productModalTarget?.mode === 'new' ? PO_PRODUCT_DRAFT_STORAGE_KEY : undefined
+        }
         onSave={handleSaveProductFromModal}
         onToast={(msg) => {
           setSaveFeedback(msg);

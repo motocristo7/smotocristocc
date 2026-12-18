@@ -86,6 +86,7 @@ import {
   productHasVariants,
   computeTotalVariantStock,
 } from '../../utils/productVariants';
+import { safeSetStorageJson } from '../../utils/safeStorage';
 
 export type CategoryMutationEvent =
   | { type: 'rename'; oldName: string; newName: string; seq: number }
@@ -138,6 +139,8 @@ export interface ProductFormModalProps {
   existingWarehouseStockHint?: number;
   /** Optional map of existing variant ID -> current warehouse stock shown inside a purchase order. */
   existingVariantStockById?: Record<string, number>;
+  /** Optional localStorage key used to auto-save and recover an unfinished new product draft. */
+  draftStorageKey?: string;
 }
 
 const round3 = (value: number): number => Math.round((Number(value) || 0) * 1000) / 1000;
@@ -198,6 +201,7 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
   initialApplyFreight = true,
   existingWarehouseStockHint,
   existingVariantStockById,
+  draftStorageKey,
 }) => {
   const {
     products,
@@ -261,6 +265,177 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
   const wasOpenRef = useRef(false);
   const lastSessionKeyRef = useRef<string | number | undefined>(undefined);
   const lastCategoryEventSeqRef = useRef<number>(0);
+
+  type ProductFormState = ReturnType<typeof buildInitialFormState>;
+  interface StoredProductFormDraft {
+    formData: Partial<ProductFormState>;
+    purchaseQuantity: string;
+    applyFreight: boolean;
+    targetProfitInput: string;
+    syncBsWithGap: boolean;
+    savedAt: string;
+  }
+
+  const [restoredDraftNotice, setRestoredDraftNotice] = useState(false);
+  const [pendingProductDraft, setPendingProductDraft] = useState<StoredProductFormDraft | null>(null);
+  const [productDraftSaved, setProductDraftSaved] = useState(false);
+  const isOpenRef = useRef(isOpen);
+  const draftOwnedRef = useRef(false);
+  const draftSkipNextSaveRef = useRef(false);
+  const initialPrefillNameRef = useRef('');
+  const latestProductDraftRef = useRef<{
+    enabled: boolean;
+    key: string | undefined;
+    formData: ProductFormState;
+    purchaseQuantity: string;
+    applyFreight: boolean;
+    targetProfitInput: string;
+    syncBsWithGap: boolean;
+  }>({
+    enabled: false,
+    key: undefined,
+    formData,
+    purchaseQuantity,
+    applyFreight,
+    targetProfitInput,
+    syncBsWithGap,
+  });
+
+  const canUseProductDraft = Boolean(isPurchaseOrder && !isEditing && draftStorageKey);
+  isOpenRef.current = isOpen;
+  latestProductDraftRef.current = {
+    enabled: canUseProductDraft,
+    key: draftStorageKey,
+    formData,
+    purchaseQuantity,
+    applyFreight,
+    targetProfitInput,
+    syncBsWithGap,
+  };
+
+  const hasMeaningfulProductDraft = (
+    data: Partial<ProductFormState>,
+    qty: string,
+    ignorePrefillName = ''
+  ): boolean => {
+    const trimmedName = (data.name || '').trim();
+    if (trimmedName && trimmedName !== ignorePrefillName.trim()) return true;
+    if ((data.sku || '').trim()) return true;
+    if ((data.barcode || '').trim()) return true;
+    if ((data.description || '').trim()) return true;
+    if ((data.brand || '').trim()) return true;
+    if ((data.compatibility || '').trim()) return true;
+    if ((data.warehouseLocation || '').trim()) return true;
+    if (Number(data.costPrice) > 0 || Number(data.salePrice) > 0 || Number(data.salePriceRefUSD) > 0) {
+      return true;
+    }
+    if (Array.isArray(data.imageUrls) && data.imageUrls.length > 0) return true;
+    if ((data.imageUrl || '').trim()) return true;
+    if (data.hasVariants || (Array.isArray(data.variants) && data.variants.length > 0)) return true;
+    if (Number(qty) > 1) return true;
+    return false;
+  };
+
+  const readStoredProductDraft = (key?: string): StoredProductFormDraft | null => {
+    if (!key || typeof window === 'undefined') return null;
+    try {
+      const raw = window.localStorage.getItem(key);
+      if (!raw) return null;
+      const parsed = JSON.parse(raw) as StoredProductFormDraft | null;
+      if (!parsed || typeof parsed !== 'object' || !parsed.formData || typeof parsed.formData !== 'object') {
+        return null;
+      }
+      if (!hasMeaningfulProductDraft(parsed.formData, parsed.purchaseQuantity || '1')) {
+        return null;
+      }
+      return parsed;
+    } catch {
+      return null;
+    }
+  };
+
+  const removeStoredProductDraft = (key?: string) => {
+    if (!key || typeof window === 'undefined') return;
+    try {
+      window.localStorage.removeItem(key);
+    } catch {
+      // ignore
+    }
+  };
+
+  const applyStoredProductDraft = (
+    draft: StoredProductFormDraft,
+    defaultCat: ProductCategory
+  ) => {
+    const base = buildInitialFormState(defaultCat, resolvedDefaultStock);
+    const saved = draft.formData || {};
+    const savedCats =
+      Array.isArray(saved.categories) && saved.categories.length > 0
+        ? (saved.categories.filter(Boolean) as ProductCategory[])
+        : saved.category
+        ? [saved.category]
+        : [defaultCat];
+    const savedImages = Array.isArray(saved.imageUrls)
+      ? saved.imageUrls.filter((u): u is string => typeof u === 'string' && u.trim().length > 0)
+      : saved.imageUrl
+      ? [saved.imageUrl]
+      : [];
+    const savedVariants = Array.isArray(saved.variants)
+      ? saved.variants.map((v) => ({ ...v }))
+      : [];
+    const merged: ProductFormState = {
+      ...base,
+      ...saved,
+      category: savedCats[0] || defaultCat,
+      categories: savedCats,
+      modelCategories: Array.isArray(saved.modelCategories) ? [...saved.modelCategories] : [],
+      imageUrl: savedImages[0] || '',
+      imageUrls: savedImages,
+      wholesaleTiers: Array.isArray(saved.wholesaleTiers)
+        ? normalizeWholesaleTiers(saved.wholesaleTiers)
+        : [],
+      hasVariants: Boolean(saved.hasVariants || savedVariants.length > 0),
+      variants: savedVariants,
+      weightUnit: (saved.weightUnit === 'g' ? 'g' : 'kg') as ProductWeightUnit,
+    };
+    setFormData(merged);
+    setPurchaseQuantity(draft.purchaseQuantity && Number(draft.purchaseQuantity) > 0 ? String(draft.purchaseQuantity) : '1');
+    setApplyFreight(draft.applyFreight !== false);
+    setTargetProfitInput(draft.targetProfitInput || String(merged.targetProfitPct ?? 30));
+    setSyncBsWithGap(draft.syncBsWithGap !== false);
+  };
+
+  const flushProductDraftSync = (updateNotice = false) => {
+    const snap = latestProductDraftRef.current;
+    if (!snap.enabled || !snap.key || !isOpenRef.current) return;
+    if (draftSkipNextSaveRef.current) return;
+    const meaningful = hasMeaningfulProductDraft(
+      snap.formData,
+      snap.purchaseQuantity,
+      draftOwnedRef.current ? '' : initialPrefillNameRef.current
+    );
+    if (meaningful) {
+      draftOwnedRef.current = true;
+      const payload: StoredProductFormDraft = {
+        formData: snap.formData,
+        purchaseQuantity: snap.purchaseQuantity,
+        applyFreight: snap.applyFreight,
+        targetProfitInput: snap.targetProfitInput,
+        syncBsWithGap: snap.syncBsWithGap,
+        savedAt: new Date().toISOString(),
+      };
+      safeSetStorageJson(snap.key, payload);
+      if (updateNotice) {
+        setProductDraftSaved(true);
+        setPendingProductDraft(null);
+      }
+    } else if (draftOwnedRef.current) {
+      removeStoredProductDraft(snap.key);
+      if (updateNotice) {
+        setProductDraftSaved(false);
+      }
+    }
+  };
 
   const showToast = (msg: string) => {
     if (onToast) onToast(msg);
@@ -428,11 +603,69 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
       setFormData(buildInitialFormState(defaultCat, resolvedDefaultStock));
     }
 
+    draftSkipNextSaveRef.current = true;
+    draftOwnedRef.current = false;
+    setRestoredDraftNotice(false);
+    setPendingProductDraft(null);
+    setProductDraftSaved(false);
+    initialPrefillNameRef.current = !isEditing ? (initialProduct?.name || '').trim() : '';
+
+    if (canUseProductDraft && draftStorageKey) {
+      const existingDraft = readStoredProductDraft(draftStorageKey);
+      if (existingDraft) {
+        if (!initialPrefillNameRef.current) {
+          applyStoredProductDraft(existingDraft, defaultCat);
+          draftOwnedRef.current = true;
+          setRestoredDraftNotice(true);
+          setProductDraftSaved(true);
+        } else {
+          setPendingProductDraft(existingDraft);
+        }
+      }
+    }
+
     if (scrollBodyRef.current) {
       scrollBodyRef.current.scrollTop = 0;
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isOpen, sessionKey]);
+
+  // Debounced auto-save for unfinished new product drafts inside purchase orders
+  useEffect(() => {
+    if (!isOpen || !canUseProductDraft) return;
+    if (draftSkipNextSaveRef.current) {
+      draftSkipNextSaveRef.current = false;
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      flushProductDraftSync(true);
+    }, 350);
+    return () => window.clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isOpen, canUseProductDraft, draftStorageKey, formData, purchaseQuantity, applyFreight, targetProfitInput, syncBsWithGap]);
+
+  // Flush product draft on page exit / tab hide / unmount
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const handleExitFlush = () => {
+      flushProductDraftSync(false);
+    };
+    const handleVisibility = () => {
+      if (document.visibilityState === 'hidden') {
+        flushProductDraftSync(false);
+      }
+    };
+    window.addEventListener('pagehide', handleExitFlush);
+    window.addEventListener('beforeunload', handleExitFlush);
+    document.addEventListener('visibilitychange', handleVisibility);
+    return () => {
+      window.removeEventListener('pagehide', handleExitFlush);
+      window.removeEventListener('beforeunload', handleExitFlush);
+      document.removeEventListener('visibilitychange', handleVisibility);
+      flushProductDraftSync(false);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   // Keep selected form categories synchronized if user renames/deletes a category via Inventory's category manager while open
   useEffect(() => {
@@ -480,7 +713,28 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
     }
   }, [categoryMutationEvent, isOpen]);
 
+  const handleClearProductDraft = () => {
+    if (draftStorageKey) {
+      removeStoredProductDraft(draftStorageKey);
+    }
+    draftOwnedRef.current = false;
+    draftSkipNextSaveRef.current = true;
+    setRestoredDraftNotice(false);
+    setPendingProductDraft(null);
+    setProductDraftSaved(false);
+    initialPrefillNameRef.current = '';
+    const defaultCat = (categories[0] || 'Accesorios') as ProductCategory;
+    resetVariantBuilderDrafts();
+    setFormError(null);
+    setSyncBsWithGap(true);
+    setTargetProfitInput('30');
+    setApplyFreight(initialApplyFreight !== false);
+    setPurchaseQuantity(String(initialPurchaseQuantity && initialPurchaseQuantity > 0 ? initialPurchaseQuantity : 1));
+    setFormData(buildInitialFormState(defaultCat, resolvedDefaultStock));
+  };
+
   const handleCloseModal = () => {
+    flushProductDraftSync(false);
     setIsAddingCategory(false);
     setNewCategoryName('');
     setIsAddingInlineModel(false);
@@ -1323,6 +1577,15 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
       variants: hasValidVariants ? normalizedVariants : [],
     };
 
+    if (canUseProductDraft && draftStorageKey) {
+      removeStoredProductDraft(draftStorageKey);
+      draftOwnedRef.current = false;
+      draftSkipNextSaveRef.current = true;
+      setRestoredDraftNotice(false);
+      setPendingProductDraft(null);
+      setProductDraftSaved(false);
+    }
+
     onSave(payloadToSave, {
       purchaseQuantity: resolvedPurchaseQty > 0 ? resolvedPurchaseQty : 1,
       ...(isPurchaseOrder ? { applyFreight } : {}),
@@ -1403,19 +1666,78 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
                     <span>
                       Completa aquí todas las características, variantes, categorías y fotos del repuesto. Al guardar la orden se sincronizará completo en el <strong>Inventario</strong>.
                     </span>
-                    {activeFreightPct > 0 && (
-                      <span
-                        className={`font-mono font-bold px-2 py-0.5 rounded border ${
-                          applyFreight
-                            ? 'text-amber-900 bg-amber-100 border-amber-300'
-                            : 'text-slate-600 bg-white border-slate-300'
-                        }`}
+                    <div className="flex flex-wrap items-center gap-2">
+                      {canUseProductDraft && productDraftSaved && (
+                        <span className="text-[11px] font-semibold text-emerald-800">
+                          Borrador guardado automáticamente
+                        </span>
+                      )}
+                      {activeFreightPct > 0 && (
+                        <span
+                          className={`font-mono font-bold px-2 py-0.5 rounded border ${
+                            applyFreight
+                              ? 'text-amber-900 bg-amber-100 border-amber-300'
+                              : 'text-slate-600 bg-white border-slate-300'
+                          }`}
+                        >
+                          {applyFreight
+                            ? `Flete +${activeFreightPct.toFixed(2)}% activo (ingresa el costo original de factura)`
+                            : 'Flete omitido en este artículo'}
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                )}
+                {canUseProductDraft && restoredDraftNotice && (
+                  <div className="mb-3.5 px-3.5 py-2.5 bg-white border border-amber-300 text-slate-800 rounded-xl text-[11px] flex flex-wrap items-center justify-between gap-2 shadow-2xs">
+                    <span>
+                      Se recuperó la ficha sin terminar que estabas llenando.
+                    </span>
+                    <button
+                      type="button"
+                      onClick={handleClearProductDraft}
+                      className="px-2.5 py-1 rounded-lg border border-slate-300 text-slate-700 hover:bg-slate-100 font-semibold cursor-pointer"
+                    >
+                      Limpiar ficha
+                    </button>
+                  </div>
+                )}
+                {canUseProductDraft && pendingProductDraft && (
+                  <div className="mb-3.5 px-3.5 py-2.5 bg-white border border-amber-300 text-slate-800 rounded-xl text-[11px] flex flex-wrap items-center justify-between gap-2 shadow-2xs">
+                    <span>
+                      Tienes otra ficha guardada sin terminar
+                      {pendingProductDraft.formData.name
+                        ? ` ("${pendingProductDraft.formData.name}")`
+                        : ''}
+                      .
+                    </span>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const defaultCat = (categories[0] || 'Accesorios') as ProductCategory;
+                          draftSkipNextSaveRef.current = true;
+                          applyStoredProductDraft(pendingProductDraft, defaultCat);
+                          draftOwnedRef.current = true;
+                          setPendingProductDraft(null);
+                          setRestoredDraftNotice(true);
+                          setProductDraftSaved(true);
+                        }}
+                        className="px-2.5 py-1 rounded-lg bg-slate-900 text-white hover:bg-slate-800 font-semibold cursor-pointer"
                       >
-                        {applyFreight
-                          ? `Flete +${activeFreightPct.toFixed(2)}% activo (ingresa el costo original de factura)`
-                          : 'Flete omitido en este artículo'}
-                      </span>
-                    )}
+                        Recuperar borrador
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (draftStorageKey) removeStoredProductDraft(draftStorageKey);
+                          setPendingProductDraft(null);
+                        }}
+                        className="px-2.5 py-1 rounded-lg border border-slate-300 text-slate-700 hover:bg-slate-100 font-semibold cursor-pointer"
+                      >
+                        Descartar
+                      </button>
+                    </div>
                   </div>
                 )}
                 {formError && (
@@ -4530,7 +4852,7 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
                     {isPurchaseOrder
                       ? isEditing
                         ? 'Guardar Ficha en Orden'
-                        : 'Agregar a Orden e Inventario'
+                        : 'Agregar a la Orden'
                       : isEditing
                       ? 'Guardar Cambios'
                       : 'Registrar en Inventario'}

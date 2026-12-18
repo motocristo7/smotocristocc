@@ -10955,7 +10955,7 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
     order: ServiceOrder,
     options?: { allowRecreateDeleted?: boolean }
   ): Sale | null => {
-    if (!order || DEMO_SERVICE_ORDER_IDS.has(order.id)) return null;
+    if (!order || order.sourceSaleId || DEMO_SERVICE_ORDER_IDS.has(order.id)) return null;
     const deterministicSaleId = `sale-srv-${order.id}`;
     const existingSale = salesRef.current.find(
       (s) => s.id === deterministicSaleId || s.serviceOrderId === order.id
@@ -11081,7 +11081,7 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
 
     const touchedSales: Sale[] = [];
     for (const order of serviceOrders) {
-      if (!order || DEMO_SERVICE_ORDER_IDS.has(order.id)) continue;
+      if (!order || order.sourceSaleId || DEMO_SERVICE_ORDER_IDS.has(order.id)) continue;
       const saleId = `sale-srv-${order.id}`;
       if (deletedSalesSet.has(saleId)) continue;
 
@@ -11356,7 +11356,9 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
       });
     }
 
-    syncWorkshopOrderToSale(newOrder, { allowRecreateDeleted: true });
+    if (!newOrder.sourceSaleId) {
+      syncWorkshopOrderToSale(newOrder, { allowRecreateDeleted: true });
+    }
 
     return newOrder;
   };
@@ -12163,7 +12165,8 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
 
   const syncCoverFabricationLaborCommissionsForOrder = (order: ServiceOrder) => {
     if (!order || order.skipCommissionSync) return;
-    const safeId = order.id.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 110);
+    const baseKey = order.sourceSaleId || order.id;
+    const safeId = baseKey.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 110);
     const labor = order.coverFabricationLabor;
     const coverModel =
       order.coverProduction?.coverModel ||
@@ -12173,16 +12176,20 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
     const motorcycleLabel = isSeatCoverOrder(order)
       ? `Solo Forro · ${coverModel}`
       : `Asiento · ${coverModel}`;
+    const notePrefix = order.sourceInvoiceNumber
+      ? `POS ${order.sourceInvoiceNumber} · `
+      : '';
     const totalCoverCostNote =
       labor?.totalCoverCostUSD !== undefined
-        ? `Incluido en costo del forro ($${Number(labor.totalCoverCostUSD).toFixed(2)})`
-        : 'Incluido en costo del forro';
+        ? `${notePrefix}Incluido en costo del forro ($${Number(labor.totalCoverCostUSD).toFixed(2)})`
+        : `${notePrefix}Incluido en costo del forro`;
 
     upsertDeterministicCoverLaborCommission({
       commId: `comm-cut-${safeId}`,
       roleTag: 'CORTE_FORRO',
       serviceOrderId: order.id,
-      orderNumber: order.orderNumber,
+      saleId: order.sourceSaleId,
+      orderNumber: order.sourceInvoiceNumber || order.orderNumber,
       technicianId: labor?.cutterTechnicianId,
       technicianName: labor?.cutterName,
       payUSD: labor?.cutterPayUSD || 0,
@@ -12197,7 +12204,8 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
       commId: `comm-sew-${safeId}`,
       roleTag: 'COSTURA_FORRO',
       serviceOrderId: order.id,
-      orderNumber: order.orderNumber,
+      saleId: order.sourceSaleId,
+      orderNumber: order.sourceInvoiceNumber || order.orderNumber,
       technicianId: labor?.sewerTechnicianId,
       technicianName: labor?.sewerName,
       payUSD: labor?.sewerPayUSD || 0,

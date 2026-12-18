@@ -926,6 +926,8 @@ export interface ServiceOrder {
   orderNumber: string; // e.g., ORD-2026-0045
   entryType?: ServiceOrderEntryType; // 'MOTOCICLETA' (por defecto), 'ASIENTO' (solo asiento) o 'FORRO' (fabricación solo forro)
   isQuickOrder?: boolean; // true cuando es una orden rápida/express atendida fuera del taller sin ingreso formal
+  sourceSaleId?: string; // ID de la venta POS que originó esta orden (evita duplicar venta, stock o caja)
+  sourceInvoiceNumber?: string; // Número de factura POS vinculada (ej. FAC-0045)
   customerId: string;
   customerName: string;
   customerPhone: string;

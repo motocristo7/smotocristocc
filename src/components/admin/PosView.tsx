@@ -25,6 +25,12 @@ import {
   Sale,
   isSeatCoverSaleItem,
   buildSeatCoverFabricationLabor,
+  SeatCoverDeliveryMode,
+  SEAT_COVER_CHANNEL_LABELS,
+  deriveSeatCoverStage,
+  mapSeatCoverStageToOrderStatus,
+  SeatCoverProductionData,
+  ServiceOrderPaymentStatus,
 } from '../../types';
 import {
   productHasVariants,
@@ -97,6 +103,8 @@ import {
   History,
   RefreshCw,
   Loader2,
+  Scissors,
+  Store,
 } from 'lucide-react';
 
 const OTHER_VENEZUELAN_STATES = [
@@ -144,6 +152,7 @@ export const PosView: React.FC = () => {
     customers,
     technicians,
     createSale,
+    createServiceOrder,
     addProduct,
     updateProduct,
     settings,
@@ -170,6 +179,10 @@ export const PosView: React.FC = () => {
   const [posCoverLabor, setPosCoverLabor] = useState<SeatCoverLaborDraft>(
     EMPTY_SEAT_COVER_LABOR_DRAFT
   );
+  const [sendCoverToUpholstery, setSendCoverToUpholstery] = useState(false);
+  const [posCoverDeliveryMode, setPosCoverDeliveryMode] = useState<'AUTO' | SeatCoverDeliveryMode>('AUTO');
+  const [posCoverModel, setPosCoverModel] = useState('');
+  const [posCoverColorMaterial, setPosCoverColorMaterial] = useState('');
 
   // On-demand recent invoices modal state (never preloaded when opening POS)
   const [isRecentInvoicesOpen, setIsRecentInvoicesOpen] = useState(false);
@@ -1442,6 +1455,21 @@ export const PosView: React.FC = () => {
 
       const hasCreditComponent = isDeferred || mixtoHasCredit;
 
+      const coverCartItems = posCart.filter((item) => isSeatCoverSaleItem(item.product));
+      const hasSeatCoverInCart = coverCartItems.length > 0;
+      const coverSaleTotalUSD = Math.round(
+        coverCartItems.reduce(
+          (sum, item) => sum + getItemEffectivePrice(item) * item.quantity,
+          0
+        ) * 100
+      ) / 100;
+      const builtPosCoverLabor = hasSeatCoverInCart
+        ? buildSeatCoverFabricationLabor({
+            ...posCoverLabor,
+            coverSalePriceUSD: coverSaleTotalUSD,
+          })
+        : undefined;
+
       const newSale = createSale({
         customerId: selectedCustomerId || undefined,
         customerName: finalCustomerName,
@@ -1488,15 +1516,160 @@ export const PosView: React.FC = () => {
         shippingState: hasShipping && shippingCostUSD > 0 ? shippingState : undefined,
         shippingAgency: hasShipping && shippingCostUSD > 0 ? shippingAgency : undefined,
         shippingNotes: hasShipping && shippingCostUSD > 0 && shippingNotes.trim() ? shippingNotes.trim() : undefined,
-        coverFabricationLabor: posCart.some((item) => isSeatCoverSaleItem(item.product))
-          ? buildSeatCoverFabricationLabor({
-              ...posCoverLabor,
-              coverSalePriceUSD: posCart
-                .filter((item) => isSeatCoverSaleItem(item.product))
-                .reduce((sum, item) => sum + getItemEffectivePrice(item) * item.quantity, 0),
-            })
-          : undefined,
+        coverFabricationLabor: builtPosCoverLabor,
       });
+
+      // Enviar a Tapicería de Asientos → Fabricación Solo Forro
+      // Automático si la venta es por MercadoLibre; opcional en el resto de canales POS
+      let createdCoverOrder = null;
+      const shouldSendToUpholstery =
+        hasSeatCoverInCart && (isMercadoLibre || sendCoverToUpholstery);
+
+      if (shouldSendToUpholstery) {
+        const purchaseChannel = isMercadoLibre ? 'MERCADOLIBRE' : 'TIENDA_FISICA';
+        const autoDeliveryMode: SeatCoverDeliveryMode = isMercadoLibre
+          ? mlDeliveryType === 'RETIRO_TIENDA'
+            ? 'RETIRO_TIENDA'
+            : 'ENVIO'
+          : hasShipping
+          ? 'ENVIO'
+          : 'RETIRO_TIENDA';
+        const resolvedDeliveryMode: SeatCoverDeliveryMode =
+          posCoverDeliveryMode === 'AUTO' ? autoDeliveryMode : posCoverDeliveryMode;
+
+        const defaultModelText = coverCartItems
+          .map((item) =>
+            item.variantLabel
+              ? `${item.product.name} (${item.variantLabel})`
+              : item.product.name
+          )
+          .join(', ')
+          .trim();
+        const defaultColorText = Array.from(
+          new Set(
+            coverCartItems
+              .map((item) => {
+                const matchedVar = item.variantId
+                  ? getVariantById(item.product, item.variantId)
+                  : undefined;
+                return (matchedVar?.color || '').trim();
+              })
+              .filter(Boolean)
+          )
+        ).join(', ');
+        const cleanCoverModel = posCoverModel.trim() || defaultModelText || 'Forro de Asiento';
+        const cleanColorMaterial = posCoverColorMaterial.trim() || defaultColorText || undefined;
+        const totalCoverQty = Math.max(
+          1,
+          Math.round(coverCartItems.reduce((sum, item) => sum + (Number(item.quantity) || 1), 0))
+        );
+        const resolvedAgency =
+          resolvedDeliveryMode === 'ENVIO'
+            ? (isMercadoLibre
+                ? mlShippingCourier
+                : hasShipping
+                ? shippingAgency
+                : 'ZOOM'
+              )
+                .trim()
+                .toUpperCase()
+            : undefined;
+        const resolvedGuide =
+          resolvedDeliveryMode === 'ENVIO' && isMercadoLibre && mlTrackingNumber.trim()
+            ? mlTrackingNumber.trim()
+            : undefined;
+        const resolvedCityState =
+          resolvedDeliveryMode === 'ENVIO' && hasShipping && shippingState
+            ? shippingState
+            : undefined;
+        const nowIso = new Date().toISOString();
+
+        const coverData: SeatCoverProductionData = {
+          purchaseChannel,
+          deliveryMode: resolvedDeliveryMode,
+          stage: 'RECIBIDO',
+          isCut: false,
+          isSewn: false,
+          isDeliveredToAgency: false,
+          isDeliveredToCustomer: false,
+          coverModel: cleanCoverModel,
+          coverColorMaterial: cleanColorMaterial,
+          quantity: totalCoverQty,
+          shippingAgency: resolvedAgency,
+          shippingCityState: resolvedCityState,
+          shippingGuideNumber: resolvedGuide,
+          shipmentTracking:
+            resolvedDeliveryMode === 'ENVIO'
+              ? {
+                  agency: resolvedAgency || 'ZOOM',
+                  guideNumber: resolvedGuide || '',
+                  status: 'RECIBIDO_TALLER',
+                  updatedAt: nowIso,
+                }
+              : undefined,
+        };
+        coverData.stage = deriveSeatCoverStage(coverData);
+        const mappedStatus = mapSeatCoverStageToOrderStatus(coverData.stage);
+
+        const ratioPaid =
+          hasCreditComponent && totalUSD > 0
+            ? Math.min(1, Math.max(0, paidNum / totalUSD))
+            : 1;
+        const coverPaidUSD = Math.round(coverSaleTotalUSD * ratioPaid * 100) / 100;
+        const coverPaidBs = Math.round(coverPaidUSD * rate * 100) / 100;
+        const coverPayStatus: ServiceOrderPaymentStatus =
+          ratioPaid >= 0.99 || !hasCreditComponent
+            ? 'PAGADO'
+            : coverPaidUSD > 0.009
+            ? 'ABONO'
+            : 'PENDIENTE';
+
+        const reportedIssueSummary = `Fabricación de Solo Forro (${
+          totalCoverQty > 1 ? `${totalCoverQty} uds · ` : ''
+        }${cleanCoverModel}${
+          cleanColorMaterial ? ` · ${cleanColorMaterial}` : ''
+        }) · Compra: ${SEAT_COVER_CHANNEL_LABELS[purchaseChannel]} · Factura ${newSale.invoiceNumber}`;
+
+        createdCoverOrder = createServiceOrder({
+          entryType: 'FORRO',
+          sourceSaleId: newSale.id,
+          sourceInvoiceNumber: newSale.invoiceNumber,
+          customerId: newSale.customerId || selectedCustomerId || '',
+          customerName: newSale.customerName,
+          customerPhone: newSale.customerPhone,
+          customerDocument: newSale.customerDocument,
+          motorcycle: {
+            plate: 'FORRO',
+            brand: SEAT_COVER_CHANNEL_LABELS[purchaseChannel],
+            model: cleanCoverModel,
+            color: cleanColorMaterial || 'Estándar',
+            mileage: 0,
+          },
+          serviceType: 'Tapicería y Asientos',
+          fuelLevel: 'Vacío',
+          reportedIssue: reportedIssueSummary,
+          coverProduction: coverData,
+          coverFabricationLabor: builtPosCoverLabor,
+          partsUsed: [], // El stock ya fue descontado por la venta POS
+          laborCost: coverSaleTotalUSD,
+          servicesList: [
+            {
+              id: `srv-forro-${Date.now()}`,
+              name: `Fabricación Solo Forro (${cleanCoverModel})`,
+              cost: coverSaleTotalUSD,
+            },
+          ],
+          totalCost: coverSaleTotalUSD,
+          paymentStatus: coverPayStatus,
+          paidAmountUSD: coverPaidUSD,
+          paidAmountBs: coverPaidBs,
+          payments: [], // El ingreso en caja ya fue registrado por la venta POS
+          status: mappedStatus,
+          notes: `Enviada desde Punto de Venta · Factura ${newSale.invoiceNumber}${
+            saleNotes.trim() ? ` · ${saleNotes.trim()}` : ''
+          }`,
+        });
+      }
 
       // If MercadoLibre, prepare notification of accumulated debt for the owner
       if (isMercadoLibre && mlCommissionToRecord && mlCommissionToRecord > 0) {
@@ -1513,6 +1686,10 @@ export const PosView: React.FC = () => {
       // Reset POS form
       setPosCart([]);
       setPosCoverLabor(EMPTY_SEAT_COVER_LABOR_DRAFT);
+      setSendCoverToUpholstery(false);
+      setPosCoverDeliveryMode('AUTO');
+      setPosCoverModel('');
+      setPosCoverColorMaterial('');
       setSelectedCustomerId('');
       setCustomerName('');
       setCustomerPhone('');
@@ -1572,8 +1749,19 @@ export const PosView: React.FC = () => {
           recipientName: newSale.customerName,
           sale: newSale,
         });
+        if (createdCoverOrder) {
+          showToast(
+            `✓ Orden Solo Forro #${createdCoverOrder.orderNumber} enviada a Tapicería de Asientos.`,
+            'success'
+          );
+        }
       } else {
-        showToast(`¡Factura ${newSale.invoiceNumber} registrada con éxito (${newSale.customerName})!`, 'success');
+        showToast(
+          createdCoverOrder
+            ? `¡Factura ${newSale.invoiceNumber} registrada y enviada a Tapicería de Asientos (#${createdCoverOrder.orderNumber})!`
+            : `¡Factura ${newSale.invoiceNumber} registrada con éxito (${newSale.customerName})!`,
+          'success'
+        );
       }
     } catch (err) {
       console.error('Error inesperado al finalizar la venta en POS:', err);
@@ -4955,7 +5143,7 @@ export const PosView: React.FC = () => {
                 </>
               ))}
 
-              {/* Corte y Costura del Forro (aparece automáticamente cuando hay un forro en el carrito POS) */}
+              {/* Tapicería de Asientos / Solo Forro + Corte y Costura (aparece cuando hay un forro en el carrito POS) */}
               {!isOpenAccountMode &&
                 posCart.some((item) => isSeatCoverSaleItem(item.product)) && (() => {
                   const coverCartItems = posCart.filter((item) =>
@@ -4975,16 +5163,141 @@ export const PosView: React.FC = () => {
                         item.quantity,
                     0
                   );
+                  const isMlSale = paymentType === 'MERCADOLIBRE';
+                  const defaultCoverModel = coverCartItems
+                    .map((item) =>
+                      item.variantLabel
+                        ? `${item.product.name} (${item.variantLabel})`
+                        : item.product.name
+                    )
+                    .join(', ');
+                  const autoDelivery: SeatCoverDeliveryMode = isMlSale
+                    ? mlDeliveryType === 'RETIRO_TIENDA'
+                      ? 'RETIRO_TIENDA'
+                      : 'ENVIO'
+                    : hasShipping
+                    ? 'ENVIO'
+                    : 'RETIRO_TIENDA';
+                  const effectiveDelivery: SeatCoverDeliveryMode =
+                    posCoverDeliveryMode === 'AUTO' ? autoDelivery : posCoverDeliveryMode;
+                  const showDetailsForm = isMlSale || sendCoverToUpholstery;
+
                   return (
-                    <SeatCoverLaborSection
-                      compact
-                      value={posCoverLabor}
-                      onChange={setPosCoverLabor}
-                      technicians={technicians}
-                      bcvRate={rate}
-                      coverSalePriceUSD={coverPrice}
-                      suggestedMaterialCostUSD={suggestedMatCost}
-                    />
+                    <div className="space-y-2.5">
+                      <div
+                        className={`rounded-xl border p-3 space-y-2.5 transition-colors ${
+                          isMlSale
+                            ? 'bg-purple-50/90 border-purple-300'
+                            : sendCoverToUpholstery
+                            ? 'bg-purple-50/70 border-purple-300'
+                            : 'bg-slate-50 border-slate-200 hover:border-purple-200'
+                        }`}
+                      >
+                        {isMlSale ? (
+                          <div className="flex items-start gap-2.5">
+                            <div className="w-7 h-7 rounded-lg bg-purple-600 text-white flex items-center justify-center shrink-0 mt-0.5">
+                              <Scissors className="w-3.5 h-3.5" />
+                            </div>
+                            <div className="min-w-0 flex-1">
+                              <p className="text-xs font-extrabold text-purple-950 leading-snug">
+                                Envío automático a Tapicería de Asientos · Fabricar Solo Forro
+                              </p>
+                              <p className="text-[11px] text-purple-800/90 leading-snug mt-0.5">
+                                Al ser venta por MercadoLibre, al registrar la factura se creará automáticamente la orden de <strong>Solo Forro</strong> ({effectiveDelivery === 'ENVIO' ? `Envío · ${mlShippingCourier}` : 'Retiro en Tienda'}).
+                              </p>
+                            </div>
+                          </div>
+                        ) : (
+                          <label className="flex items-start gap-2.5 cursor-pointer select-none">
+                            <input
+                              type="checkbox"
+                              checked={sendCoverToUpholstery}
+                              onChange={(e) => setSendCoverToUpholstery(e.target.checked)}
+                              className="mt-0.5 w-4 h-4 rounded border-purple-300 text-purple-600 focus:ring-purple-500 cursor-pointer"
+                            />
+                            <div className="min-w-0 flex-1">
+                              <span className="text-xs font-bold text-slate-900 flex items-center gap-1.5">
+                                <Scissors className="w-3.5 h-3.5 text-purple-600 shrink-0" />
+                                <span>Enviar a Tapicería de Asientos (Fabricar Solo Forro)</span>
+                              </span>
+                              <span className="block text-[11px] text-slate-600 leading-snug mt-0.5">
+                                Crea una orden en Solo Forro vinculada a esta factura sin duplicar la venta, el stock ni la caja.
+                              </span>
+                            </div>
+                          </label>
+                        )}
+
+                        {showDetailsForm && (
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1.5 border-t border-purple-200/70">
+                            <div className="sm:col-span-2">
+                              <label className="block text-[10px] font-bold uppercase tracking-wide text-purple-900 mb-0.5">
+                                Modelo / Descripción del Forro
+                              </label>
+                              <input
+                                type="text"
+                                value={posCoverModel}
+                                onChange={(e) => setPosCoverModel(e.target.value)}
+                                placeholder={defaultCoverModel || 'Ej. Bera SBR 150'}
+                                className="w-full px-2.5 py-1.5 text-xs bg-white border border-purple-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-purple-400"
+                              />
+                            </div>
+                            <div>
+                              <label className="block text-[10px] font-bold uppercase tracking-wide text-purple-900 mb-0.5">
+                                Color / Material (opcional)
+                              </label>
+                              <input
+                                type="text"
+                                value={posCoverColorMaterial}
+                                onChange={(e) => setPosCoverColorMaterial(e.target.value)}
+                                placeholder="Ej. Negro costura roja"
+                                className="w-full px-2.5 py-1.5 text-xs bg-white border border-purple-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-purple-400"
+                              />
+                            </div>
+                            <div>
+                              <label className="block text-[10px] font-bold uppercase tracking-wide text-purple-900 mb-0.5">
+                                Entrega en Tapicería
+                              </label>
+                              <div className="grid grid-cols-2 gap-1">
+                                <button
+                                  type="button"
+                                  onClick={() => setPosCoverDeliveryMode('RETIRO_TIENDA')}
+                                  className={`px-2 py-1.5 text-[11px] font-semibold rounded-lg border inline-flex items-center justify-center gap-1 cursor-pointer transition-colors ${
+                                    effectiveDelivery === 'RETIRO_TIENDA'
+                                      ? 'bg-amber-100 border-amber-400 text-amber-950'
+                                      : 'bg-white border-purple-200 text-slate-600 hover:bg-purple-50'
+                                  }`}
+                                >
+                                  <Store className="w-3 h-3 shrink-0" />
+                                  <span>Retiro</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setPosCoverDeliveryMode('ENVIO')}
+                                  className={`px-2 py-1.5 text-[11px] font-semibold rounded-lg border inline-flex items-center justify-center gap-1 cursor-pointer transition-colors ${
+                                    effectiveDelivery === 'ENVIO'
+                                      ? 'bg-sky-100 border-sky-400 text-sky-950'
+                                      : 'bg-white border-purple-200 text-slate-600 hover:bg-purple-50'
+                                  }`}
+                                >
+                                  <Truck className="w-3 h-3 shrink-0" />
+                                  <span>Envío</span>
+                                </button>
+                              </div>
+                            </div>
+                          </div>
+                        )}
+                      </div>
+
+                      <SeatCoverLaborSection
+                        compact
+                        value={posCoverLabor}
+                        onChange={setPosCoverLabor}
+                        technicians={technicians}
+                        bcvRate={rate}
+                        coverSalePriceUSD={coverPrice}
+                        suggestedMaterialCostUSD={suggestedMatCost}
+                      />
+                    </div>
                   );
                 })()}
 

@@ -1423,6 +1423,15 @@ export const SeatCoverOrdersPanel: React.FC<SeatCoverOrdersPanelProps> = ({
                         {order.orderNumber}
                       </span>
 
+                      {order.sourceInvoiceNumber && (
+                        <span
+                          className="font-mono font-bold text-[11px] text-emerald-800 bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded-md"
+                          title="Orden enviada automáticamente desde Punto de Venta"
+                        >
+                          POS · {order.sourceInvoiceNumber}
+                        </span>
+                      )}
+
                       <span
                         className={`inline-flex items-center gap-1 text-[11px] font-extrabold px-2.5 py-0.5 rounded-md border ${channelMeta.bg}`}
                       >

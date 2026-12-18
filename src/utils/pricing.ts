@@ -347,6 +347,31 @@ export function getCommercialPriceBsBcv(
  * salePriceRefUSD (precio_venta_divisa) y targetProfitPct / utilidades.
  */
 export function sanitizeProductForPublic(product: Product): Product {
+  const tracksInv = product.tracksInventory !== false;
+  const rawHasVariants = Boolean(
+    product.hasVariants && Array.isArray(product.variants) && product.variants.length > 0
+  );
+  const publicVariants = rawHasVariants
+    ? product
+        .variants!.filter((v) => !tracksInv || (Number(v?.stock) || 0) > 0)
+        .map((v) => ({
+          id: v.id,
+          ...(v.size ? { size: v.size } : {}),
+          ...(v.color ? { color: v.color } : {}),
+          ...(v.colorHex ? { colorHex: v.colorHex } : {}),
+          ...(v.customLabel ? { customLabel: v.customLabel } : {}),
+          ...(v.sku ? { sku: v.sku } : {}),
+          ...(v.barcode ? { barcode: v.barcode } : {}),
+          stock: Number(v.stock) || 0,
+          ...(typeof v.salePrice === 'number' && v.salePrice > 0 ? { salePrice: v.salePrice } : {}),
+          ...(v.imageUrl ? { imageUrl: v.imageUrl } : {}),
+        }))
+    : [];
+  const publicStock =
+    rawHasVariants && tracksInv
+      ? publicVariants.reduce((sum, v) => sum + Math.max(0, Number(v.stock) || 0), 0)
+      : product.stock;
+
   return {
     id: product.id,
     sku: product.sku,
@@ -359,10 +384,10 @@ export function sanitizeProductForPublic(product: Product): Product {
     costPrice: 0, // Campo interno oculto en catálogo público
     salePrice: product.salePrice, // Precio comercial BCV (USD BCV para conversión oficial BCV)
     ...(product.unitOfMeasure ? { unitOfMeasure: product.unitOfMeasure } : {}),
-    tracksInventory: product.tracksInventory !== false,
+    tracksInventory: tracksInv,
     ...(product.productionTimeLabel ? { productionTimeLabel: product.productionTimeLabel } : {}),
     ...(product.productionTimeNote ? { productionTimeNote: product.productionTimeNote } : {}),
-    stock: product.stock,
+    stock: publicStock,
     minStock: product.minStock,
     brand: product.brand,
     compatibility: product.compatibility,
@@ -384,21 +409,10 @@ export function sanitizeProductForPublic(product: Product): Product {
     ...(Array.isArray(product.wholesaleTiers) && product.wholesaleTiers.length > 0
       ? { wholesaleTiers: product.wholesaleTiers }
       : {}),
-    ...(product.hasVariants && Array.isArray(product.variants) && product.variants.length > 0
+    ...(rawHasVariants
       ? {
           hasVariants: true,
-          variants: product.variants.map((v) => ({
-            id: v.id,
-            ...(v.size ? { size: v.size } : {}),
-            ...(v.color ? { color: v.color } : {}),
-            ...(v.colorHex ? { colorHex: v.colorHex } : {}),
-            ...(v.customLabel ? { customLabel: v.customLabel } : {}),
-            ...(v.sku ? { sku: v.sku } : {}),
-            ...(v.barcode ? { barcode: v.barcode } : {}),
-            stock: Number(v.stock) || 0,
-            ...(typeof v.salePrice === 'number' && v.salePrice > 0 ? { salePrice: v.salePrice } : {}),
-            ...(v.imageUrl ? { imageUrl: v.imageUrl } : {}),
-          })),
+          variants: publicVariants,
         }
       : {}),
   };
@@ -411,6 +425,34 @@ export function sanitizeProductForPublic(product: Product): Product {
 export function serializePublicProductForApi(product: Record<string, any>, bcvRate?: number): Record<string, any> {
   const safeSalePrice = Number(product.salePrice) || 0;
   const safeBcv = Number(bcvRate) > 0 ? Number(bcvRate) : 0;
+  const tracksInv = product.tracksInventory !== false;
+  const rawHasVariants = Boolean(
+    product.hasVariants && Array.isArray(product.variants) && product.variants.length > 0
+  );
+  const publicVariants = rawHasVariants
+    ? product.variants
+        .filter((v: Record<string, any>) => !tracksInv || (Number(v?.stock) || 0) > 0)
+        .map((v: Record<string, any>) => ({
+          id: v.id,
+          ...(v.size ? { size: v.size } : {}),
+          ...(v.color ? { color: v.color } : {}),
+          ...(v.colorHex ? { colorHex: v.colorHex } : {}),
+          ...(v.customLabel ? { customLabel: v.customLabel } : {}),
+          ...(v.sku ? { sku: v.sku } : {}),
+          ...(v.barcode ? { barcode: v.barcode } : {}),
+          stock: Number(v.stock) || 0,
+          ...(typeof v.salePrice === 'number' && v.salePrice > 0 ? { salePrice: v.salePrice } : {}),
+          ...(v.imageUrl ? { imageUrl: v.imageUrl } : {}),
+        }))
+    : [];
+  const publicStock =
+    rawHasVariants && tracksInv
+      ? publicVariants.reduce(
+          (sum: number, v: Record<string, any>) => sum + Math.max(0, Number(v.stock) || 0),
+          0
+        )
+      : Number(product.stock) || 0;
+
   return {
     id: product.id,
     sku: product.sku,
@@ -423,10 +465,10 @@ export function serializePublicProductForApi(product: Record<string, any>, bcvRa
     salePrice: safeSalePrice,
     ...(safeBcv > 0 ? { salePriceBsBcv: round2(safeSalePrice * safeBcv) } : {}),
     ...(product.unitOfMeasure ? { unitOfMeasure: String(product.unitOfMeasure) } : {}),
-    tracksInventory: product.tracksInventory !== false,
+    tracksInventory: tracksInv,
     ...(product.productionTimeLabel ? { productionTimeLabel: product.productionTimeLabel } : {}),
     ...(product.productionTimeNote ? { productionTimeNote: product.productionTimeNote } : {}),
-    stock: Number(product.stock) || 0,
+    stock: publicStock,
     minStock: Number(product.minStock) || 0,
     brand: product.brand || '',
     compatibility: product.compatibility || '',
@@ -448,21 +490,10 @@ export function serializePublicProductForApi(product: Record<string, any>, bcvRa
     ...(Array.isArray(product.wholesaleTiers) && product.wholesaleTiers.length > 0
       ? { wholesaleTiers: product.wholesaleTiers }
       : {}),
-    ...(product.hasVariants && Array.isArray(product.variants) && product.variants.length > 0
+    ...(rawHasVariants
       ? {
           hasVariants: true,
-          variants: product.variants.map((v: Record<string, any>) => ({
-            id: v.id,
-            ...(v.size ? { size: v.size } : {}),
-            ...(v.color ? { color: v.color } : {}),
-            ...(v.colorHex ? { colorHex: v.colorHex } : {}),
-            ...(v.customLabel ? { customLabel: v.customLabel } : {}),
-            ...(v.sku ? { sku: v.sku } : {}),
-            ...(v.barcode ? { barcode: v.barcode } : {}),
-            stock: Number(v.stock) || 0,
-            ...(typeof v.salePrice === 'number' && v.salePrice > 0 ? { salePrice: v.salePrice } : {}),
-            ...(v.imageUrl ? { imageUrl: v.imageUrl } : {}),
-          })),
+          variants: publicVariants,
         }
       : {}),
   };

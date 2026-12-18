@@ -16,6 +16,7 @@ import {
 } from '../../types';
 import {
   productHasVariants,
+  getAvailableProductVariants,
   getVariantById,
   getVariantOrProductStock,
   getVariantEffectiveUnitPrice,
@@ -143,9 +144,8 @@ export const Storefront: React.FC<StorefrontProps> = ({ onOpenCart }) => {
 
   const pickDefaultVariantId = (product: Product): string | null => {
     if (!productHasVariants(product)) return null;
-    const tracksInv = productTracksInventory(product);
-    const available = product.variants!.find((v) => !tracksInv || (Number(v.stock) || 0) > 0);
-    return (available || product.variants![0])?.id || null;
+    const available = getAvailableProductVariants(product);
+    return available[0]?.id || null;
   };
 
   const syncProductParamInUrl = (product: Product | null, mode: 'push' | 'replace' = 'push') => {
@@ -180,7 +180,7 @@ export const Storefront: React.FC<StorefrontProps> = ({ onOpenCart }) => {
     const defaultVariant = defaultVariantId ? getVariantById(product, defaultVariantId) : undefined;
     let resolvedStartIdx = startIndex;
     if (defaultVariant?.imageUrl) {
-      const imgs = getProductAllImages(product, true);
+      const imgs = getProductAllImages(product, true, true);
       const matchIdx = imgs.indexOf(defaultVariant.imageUrl);
       if (matchIdx >= 0) resolvedStartIdx = matchIdx;
     }
@@ -215,7 +215,7 @@ export const Storefront: React.FC<StorefrontProps> = ({ onOpenCart }) => {
       if (e.key === 'Escape') {
         closeProductDetailModal();
       } else if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
-        const imgs = getProductAllImages(selectedProduct, true);
+        const imgs = getProductAllImages(selectedProduct, true, true);
         if (imgs.length <= 1) return;
         e.preventDefault();
         setModalImageIndex((prev) =>
@@ -262,6 +262,40 @@ export const Storefront: React.FC<StorefrontProps> = ({ onOpenCart }) => {
       setPendingUrlProductRef(null);
     }
   }, [pendingUrlProductRef, onlineProducts, allCatalogProducts]);
+
+  // Keep open product detail modal synced with real-time stock/variant updates
+  useEffect(() => {
+    if (!selectedProduct) return;
+    const liveFromOnline = onlineProducts.find((p) => p.id === selectedProduct.id);
+    const liveRaw = !liveFromOnline
+      ? allCatalogProducts.find((p) => p.id === selectedProduct.id)
+      : undefined;
+    const liveProduct = liveFromOnline || (liveRaw ? sanitizeProductForPublic(liveRaw) : undefined);
+    if (!liveProduct) return;
+
+    const getSyncSig = (p: Product) =>
+      `${p.stock}|${p.imageUrl}|${(p.imageUrls || []).join(',')}|${(p.variants || [])
+        .map((v) => `${v.id}:${v.stock}:${v.imageUrl || ''}:${v.salePrice || ''}`)
+        .join(';')}`;
+
+    const isDifferent = liveFromOnline
+      ? liveFromOnline !== selectedProduct
+      : getSyncSig(liveProduct) !== getSyncSig(selectedProduct);
+
+    if (isDifferent) {
+      const nextAvail = productHasVariants(liveProduct)
+        ? getAvailableProductVariants(liveProduct)
+        : [];
+      const currentStillAvail =
+        !productHasVariants(liveProduct) ||
+        nextAvail.some((v) => v.id === modalSelectedVariantId);
+      setSelectedProduct(liveProduct);
+      if (!currentStillAvail) {
+        setModalSelectedVariantId(nextAvail[0]?.id || null);
+        setModalImageIndex(0);
+      }
+    }
+  }, [onlineProducts, allCatalogProducts, selectedProduct, modalSelectedVariantId]);
 
   // Keep product modal in sync with browser Back / Forward navigation
   useEffect(() => {
@@ -339,22 +373,22 @@ export const Storefront: React.FC<StorefrontProps> = ({ onOpenCart }) => {
 
   const handleBuyNow = (product: Product, qty = 1, variantId?: string) => {
     const safeQty = Math.max(1, Math.floor(qty));
+    const availableVariants = productHasVariants(product)
+      ? getAvailableProductVariants(product)
+      : [];
     const resolvedVariantId =
-      variantId ||
-      (productHasVariants(product) && (product.variants?.length || 0) === 1
-        ? product.variants![0].id
-        : undefined);
+      variantId || (availableVariants.length === 1 ? availableVariants[0].id : undefined);
     addToCart(product, safeQty, resolvedVariantId);
     onOpenCart('checkout');
   };
 
   const handleAddToCart = (product: Product, qty = 1, variantId?: string) => {
     const safeQty = Math.max(1, Math.floor(qty));
+    const availableVariants = productHasVariants(product)
+      ? getAvailableProductVariants(product)
+      : [];
     const resolvedVariantId =
-      variantId ||
-      (productHasVariants(product) && (product.variants?.length || 0) === 1
-        ? product.variants![0].id
-        : undefined);
+      variantId || (availableVariants.length === 1 ? availableVariants[0].id : undefined);
     const variant = getVariantById(product, resolvedVariantId);
     const displayName = formatProductNameWithVariant(product.name, variant);
     addToCart(product, safeQty, resolvedVariantId);
@@ -422,7 +456,7 @@ export const Storefront: React.FC<StorefrontProps> = ({ onOpenCart }) => {
           product.compatibility.toLowerCase().includes(query) ||
           catMatch ||
           modelMatch ||
-          doesProductVariantMatchQuery(product, query)
+          doesProductVariantMatchQuery(product, query, true)
         );
       }
 
@@ -1063,7 +1097,7 @@ export const Storefront: React.FC<StorefrontProps> = ({ onOpenCart }) => {
           <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 gap-2.5 sm:gap-3.5">
             {filteredProducts.map((product) => {
               const unitInfo = getProductUnitInfo(product);
-              const productImages = getProductImages(product, true);
+              const productImages = getProductImages(product, true, true);
               const rawIdx = cardImageIndices[product.id] ?? 0;
               const activeIdx = rawIdx >= 0 && rawIdx < productImages.length ? rawIdx : 0;
               const activeSrc = productImages[activeIdx];
@@ -1077,9 +1111,10 @@ export const Storefront: React.FC<StorefrontProps> = ({ onOpenCart }) => {
               const compatibilityText =
                 rawCompat || (matchedModels.length > 0 ? matchedModels.join(' · ') : '');
               const hasVariants = productHasVariants(product);
-              const hasMultipleVariants = hasVariants && (product.variants?.length || 0) > 1;
-              const variantDims = getProductVariantDimensions(product);
-              const variantPriceRange = hasVariants ? getProductVariantPriceRange(product) : null;
+              const availableVariants = hasVariants ? getAvailableProductVariants(product) : [];
+              const hasMultipleVariants = hasVariants && availableVariants.length > 1;
+              const variantDims = getProductVariantDimensions(product, true);
+              const variantPriceRange = hasVariants ? getProductVariantPriceRange(product, true) : null;
               const displayMinUSD = variantPriceRange ? variantPriceRange.minSaleUSD : product.salePrice;
               const cardPriceBs = displayMinUSD * settings.bcvRate;
 
@@ -1695,9 +1730,10 @@ export const Storefront: React.FC<StorefrontProps> = ({ onOpenCart }) => {
                       if (!productHasVariants(selectedProduct)) {
                         return selectedProduct.sku;
                       }
+                      const availHeaderVars = getAvailableProductVariants(selectedProduct);
                       const activeHeaderVar =
-                        getVariantById(selectedProduct, modalSelectedVariantId || undefined) ||
-                        selectedProduct.variants?.[0];
+                        availHeaderVars.find((v) => v.id === modalSelectedVariantId) ||
+                        availHeaderVars[0];
                       return activeHeaderVar?.sku || getProductDisplaySkuSummary(selectedProduct);
                     })()}
                   </span>
@@ -1745,7 +1781,7 @@ export const Storefront: React.FC<StorefrontProps> = ({ onOpenCart }) => {
             <div className="p-4 sm:p-6 lg:p-8 overflow-y-auto flex-1">
               <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 lg:gap-8 h-full">
                 {(() => {
-                  const modalImages = getProductAllImages(selectedProduct, true);
+                  const modalImages = getProductAllImages(selectedProduct, true, true);
                   const safeModalIdx =
                     modalImageIndex >= 0 && modalImageIndex < modalImages.length
                       ? modalImageIndex
@@ -1860,13 +1896,14 @@ export const Storefront: React.FC<StorefrontProps> = ({ onOpenCart }) => {
                   const modalWholesale = getProductWholesaleDisplayTiers(selectedProduct);
                   const selectedUnitInfo = getProductUnitInfo(selectedProduct);
                   const hasVariants = productHasVariants(selectedProduct);
-                  const variants = selectedProduct.variants || [];
+                  const variants = hasVariants
+                    ? getAvailableProductVariants(selectedProduct)
+                    : [];
                   const activeVariant = hasVariants
-                    ? getVariantById(selectedProduct, modalSelectedVariantId || undefined) ||
-                      variants[0]
+                    ? variants.find((v) => v.id === modalSelectedVariantId) || variants[0]
                     : undefined;
                   const activeVariantLabel = formatProductVariantLabel(activeVariant);
-                  const variantDims = getProductVariantDimensions(selectedProduct);
+                  const variantDims = getProductVariantDimensions(selectedProduct, true);
                   const tracksInv = productTracksInventory(selectedProduct);
                   const effectiveStock = getVariantOrProductStock(selectedProduct, activeVariant?.id);
                   const maxAllowedStock = tracksInv ? Math.max(1, effectiveStock) : 9999;
@@ -1895,7 +1932,7 @@ export const Storefront: React.FC<StorefrontProps> = ({ onOpenCart }) => {
                   const syncModalVariantSelection = (nextVariant: ProductVariant) => {
                     setModalSelectedVariantId(nextVariant.id);
                     if (nextVariant.imageUrl) {
-                      const imgs = getProductAllImages(selectedProduct, true);
+                      const imgs = getProductAllImages(selectedProduct, true, true);
                       const imgIdx = imgs.indexOf(nextVariant.imageUrl);
                       if (imgIdx >= 0) {
                         setModalImageIndex(imgIdx);
@@ -1976,8 +2013,8 @@ export const Storefront: React.FC<StorefrontProps> = ({ onOpenCart }) => {
                           </span>
                         </div>
 
-                        {hasVariants && (() => {
-                          const modalPriceRange = getProductVariantPriceRange(selectedProduct);
+                        {hasVariants && variants.length > 0 && (() => {
+                          const modalPriceRange = getProductVariantPriceRange(selectedProduct, true);
                           return (
                             <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3 space-y-3">
                               <div className="flex items-center justify-between gap-2">
@@ -2479,7 +2516,7 @@ export const Storefront: React.FC<StorefrontProps> = ({ onOpenCart }) => {
       {selectedProduct && isImageLightboxOpen && (
         <ProductImageLightbox
           product={selectedProduct}
-          images={getProductAllImages(selectedProduct, true)}
+          images={getProductAllImages(selectedProduct, true, true)}
           activeIndex={modalImageIndex}
           onChangeIndex={(nextIdx) => setModalImageIndex(nextIdx)}
           onClose={() => setIsImageLightboxOpen(false)}

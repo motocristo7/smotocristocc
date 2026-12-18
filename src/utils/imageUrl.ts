@@ -428,7 +428,8 @@ export function getProductImages(
     variants?: Array<{ imageUrl?: string; stock?: number }>;
     tracksInventory?: boolean;
   } | null,
-  includeFallback = true
+  includeFallback = true,
+  onlyInStock = false
 ): string[] {
   const result: string[] = [];
   const seen = new Set<string>();
@@ -449,11 +450,13 @@ export function getProductImages(
       const inStockVariants = product.variants!.filter(
         (v) => !tracksInv || (Number(v?.stock) || 0) > 0
       );
-      const outOfStockVariants = product.variants!.filter(
-        (v) => tracksInv && (Number(v?.stock) || 0) <= 0
-      );
       inStockVariants.forEach((v) => pushUrl(v?.imageUrl));
-      outOfStockVariants.forEach((v) => pushUrl(v?.imageUrl));
+      if (!onlyInStock) {
+        const outOfStockVariants = product.variants!.filter(
+          (v) => tracksInv && (Number(v?.stock) || 0) <= 0
+        );
+        outOfStockVariants.forEach((v) => pushUrl(v?.imageUrl));
+      }
     }
 
     if (result.length === 0) {

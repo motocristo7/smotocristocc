@@ -279,11 +279,20 @@ export function getVariantPricingAnalysis(
   );
 }
 
+export function getAvailableProductVariants(
+  product?: Pick<Product, 'hasVariants' | 'variants' | 'tracksInventory'> | null
+): ProductVariant[] {
+  if (!productHasVariants(product)) return [];
+  const tracksInv = product?.tracksInventory !== false;
+  return product!.variants!.filter((v) => !tracksInv || (Number(v.stock) || 0) > 0);
+}
+
 export function getProductVariantPriceRange(
   product?: Pick<
     Product,
-    'hasVariants' | 'variants' | 'salePrice' | 'costPrice' | 'salePriceRefUSD'
-  > | null
+    'hasVariants' | 'variants' | 'salePrice' | 'costPrice' | 'salePriceRefUSD' | 'tracksInventory'
+  > | null,
+  onlyInStock = false
 ): {
   minSaleUSD: number;
   maxSaleUSD: number;
@@ -298,7 +307,13 @@ export function getProductVariantPriceRange(
   const baseCost = Math.max(0, Number(product?.costPrice) || 0);
   const baseRef = Math.max(0, Number(product?.salePriceRefUSD) || baseSale);
 
-  if (!product || !productHasVariants(product)) {
+  const sourceVariants = productHasVariants(product)
+    ? onlyInStock
+      ? getAvailableProductVariants(product)
+      : product!.variants!
+    : [];
+
+  if (!product || sourceVariants.length === 0) {
     return {
       minSaleUSD: baseSale,
       maxSaleUSD: baseSale,
@@ -311,17 +326,17 @@ export function getProductVariantPriceRange(
     };
   }
 
-  const salePrices = product.variants!.map((v) =>
+  const salePrices = sourceVariants.map((v) =>
     typeof v.salePrice === 'number' && Number.isFinite(v.salePrice) && v.salePrice > 0
       ? v.salePrice
       : baseSale
   );
-  const costPrices = product.variants!.map((v) =>
+  const costPrices = sourceVariants.map((v) =>
     typeof v.costPrice === 'number' && Number.isFinite(v.costPrice) && v.costPrice > 0
       ? v.costPrice
       : baseCost
   );
-  const refPrices = product.variants!.map((v, idx) =>
+  const refPrices = sourceVariants.map((v, idx) =>
     typeof v.salePriceRefUSD === 'number' &&
     Number.isFinite(v.salePriceRefUSD) &&
     v.salePriceRefUSD > 0
@@ -388,7 +403,8 @@ export function getCartLineKey(productId: string, variantId?: string): string {
 }
 
 export function getProductVariantDimensions(
-  product?: Pick<Product, 'hasVariants' | 'variants' | 'tracksInventory'> | null
+  product?: Pick<Product, 'hasVariants' | 'variants' | 'tracksInventory'> | null,
+  onlyInStock = false
 ): {
   sizes: string[];
   colors: Array<{ name: string; hex?: string }>;
@@ -407,8 +423,11 @@ export function getProductVariantDimensions(
       summaryText: '',
     };
   }
-  const variants = product!.variants!;
+  const allVariants = product!.variants!;
   const tracksInv = product?.tracksInventory !== false;
+  const variants = onlyInStock
+    ? allVariants.filter((v) => !tracksInv || (Number(v.stock) || 0) > 0)
+    : allVariants;
 
   const sizes: string[] = [];
   const sizeSeen = new Set<string>();
@@ -418,10 +437,13 @@ export function getProductVariantDimensions(
   const customSeen = new Set<string>();
   let inStockCount = 0;
 
-  variants.forEach((v) => {
+  allVariants.forEach((v) => {
     if (!tracksInv || (Number(v.stock) || 0) > 0) {
       inStockCount += 1;
     }
+  });
+
+  variants.forEach((v) => {
     const s = (v.size || '').trim();
     if (s && !sizeSeen.has(s.toLowerCase())) {
       sizeSeen.add(s.toLowerCase());
@@ -453,7 +475,9 @@ export function getProductVariantDimensions(
     );
   }
   if (customLabels.length > 0 && summaryParts.length === 0) {
-    summaryParts.push(`${variants.length} opciones`);
+    summaryParts.push(
+      variants.length === 1 ? `1 opción` : `${variants.length} opciones`
+    );
   }
 
   return {
@@ -466,9 +490,14 @@ export function getProductVariantDimensions(
   };
 }
 
-export function doesProductVariantMatchQuery(product: Product, queryLower: string): boolean {
+export function doesProductVariantMatchQuery(
+  product: Product,
+  queryLower: string,
+  onlyInStock = false
+): boolean {
   if (!queryLower || !productHasVariants(product)) return false;
-  return product.variants!.some(
+  const variants = onlyInStock ? getAvailableProductVariants(product) : product.variants!;
+  return variants.some(
     (v) =>
       (v.size && v.size.toLowerCase().includes(queryLower)) ||
       (v.color && v.color.toLowerCase().includes(queryLower)) ||
@@ -571,10 +600,11 @@ export function getVariantOrderedImages(
     Product,
     'imageUrl' | 'imageUrls' | 'name' | 'category' | 'hasVariants' | 'variants' | 'tracksInventory'
   > | null,
-  includeFallback = true
+  includeFallback = true,
+  onlyInStock = false
 ): string[] {
   if (!product || !productHasVariants(product)) {
-    return getProductImages(product, includeFallback);
+    return getProductImages(product, includeFallback, onlyInStock);
   }
   const result: string[] = [];
   const seen = new Set<string>();
@@ -591,11 +621,13 @@ export function getVariantOrderedImages(
       pushUrl(v.imageUrl);
     }
   });
-  product.variants!.forEach((v) => {
-    if (tracksInv && (Number(v.stock) || 0) <= 0) {
-      pushUrl(v.imageUrl);
-    }
-  });
+  if (!onlyInStock) {
+    product.variants!.forEach((v) => {
+      if (tracksInv && (Number(v.stock) || 0) <= 0) {
+        pushUrl(v.imageUrl);
+      }
+    });
+  }
 
   if (result.length === 0) {
     return getProductImages(
@@ -605,7 +637,8 @@ export function getVariantOrderedImages(
         name: product.name,
         category: product.category,
       },
-      includeFallback
+      includeFallback,
+      onlyInStock
     );
   }
 
@@ -651,12 +684,13 @@ export function getProductAllImages(
     Product,
     'imageUrl' | 'imageUrls' | 'name' | 'category' | 'hasVariants' | 'variants' | 'tracksInventory'
   > | null,
-  includeFallback = true
+  includeFallback = true,
+  onlyInStock = false
 ): string[] {
   if (product && productHasVariants(product)) {
-    return getVariantOrderedImages(product, includeFallback);
+    return getVariantOrderedImages(product, includeFallback, onlyInStock);
   }
-  return getProductImages(product, includeFallback);
+  return getProductImages(product, includeFallback, onlyInStock);
 }
 
 export function applyVariantItemsStockDelta(

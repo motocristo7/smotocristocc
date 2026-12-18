@@ -46,6 +46,8 @@ import {
   Star,
   ChevronLeft,
   ChevronRight,
+  ChevronUp,
+  ChevronDown,
   Clock,
   Percent,
   Ruler,
@@ -67,6 +69,7 @@ import {
   handleProductImageError,
   MAX_PRODUCT_IMAGES,
   getProductImages,
+  getFallbackProductImage,
 } from '../../utils/imageUrl';
 import {
   uploadImageToGoogleDrive,
@@ -85,6 +88,9 @@ import {
   normalizeProductVariants,
   productHasVariants,
   computeTotalVariantStock,
+  getPrimaryVariantForImage,
+  getVariantOrderedImages,
+  formatProductVariantLabel,
 } from '../../utils/productVariants';
 import { safeSetStorageJson } from '../../utils/safeStorage';
 
@@ -1470,25 +1476,51 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
 
     const categoryToSave = selectedFormCats[0];
 
-    const normalizedGallery = Array.from(
-      new Set(
-        [
-          ...(Array.isArray(formData.imageUrls) ? formData.imageUrls : []),
-          ...(formData.imageUrl.trim() ? [formData.imageUrl.trim()] : []),
-        ]
-          .map((u) => normalizeImageUrl(u))
-          .filter((u) => Boolean(u) && !isBase64ImageUrl(u))
-      )
-    ).slice(0, MAX_PRODUCT_IMAGES);
+    let finalImageUrl = '';
+    let finalImageUrls: string[] = [];
+    if (hasValidVariants) {
+      const variantOrderedPhotos = getVariantOrderedImages(
+        {
+          hasVariants: true,
+          variants: normalizedVariants,
+          tracksInventory: formData.tracksInventory,
+          name: trimmedName,
+          category: categoryToSave,
+          imageUrl: '',
+          imageUrls: [],
+        },
+        false
+      );
+      if (variantOrderedPhotos.length > 0) {
+        finalImageUrl = variantOrderedPhotos[0];
+        finalImageUrls = variantOrderedPhotos;
+      } else {
+        finalImageUrl = trimmedName.toLowerCase().includes('maleta')
+          ? PRESET_PRODUCT_IMAGES.maletaParaMoto
+          : getFallbackProductImage(trimmedName, categoryToSave);
+        finalImageUrls = [finalImageUrl];
+      }
+    } else {
+      const normalizedGallery = Array.from(
+        new Set(
+          [
+            ...(Array.isArray(formData.imageUrls) ? formData.imageUrls : []),
+            ...(formData.imageUrl.trim() ? [formData.imageUrl.trim()] : []),
+          ]
+            .map((u) => normalizeImageUrl(u))
+            .filter((u) => Boolean(u) && !isBase64ImageUrl(u))
+        )
+      ).slice(0, MAX_PRODUCT_IMAGES);
 
-    let finalImageUrl = normalizedGallery[0] || '';
-    if (!finalImageUrl && trimmedName.toLowerCase().includes('maleta')) {
-      finalImageUrl = PRESET_PRODUCT_IMAGES.maletaParaMoto;
+      finalImageUrl = normalizedGallery[0] || '';
+      if (!finalImageUrl && trimmedName.toLowerCase().includes('maleta')) {
+        finalImageUrl = PRESET_PRODUCT_IMAGES.maletaParaMoto;
+      }
+      if (!finalImageUrl) {
+        finalImageUrl = PRESET_PRODUCT_IMAGES.brakeKit;
+      }
+      finalImageUrls = normalizedGallery.length > 0 ? normalizedGallery : [finalImageUrl];
     }
-    if (!finalImageUrl) {
-      finalImageUrl = PRESET_PRODUCT_IMAGES.brakeKit;
-    }
-    const finalImageUrls = normalizedGallery.length > 0 ? normalizedGallery : [finalImageUrl];
 
     const sanitizedBarcode = hasValidVariants ? undefined : formData.barcode.trim() || undefined;
     const sanitizedLocation = formData.warehouseLocation.trim() || undefined;
@@ -1767,7 +1799,7 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
                     <p className="text-[11px] text-slate-600 mt-0.5 leading-snug">
                       {formData.hasVariants ? (
                         <>
-                          Modo variantes activo: el SKU, el código de barra, los precios y el stock se gestionan de forma individual en cada variante más abajo.{' '}
+                          Modo variantes activo: el SKU, el código de barra, los precios, el stock y la foto principal se gestionan por variante más abajo. La primera variante disponible de arriba hacia abajo define la foto principal.{' '}
                           <button
                             type="button"
                             onClick={() =>
@@ -3088,7 +3120,7 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
                         </span>
                       </h4>
                       <p className="text-[11px] text-slate-500 mt-0.5">
-                        Define el SKU, código de barra, costo, precio de venta, stock y foto opcional de cada variante.
+                        La primera variante de arriba hacia abajo queda como <strong>principal</strong> y se usa su foto. Si se agota, se muestra automáticamente la siguiente variante disponible con foto.
                       </p>
                     </div>
                   </div>
@@ -3568,10 +3600,13 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
                         </div>
 
                         <div className="space-y-2.5">
-                          {formData.variants.map((variant, vIdx) => {
-                            const galleryImages = Array.isArray(formData.imageUrls)
-                              ? formData.imageUrls
-                              : [];
+                          {(() => {
+                            const activePrimaryPhotoInfo = getPrimaryVariantForImage({
+                              hasVariants: true,
+                              variants: formData.variants,
+                              tracksInventory: formData.tracksInventory,
+                            });
+                            return formData.variants.map((variant, vIdx) => {
                             const skuConflict = findVariantSkuConflict(
                               variant.sku || '',
                               variant.id,
@@ -3583,7 +3618,11 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
                               vIdx
                             );
                             const hasOwnPhoto = Boolean((variant.imageUrl || '').trim());
-                            const generalPreview = galleryImages[0] || formData.imageUrl || '';
+                            const isVariantOutOfStock =
+                              formData.tracksInventory && (Number(variant.stock) || 0) <= 0;
+                            const isTopVariant = vIdx === 0;
+                            const isActiveCoverPhoto =
+                              activePrimaryPhotoInfo?.index === vIdx && hasOwnPhoto;
                             const isUploadingThisVariant = uploadingVariantId === variant.id;
                             const isEditingUrlForThis = variantUrlModalId === variant.id;
 
@@ -3611,8 +3650,79 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
                             return (
                               <div
                                 key={variant.id || vIdx}
-                                className="rounded-xl border border-slate-200 bg-slate-50/70 p-3 space-y-2.5"
+                                className={`rounded-xl border p-3 space-y-2.5 ${
+                                  isActiveCoverPhoto
+                                    ? 'border-amber-400 bg-amber-50/40 ring-1 ring-amber-200'
+                                    : isTopVariant
+                                    ? 'border-amber-300 bg-slate-50/80'
+                                    : 'border-slate-200 bg-slate-50/70'
+                                }`}
                               >
+                                <div className="flex flex-wrap items-center justify-between gap-2 pb-1.5 border-b border-slate-200/70">
+                                  <div className="flex flex-wrap items-center gap-1.5">
+                                    <span className="font-mono text-[10px] font-bold text-slate-600">
+                                      #{vIdx + 1}
+                                    </span>
+                                    {isTopVariant && (
+                                      <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-slate-900 text-amber-300 text-[10px] font-bold">
+                                        <Star className="w-2.5 h-2.5 fill-amber-300" />
+                                        Variante principal
+                                      </span>
+                                    )}
+                                    {isActiveCoverPhoto && !isTopVariant && (
+                                      <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-amber-500 text-slate-950 text-[10px] font-bold">
+                                        <Star className="w-2.5 h-2.5 fill-slate-950" />
+                                        Foto principal activa
+                                      </span>
+                                    )}
+                                    {isActiveCoverPhoto && isTopVariant && !activePrimaryPhotoInfo?.isFallbackOutOfStock && (
+                                      <span className="text-[10px] font-semibold text-amber-900">
+                                        Foto activa en portada
+                                      </span>
+                                    )}
+                                    {isVariantOutOfStock && (
+                                      <span className="text-[10px] font-semibold text-rose-700 bg-rose-50 border border-rose-200 px-1.5 py-0.5 rounded">
+                                        Agotada{isTopVariant && activePrimaryPhotoInfo && activePrimaryPhotoInfo.index !== 0 ? ' · usa la siguiente' : ''}
+                                      </span>
+                                    )}
+                                  </div>
+                                  <div className="flex items-center gap-1">
+                                    <button
+                                      type="button"
+                                      disabled={vIdx === 0}
+                                      onClick={() => {
+                                        setFormData((prev) => {
+                                          if (vIdx <= 0 || vIdx >= prev.variants.length) return prev;
+                                          const next = [...prev.variants];
+                                          const [moved] = next.splice(vIdx, 1);
+                                          next.splice(vIdx - 1, 0, moved);
+                                          return { ...prev, variants: next };
+                                        });
+                                      }}
+                                      className="p-1 rounded border border-slate-200 bg-white text-slate-600 hover:text-slate-900 hover:bg-slate-100 disabled:opacity-35 disabled:cursor-not-allowed cursor-pointer"
+                                      title="Subir variante (la #1 es la principal)"
+                                    >
+                                      <ChevronUp className="w-3.5 h-3.5" />
+                                    </button>
+                                    <button
+                                      type="button"
+                                      disabled={vIdx === formData.variants.length - 1}
+                                      onClick={() => {
+                                        setFormData((prev) => {
+                                          if (vIdx < 0 || vIdx >= prev.variants.length - 1) return prev;
+                                          const next = [...prev.variants];
+                                          const [moved] = next.splice(vIdx, 1);
+                                          next.splice(vIdx + 1, 0, moved);
+                                          return { ...prev, variants: next };
+                                        });
+                                      }}
+                                      className="p-1 rounded border border-slate-200 bg-white text-slate-600 hover:text-slate-900 hover:bg-slate-100 disabled:opacity-35 disabled:cursor-not-allowed cursor-pointer"
+                                      title="Bajar variante"
+                                    >
+                                      <ChevronDown className="w-3.5 h-3.5" />
+                                    </button>
+                                  </div>
+                                </div>
                                 <div className="grid grid-cols-12 gap-2 items-start">
                                   <div className={formData.tracksInventory ? 'col-span-6 sm:col-span-4' : 'col-span-6 sm:col-span-5'}>
                                     <label className="block text-[9px] font-bold uppercase text-slate-500 mb-0.5">
@@ -4021,19 +4131,12 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
                                   </div>
 
                                   <div className="sm:col-span-7 flex flex-wrap items-center gap-2">
-                                    <div className="w-9 h-9 rounded-lg border border-slate-200 bg-white overflow-hidden shrink-0 flex items-center justify-center">
+                                    <div className="w-10 h-10 rounded-lg border border-slate-200 bg-white overflow-hidden shrink-0 flex items-center justify-center">
                                       {hasOwnPhoto ? (
                                         <img
                                           src={getDisplayImageUrl(variant.imageUrl!)}
                                           alt={`Foto variante ${vIdx + 1}`}
                                           className="w-full h-full object-cover"
-                                          referrerPolicy="no-referrer"
-                                        />
-                                      ) : generalPreview ? (
-                                        <img
-                                          src={getDisplayImageUrl(generalPreview)}
-                                          alt="Foto general del artículo"
-                                          className="w-full h-full object-cover opacity-65"
                                           referrerPolicy="no-referrer"
                                         />
                                       ) : (
@@ -4043,32 +4146,13 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
 
                                     <div className="flex-1 min-w-[180px] space-y-1">
                                       <div className="flex flex-wrap items-center gap-1.5">
-                                        <button
-                                          type="button"
-                                          onClick={() =>
-                                            setFormData((prev) => ({
-                                              ...prev,
-                                              variants: prev.variants.map((it, i) =>
-                                                i === vIdx ? { ...it, imageUrl: undefined } : it
-                                              ),
-                                            }))
-                                          }
-                                          className={`px-2 py-1 rounded-md text-[10px] font-bold border transition-colors cursor-pointer ${
-                                            !hasOwnPhoto
-                                              ? 'bg-slate-900 text-white border-slate-900'
-                                              : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-100'
-                                          }`}
-                                        >
-                                          Foto general
-                                        </button>
-
                                         <label
                                           className={`px-2 py-1 rounded-md text-[10px] font-bold border inline-flex items-center gap-1 cursor-pointer transition-colors ${
                                             hasOwnPhoto
                                               ? 'bg-amber-500 text-slate-950 border-amber-500'
                                               : 'bg-white text-amber-800 border-amber-300 hover:bg-amber-50'
                                           }`}
-                                          title="Subir una foto específica solo para esta variante"
+                                          title="Subir foto específica de esta variante"
                                         >
                                           {isUploadingThisVariant ? (
                                             <Loader2 className="w-3 h-3 animate-spin" />
@@ -4079,8 +4163,8 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
                                             {isUploadingThisVariant
                                               ? 'Subiendo...'
                                               : hasOwnPhoto
-                                              ? 'Foto propia · Cambiar'
-                                              : 'Subir foto propia'}
+                                              ? 'Cambiar foto'
+                                              : 'Subir foto'}
                                           </span>
                                           <input
                                             type="file"
@@ -4095,30 +4179,22 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
                                           />
                                         </label>
 
-                                        {galleryImages.length > 0 && (
-                                          <select
-                                            value={hasOwnPhoto && galleryImages.includes(variant.imageUrl || '') ? variant.imageUrl || '' : ''}
-                                            onChange={(e) => {
-                                              const val = e.target.value;
+                                        {hasOwnPhoto && (
+                                          <button
+                                            type="button"
+                                            onClick={() =>
                                               setFormData((prev) => ({
                                                 ...prev,
                                                 variants: prev.variants.map((it, i) =>
-                                                  i === vIdx
-                                                    ? { ...it, imageUrl: val || undefined }
-                                                    : it
+                                                  i === vIdx ? { ...it, imageUrl: undefined } : it
                                                 ),
-                                              }));
-                                            }}
-                                            className="px-1.5 py-1 rounded-md border border-slate-200 bg-white text-[10px] text-slate-700"
-                                            title="Elegir una foto ya subida en la galería general"
+                                              }))
+                                            }
+                                            className="px-2 py-1 rounded-md text-[10px] font-semibold border border-rose-200 bg-white text-rose-600 hover:bg-rose-50 cursor-pointer"
+                                            title="Quitar foto de esta variante"
                                           >
-                                            <option value="">Galería...</option>
-                                            {galleryImages.map((imgUrl, gIdx) => (
-                                              <option key={`${imgUrl}-${gIdx}`} value={imgUrl}>
-                                                Foto #{gIdx + 1}
-                                              </option>
-                                            ))}
-                                          </select>
+                                            Quitar
+                                          </button>
                                         )}
 
                                         <button
@@ -4174,7 +4250,8 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
                                 </div>
                               </div>
                             );
-                          })}
+                            });
+                          })()}
                         </div>
 
                         <button
@@ -4360,8 +4437,164 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
               </div>
                   </div>
 
-                  {/* Right Column: Galería de Fotos del Repuesto (siempre visible al lado en pantalla grande) */}
+                  {/* Right Column: Galería de Fotos del Repuesto (desactivada cuando hay variantes) */}
                   <div className="xl:col-span-5 xl:sticky xl:top-0">
+              {formData.hasVariants ? (() => {
+                const activePrimaryInfo = getPrimaryVariantForImage({
+                  hasVariants: true,
+                  variants: formData.variants,
+                  tracksInventory: formData.tracksInventory,
+                });
+                const variantsWithPhotosCount = formData.variants.filter((v) =>
+                  Boolean((v.imageUrl || '').trim())
+                ).length;
+                const activeLabel = activePrimaryInfo
+                  ? formatProductVariantLabel(activePrimaryInfo.variant) ||
+                    `Variante #${activePrimaryInfo.index + 1}`
+                  : '';
+                return (
+                  <div className="space-y-3 p-4 rounded-xl border-2 border-amber-200 bg-amber-50/50">
+                    <div className="flex items-start gap-2.5">
+                      <div className="w-8 h-8 rounded-lg bg-amber-100 text-amber-800 flex items-center justify-center shrink-0">
+                        <Lock className="w-4 h-4" />
+                      </div>
+                      <div className="min-w-0">
+                        <h4 className="font-bold text-slate-900 text-xs">
+                          Foto general desactivada
+                        </h4>
+                        <p className="text-[11px] text-amber-950/85 mt-0.5 leading-snug">
+                          Con variantes activas, cada variante usa su propia foto. La primera variante de arriba hacia abajo se muestra como principal; si se agota, pasa automáticamente a la siguiente variante con foto.
+                        </p>
+                      </div>
+                    </div>
+
+                    <GoogleDriveConnectCard compact />
+
+                    {activePrimaryInfo?.variant.imageUrl ? (
+                      <div className="rounded-xl bg-white border border-amber-300 overflow-hidden shadow-2xs">
+                        <div className="relative aspect-4/3 bg-slate-100 overflow-hidden">
+                          <img
+                            src={getDisplayImageUrl(activePrimaryInfo.variant.imageUrl)}
+                            alt={activeLabel}
+                            className="w-full h-full object-contain p-2"
+                            referrerPolicy="no-referrer"
+                            onError={(e) =>
+                              handleProductImageError(e, {
+                                imageUrl: activePrimaryInfo.variant.imageUrl,
+                                name: formData.name,
+                                category: formData.category,
+                              })
+                            }
+                          />
+                        </div>
+                        <div className="px-3 py-2 bg-white border-t border-amber-200 flex items-center justify-between gap-2 text-[11px]">
+                          <span className="font-bold text-slate-900 truncate">
+                            Portada actual: #{activePrimaryInfo.index + 1} · {activeLabel}
+                          </span>
+                          <span className="text-[10px] font-semibold text-amber-900 shrink-0">
+                            {activePrimaryInfo.isFallbackOutOfStock
+                              ? 'Todas agotadas'
+                              : activePrimaryInfo.index === 0
+                              ? 'Principal'
+                              : 'Relevo por stock'}
+                          </span>
+                        </div>
+                      </div>
+                    ) : (
+                      <div className="rounded-xl bg-white border border-dashed border-amber-300 p-5 text-center text-slate-500 space-y-1.5">
+                        <ImageIcon className="w-7 h-7 mx-auto text-amber-400" />
+                        <p className="text-xs font-semibold text-slate-700">
+                          Aún no hay fotos cargadas en las variantes
+                        </p>
+                        <p className="text-[11px] leading-snug">
+                          Sube la foto dentro de cada variante usando el botón <strong>Subir foto</strong> en la sección de variantes.
+                        </p>
+                      </div>
+                    )}
+
+                    {formData.variants.length > 0 && (
+                      <div className="space-y-1.5 pt-1">
+                        <div className="flex items-center justify-between text-[10px] font-bold uppercase text-slate-500 tracking-wide">
+                          <span>Orden de prioridad de fotos</span>
+                          <span className="font-mono tabular-nums">
+                            {variantsWithPhotosCount}/{formData.variants.length} con foto
+                          </span>
+                        </div>
+                        <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                          {formData.variants.map((v, idx) => {
+                            const hasPhoto = Boolean((v.imageUrl || '').trim());
+                            const isOut = formData.tracksInventory && (Number(v.stock) || 0) <= 0;
+                            const isActive = activePrimaryInfo?.index === idx && hasPhoto;
+                            const vLabel = formatProductVariantLabel(v) || `Variante #${idx + 1}`;
+                            return (
+                              <div
+                                key={v.id || idx}
+                                className={`rounded-lg border bg-white p-1.5 flex items-center gap-1.5 ${
+                                  isActive
+                                    ? 'border-amber-400 ring-1 ring-amber-200'
+                                    : 'border-slate-200'
+                                } ${isOut ? 'opacity-65' : ''}`}
+                              >
+                                <div className="w-9 h-9 rounded bg-slate-100 border border-slate-200 overflow-hidden shrink-0 flex items-center justify-center">
+                                  {hasPhoto ? (
+                                    <img
+                                      src={getDisplayImageUrl(v.imageUrl!)}
+                                      alt={vLabel}
+                                      className="w-full h-full object-cover"
+                                      referrerPolicy="no-referrer"
+                                    />
+                                  ) : (
+                                    <ImageIcon className="w-3.5 h-3.5 text-slate-300" />
+                                  )}
+                                </div>
+                                <div className="min-w-0 flex-1 leading-tight">
+                                  <span className="block text-[10px] font-bold text-slate-800 truncate">
+                                    #{idx + 1} {vLabel}
+                                  </span>
+                                  <span className={`block text-[9px] font-semibold ${
+                                    isActive
+                                      ? 'text-amber-800'
+                                      : isOut
+                                      ? 'text-rose-600'
+                                      : hasPhoto
+                                      ? 'text-emerald-700'
+                                      : 'text-slate-400'
+                                  }`}>
+                                    {isActive
+                                      ? 'En portada'
+                                      : isOut
+                                      ? 'Agotada'
+                                      : hasPhoto
+                                      ? 'Respaldo'
+                                      : 'Sin foto'}
+                                  </span>
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    )}
+
+                    {uploadError && (
+                      <p className="text-[11px] text-rose-600 font-semibold">{uploadError}</p>
+                    )}
+
+                    <button
+                      type="button"
+                      onClick={() =>
+                        variantsSectionRef.current?.scrollIntoView({
+                          behavior: 'smooth',
+                          block: 'start',
+                        })
+                      }
+                      className="w-full py-2 px-3 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold cursor-pointer transition-colors"
+                    >
+                      Ir a gestionar fotos en variantes
+                    </button>
+                  </div>
+                );
+              })() : (
               <div
                 onDragOver={(e) => {
                   e.preventDefault();
@@ -4760,6 +4993,7 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
                   );
                 })()}
               </div>
+              )}
                   </div>
                 </div>
               </div>
@@ -4826,15 +5060,27 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
                   })()}
                   <span aria-hidden="true" className="text-slate-300">·</span>
                   <span>
-                    Fotos:{' '}
-                    <strong>
-                      {Array.isArray(formData.imageUrls) && formData.imageUrls.length > 0
-                        ? formData.imageUrls.length
-                        : formData.imageUrl
-                        ? 1
-                        : 0}
-                    </strong>
-                    /{MAX_PRODUCT_IMAGES}
+                    {formData.hasVariants ? (
+                      <>
+                        Fotos en variantes:{' '}
+                        <strong>
+                          {formData.variants.filter((v) => Boolean((v.imageUrl || '').trim())).length}
+                        </strong>
+                        /{formData.variants.length}
+                      </>
+                    ) : (
+                      <>
+                        Fotos:{' '}
+                        <strong>
+                          {Array.isArray(formData.imageUrls) && formData.imageUrls.length > 0
+                            ? formData.imageUrls.length
+                            : formData.imageUrl
+                            ? 1
+                            : 0}
+                        </strong>
+                        /{MAX_PRODUCT_IMAGES}
+                      </>
+                    )}
                   </span>
                 </div>
                 <div className="flex items-center gap-2.5 ml-auto">

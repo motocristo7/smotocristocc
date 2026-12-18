@@ -412,10 +412,22 @@ export function isUploadedImageUrl(url?: string): boolean {
 }
 
 /**
- * Collects all normalized unique images of a product (primary `imageUrl` first, followed by `imageUrls`).
+ * Collects all normalized unique images of a product.
+ * When a product has variants enabled, photos come strictly from its variants ordered
+ * top-to-bottom (available variants first, then out-of-stock variants so the next variant
+ * takes over automatically when the first one sells out). Legacy general images are only
+ * used if no variant has a photo yet.
  */
 export function getProductImages(
-  product?: { imageUrl?: string; imageUrls?: string[]; name?: string; category?: string } | null,
+  product?: {
+    imageUrl?: string;
+    imageUrls?: string[];
+    name?: string;
+    category?: string;
+    hasVariants?: boolean;
+    variants?: Array<{ imageUrl?: string; stock?: number }>;
+    tracksInventory?: boolean;
+  } | null,
   includeFallback = true
 ): string[] {
   const result: string[] = [];
@@ -429,12 +441,29 @@ export function getProductImages(
   };
 
   if (product) {
-    if (Array.isArray(product.imageUrls) && product.imageUrls.length > 0) {
-      // Preserve explicit ordering from imageUrls first, then include imageUrl if distinct
-      product.imageUrls.forEach(pushUrl);
-      pushUrl(product.imageUrl);
-    } else {
-      pushUrl(product.imageUrl);
+    const usesVariants = Boolean(
+      product.hasVariants && Array.isArray(product.variants) && product.variants.length > 0
+    );
+    if (usesVariants) {
+      const tracksInv = product.tracksInventory !== false;
+      const inStockVariants = product.variants!.filter(
+        (v) => !tracksInv || (Number(v?.stock) || 0) > 0
+      );
+      const outOfStockVariants = product.variants!.filter(
+        (v) => tracksInv && (Number(v?.stock) || 0) <= 0
+      );
+      inStockVariants.forEach((v) => pushUrl(v?.imageUrl));
+      outOfStockVariants.forEach((v) => pushUrl(v?.imageUrl));
+    }
+
+    if (result.length === 0) {
+      if (Array.isArray(product.imageUrls) && product.imageUrls.length > 0) {
+        // Preserve explicit ordering from imageUrls first, then include imageUrl if distinct
+        product.imageUrls.forEach(pushUrl);
+        pushUrl(product.imageUrl);
+      } else {
+        pushUrl(product.imageUrl);
+      }
     }
   }
 

@@ -398,6 +398,10 @@ export const InventoryView: React.FC = () => {
   ) => {
     const files = e.target.files ? Array.from(e.target.files) : [];
     e.target.value = '';
+    if (productHasVariants(product)) {
+      showToast('Este repuesto usa variantes: edítalo para gestionar la foto de cada variante.');
+      return;
+    }
     if (files.length === 0) return;
     const validFiles = files.filter((f) => f.type.startsWith('image/'));
     if (validFiles.length === 0) {
@@ -1115,48 +1119,84 @@ export const InventoryView: React.FC = () => {
                         aria-label={`Seleccionar ${product.name}`}
                       />
 
-                      {/* Photo thumbnail + quick multi-photo upload */}
-                      <label
-                        className="relative group w-12 h-12 rounded-lg bg-slate-100 shrink-0 border border-slate-200 overflow-hidden cursor-pointer flex items-center justify-center mt-0.5"
-                        title="Haz clic para subir o agregar fotos de este repuesto (puedes seleccionar varias)"
-                      >
-                        {quickUploadingId === product.id ? (
-                          <Loader2 className="w-4 h-4 animate-spin text-amber-500" />
-                        ) : (
-                          <>
-                            {product.imageUrl ? (
-                              <img
-                                src={
-                                  getDisplayImageUrl(product.imageUrl) ||
-                                  getFallbackProductImage(product.name, product.category)
-                                }
-                                alt={product.name}
-                                className="w-full h-full object-cover"
-                                referrerPolicy="no-referrer"
-                                onError={(e) => handleProductImageError(e, product)}
-                              />
+                      {/* Photo thumbnail + quick multi-photo upload (disabled when variants are active) */}
+                      {(() => {
+                        const activeThumbUrl = getProductImages(product, false)[0] || product.imageUrl;
+                        const usesVars = productHasVariants(product);
+                        if (usesVars) {
+                          return (
+                            <button
+                              type="button"
+                              onClick={() => handleStartEdit(product)}
+                              className="relative w-12 h-12 rounded-lg bg-slate-100 shrink-0 border border-slate-200 overflow-hidden cursor-pointer flex items-center justify-center mt-0.5"
+                              title="Las fotos se gestionan dentro de cada variante"
+                            >
+                              {activeThumbUrl ? (
+                                <img
+                                  src={
+                                    getDisplayImageUrl(activeThumbUrl) ||
+                                    getFallbackProductImage(product.name, product.category)
+                                  }
+                                  alt={product.name}
+                                  className="w-full h-full object-cover"
+                                  referrerPolicy="no-referrer"
+                                  onError={(e) => handleProductImageError(e, { ...product, imageUrl: activeThumbUrl })}
+                                />
+                              ) : (
+                                <Boxes className="w-4 h-4 text-slate-400" />
+                              )}
+                              {embeddedCount > 1 && (
+                                <span className="absolute bottom-0.5 right-0.5 bg-slate-950/85 text-amber-300 text-[9px] font-bold px-1 rounded leading-tight tabular-nums">
+                                  {embeddedCount}
+                                </span>
+                              )}
+                            </button>
+                          );
+                        }
+                        return (
+                          <label
+                            className="relative group w-12 h-12 rounded-lg bg-slate-100 shrink-0 border border-slate-200 overflow-hidden cursor-pointer flex items-center justify-center mt-0.5"
+                            title="Haz clic para subir o agregar fotos de este repuesto (puedes seleccionar varias)"
+                          >
+                            {quickUploadingId === product.id ? (
+                              <Loader2 className="w-4 h-4 animate-spin text-amber-500" />
                             ) : (
-                              <Boxes className="w-4 h-4 text-slate-400" />
+                              <>
+                                {activeThumbUrl ? (
+                                  <img
+                                    src={
+                                      getDisplayImageUrl(activeThumbUrl) ||
+                                      getFallbackProductImage(product.name, product.category)
+                                    }
+                                    alt={product.name}
+                                    className="w-full h-full object-cover"
+                                    referrerPolicy="no-referrer"
+                                    onError={(e) => handleProductImageError(e, { ...product, imageUrl: activeThumbUrl })}
+                                  />
+                                ) : (
+                                  <Boxes className="w-4 h-4 text-slate-400" />
+                                )}
+                                {embeddedCount > 1 && (
+                                  <span className="absolute bottom-0.5 right-0.5 bg-slate-950/85 text-amber-300 text-[9px] font-bold px-1 rounded leading-tight tabular-nums">
+                                    {embeddedCount}
+                                  </span>
+                                )}
+                                <div className="absolute inset-0 bg-slate-900/60 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center">
+                                  <Camera className="w-4 h-4 text-white" />
+                                </div>
+                              </>
                             )}
-                            {embeddedCount > 1 && (
-                              <span className="absolute bottom-0.5 right-0.5 bg-slate-950/85 text-amber-300 text-[9px] font-bold px-1 rounded leading-tight tabular-nums">
-                                {embeddedCount}
-                              </span>
-                            )}
-                            <div className="absolute inset-0 bg-slate-900/60 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center">
-                              <Camera className="w-4 h-4 text-white" />
-                            </div>
-                          </>
-                        )}
-                        <input
-                          type="file"
-                          accept="image/*"
-                          multiple
-                          onChange={(e) => handleQuickRowImageUpload(product, e)}
-                          disabled={quickUploadingId === product.id}
-                          className="hidden"
-                        />
-                      </label>
+                            <input
+                              type="file"
+                              accept="image/*"
+                              multiple
+                              onChange={(e) => handleQuickRowImageUpload(product, e)}
+                              disabled={quickUploadingId === product.id}
+                              className="hidden"
+                            />
+                          </label>
+                        );
+                      })()}
 
                       {/* Complete Text Info: Name, Full Description, SKU, Category, Brand, Location, Compatibility, Models */}
                       <div className="min-w-0 flex-1 space-y-1">
@@ -1310,35 +1350,47 @@ export const InventoryView: React.FC = () => {
 
                         {/* Photo Quick Upload + Specialized Bike Models */}
                         <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
-                          <label
-                            className={`text-[10px] px-2 py-0.5 rounded inline-flex items-center gap-1 font-semibold cursor-pointer transition-colors ${
-                              hasAnyEmbeddedImage(product)
-                                ? 'text-emerald-700 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200'
-                                : 'text-amber-800 bg-amber-50 hover:bg-amber-100 border border-amber-300'
-                            }`}
-                            title="Subir una o varias imágenes directamente desde tu dispositivo"
-                          >
-                            <Camera className="w-2.5 h-2.5 shrink-0" />
-                            <span>
-                              {quickUploadingId === product.id
-                                ? 'Subiendo...'
-                                : hasAnyEmbeddedImage(product)
-                                ? embeddedCount > 1
-                                  ? `${embeddedCount} fotos · + Agregar`
-                                  : '1 foto · + Agregar'
-                                : isGoogleDriveUrl(product.imageUrl)
-                                ? 'Subir fotos (reemplazar Drive)'
-                                : 'Subir fotos'}
-                            </span>
-                            <input
-                              type="file"
-                              accept="image/*"
-                              multiple
-                              onChange={(e) => handleQuickRowImageUpload(product, e)}
-                              disabled={quickUploadingId === product.id}
-                              className="hidden"
-                            />
-                          </label>
+                          {productHasVariants(product) ? (
+                            <button
+                              type="button"
+                              onClick={() => handleStartEdit(product)}
+                              className="text-[10px] px-2 py-0.5 rounded inline-flex items-center gap-1 font-semibold text-indigo-700 bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 transition-colors"
+                              title="Las fotos se gestionan desde cada variante (la primera disponible se muestra como portada)"
+                            >
+                              <Camera className="w-2.5 h-2.5 shrink-0" />
+                              <span>Fotos por variante</span>
+                            </button>
+                          ) : (
+                            <label
+                              className={`text-[10px] px-2 py-0.5 rounded inline-flex items-center gap-1 font-semibold cursor-pointer transition-colors ${
+                                hasAnyEmbeddedImage(product)
+                                  ? 'text-emerald-700 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200'
+                                  : 'text-amber-800 bg-amber-50 hover:bg-amber-100 border border-amber-300'
+                              }`}
+                              title="Subir una o varias imágenes directamente desde tu dispositivo"
+                            >
+                              <Camera className="w-2.5 h-2.5 shrink-0" />
+                              <span>
+                                {quickUploadingId === product.id
+                                  ? 'Subiendo...'
+                                  : hasAnyEmbeddedImage(product)
+                                  ? embeddedCount > 1
+                                    ? `${embeddedCount} fotos · + Agregar`
+                                    : '1 foto · + Agregar'
+                                  : isGoogleDriveUrl(product.imageUrl)
+                                  ? 'Subir fotos (reemplazar Drive)'
+                                  : 'Subir fotos'}
+                              </span>
+                              <input
+                                type="file"
+                                accept="image/*"
+                                multiple
+                                onChange={(e) => handleQuickRowImageUpload(product, e)}
+                                disabled={quickUploadingId === product.id}
+                                className="hidden"
+                              />
+                            </label>
+                          )}
 
                           {Array.isArray(product.modelCategories) &&
                             product.modelCategories.map((mc) => (
@@ -1842,22 +1894,25 @@ export const InventoryView: React.FC = () => {
 
             <div className="p-5 space-y-4 text-xs">
               <div className="flex items-center gap-3 p-3 bg-slate-50 rounded-xl border border-slate-200">
-                {productToDelete.imageUrl ? (
-                  <img
-                    src={
-                      getDisplayImageUrl(productToDelete.imageUrl) ||
-                      getFallbackProductImage(productToDelete.name, productToDelete.category)
-                    }
-                    alt={productToDelete.name}
-                    className="w-12 h-12 rounded-lg object-cover bg-white shrink-0 border border-slate-200"
-                    referrerPolicy="no-referrer"
-                    onError={(e) => handleProductImageError(e, productToDelete)}
-                  />
-                ) : (
-                  <div className="w-12 h-12 rounded-lg bg-slate-200 flex items-center justify-center text-slate-500 shrink-0">
-                    <Boxes className="w-5 h-5" />
-                  </div>
-                )}
+                {(() => {
+                  const delThumb = getProductImages(productToDelete, false)[0] || productToDelete.imageUrl;
+                  return delThumb ? (
+                    <img
+                      src={
+                        getDisplayImageUrl(delThumb) ||
+                        getFallbackProductImage(productToDelete.name, productToDelete.category)
+                      }
+                      alt={productToDelete.name}
+                      className="w-12 h-12 rounded-lg object-cover bg-white shrink-0 border border-slate-200"
+                      referrerPolicy="no-referrer"
+                      onError={(e) => handleProductImageError(e, { ...productToDelete, imageUrl: delThumb })}
+                    />
+                  ) : (
+                    <div className="w-12 h-12 rounded-lg bg-slate-200 flex items-center justify-center text-slate-500 shrink-0">
+                      <Boxes className="w-5 h-5" />
+                    </div>
+                  );
+                })()}
                 <div className="flex-1 min-w-0">
                   <p className="font-bold text-slate-900 whitespace-normal break-words text-sm">
                     {productToDelete.name}

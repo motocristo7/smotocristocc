@@ -142,6 +142,7 @@ import {
   getVariantOrProductStock,
   normalizeProductVariants,
   productHasVariants,
+  syncProductPrimaryImagesFromVariants,
 } from '../utils/productVariants';
 import { getPublicAppOrigin, PUBLIC_APP_ORIGIN } from '../utils/whatsapp';
 import { activeFirestoreConfig as firebaseConfig } from '../firebase';
@@ -14276,11 +14277,11 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
       });
       const syncedTotal = computeTotalVariantStock(nextVariants);
       if (modified || syncedTotal !== prod.stock) {
-        const adjusted: Product = {
+        const adjusted: Product = syncProductPrimaryImagesFromVariants({
           ...prod,
           variants: nextVariants,
           stock: syncedTotal,
-        };
+        });
         updatedList[pIdx] = adjusted;
         markChanged(adjusted);
       }

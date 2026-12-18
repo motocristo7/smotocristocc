@@ -534,22 +534,129 @@ export function getProductDisplayBarcodeSummary(
   return `${barcodes.slice(0, 2).join(', ')} (+${barcodes.length - 2})`;
 }
 
-export function getProductAllImages(
-  product?: Pick<Product, 'imageUrl' | 'imageUrls' | 'name' | 'category' | 'hasVariants' | 'variants'> | null,
+export function getPrimaryVariantForImage(
+  product?: Pick<Product, 'hasVariants' | 'variants' | 'tracksInventory'> | null
+): { variant: ProductVariant; index: number; isFallbackOutOfStock: boolean } | null {
+  if (!product || !productHasVariants(product)) return null;
+  const variants = product.variants!;
+  const tracksInv = product.tracksInventory !== false;
+
+  const firstInStockWithPhotoIdx = variants.findIndex(
+    (v) => (!tracksInv || (Number(v.stock) || 0) > 0) && Boolean(normalizeImageUrl((v.imageUrl || '').trim()))
+  );
+  if (firstInStockWithPhotoIdx >= 0) {
+    return {
+      variant: variants[firstInStockWithPhotoIdx],
+      index: firstInStockWithPhotoIdx,
+      isFallbackOutOfStock: false,
+    };
+  }
+
+  const firstAnyWithPhotoIdx = variants.findIndex((v) =>
+    Boolean(normalizeImageUrl((v.imageUrl || '').trim()))
+  );
+  if (firstAnyWithPhotoIdx >= 0) {
+    return {
+      variant: variants[firstAnyWithPhotoIdx],
+      index: firstAnyWithPhotoIdx,
+      isFallbackOutOfStock: tracksInv && (Number(variants[firstAnyWithPhotoIdx].stock) || 0) <= 0,
+    };
+  }
+
+  return null;
+}
+
+export function getVariantOrderedImages(
+  product?: Pick<
+    Product,
+    'imageUrl' | 'imageUrls' | 'name' | 'category' | 'hasVariants' | 'variants' | 'tracksInventory'
+  > | null,
   includeFallback = true
 ): string[] {
-  const baseImages = getProductImages(product, includeFallback);
-  if (!product || !productHasVariants(product)) return baseImages;
-  const seen = new Set(baseImages);
-  const combined = [...baseImages];
+  if (!product || !productHasVariants(product)) {
+    return getProductImages(product, includeFallback);
+  }
+  const result: string[] = [];
+  const seen = new Set<string>();
+  const tracksInv = product.tracksInventory !== false;
+  const pushUrl = (raw?: string) => {
+    const norm = normalizeImageUrl(raw);
+    if (!norm || seen.has(norm)) return;
+    seen.add(norm);
+    result.push(norm);
+  };
+
   product.variants!.forEach((v) => {
-    const norm = normalizeImageUrl((v.imageUrl || '').trim());
-    if (norm && !seen.has(norm)) {
-      seen.add(norm);
-      combined.push(norm);
+    if (!tracksInv || (Number(v.stock) || 0) > 0) {
+      pushUrl(v.imageUrl);
     }
   });
-  return combined;
+  product.variants!.forEach((v) => {
+    if (tracksInv && (Number(v.stock) || 0) <= 0) {
+      pushUrl(v.imageUrl);
+    }
+  });
+
+  if (result.length === 0) {
+    return getProductImages(
+      {
+        imageUrl: product.imageUrl,
+        imageUrls: product.imageUrls,
+        name: product.name,
+        category: product.category,
+      },
+      includeFallback
+    );
+  }
+
+  return result;
+}
+
+export function syncProductPrimaryImagesFromVariants<T extends Product>(product: T): T {
+  if (!productHasVariants(product)) return product;
+  const tracksInv = product.tracksInventory !== false;
+  const ordered: string[] = [];
+  const seen = new Set<string>();
+  const pushUrl = (raw?: string) => {
+    const norm = normalizeImageUrl(raw);
+    if (!norm || seen.has(norm)) return;
+    seen.add(norm);
+    ordered.push(norm);
+  };
+
+  product.variants!.forEach((v) => {
+    if (!tracksInv || (Number(v.stock) || 0) > 0) pushUrl(v.imageUrl);
+  });
+  product.variants!.forEach((v) => {
+    if (tracksInv && (Number(v.stock) || 0) <= 0) pushUrl(v.imageUrl);
+  });
+
+  if (ordered.length === 0) return product;
+  const prevUrls = Array.isArray(product.imageUrls) ? product.imageUrls : [];
+  const sameUrls =
+    product.imageUrl === ordered[0] &&
+    prevUrls.length === ordered.length &&
+    prevUrls.every((u, i) => u === ordered[i]);
+  if (sameUrls) return product;
+
+  return {
+    ...product,
+    imageUrl: ordered[0],
+    imageUrls: ordered,
+  };
+}
+
+export function getProductAllImages(
+  product?: Pick<
+    Product,
+    'imageUrl' | 'imageUrls' | 'name' | 'category' | 'hasVariants' | 'variants' | 'tracksInventory'
+  > | null,
+  includeFallback = true
+): string[] {
+  if (product && productHasVariants(product)) {
+    return getVariantOrderedImages(product, includeFallback);
+  }
+  return getProductImages(product, includeFallback);
 }
 
 export function applyVariantItemsStockDelta(
@@ -603,12 +710,14 @@ export function applyVariantItemsStockDelta(
       return { updatedProduct: product, changed: false };
     }
 
+    const nextProduct = syncProductPrimaryImagesFromVariants({
+      ...product,
+      variants: nextVariants,
+      stock: syncedTotalStock,
+    });
+
     return {
-      updatedProduct: {
-        ...product,
-        variants: nextVariants,
-        stock: syncedTotalStock,
-      },
+      updatedProduct: nextProduct,
       changed: true,
     };
   }

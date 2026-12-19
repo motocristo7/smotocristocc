@@ -9130,10 +9130,15 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
     const totalBsChanged = Math.abs(nextTotalBs - existingTotalBs) > 0.005;
 
     const isNextDeferred = nextPaymentType === 'CREDITO' || nextPaymentType === 'APARTADO';
+    const wasDeferred = existing.paymentType === 'CREDITO' || existing.paymentType === 'APARTADO';
+    const paymentTypeChanged =
+      saleUpdates.paymentType !== undefined && saleUpdates.paymentType !== existing.paymentType;
+    const creditPaidExplicitlyProvided = saleUpdates.creditPaidAmount !== undefined;
     const paymentChanged =
       Boolean(syncTreasuryPayment) ||
       ((totalChanged || totalBsChanged) && !isNextDeferred) ||
-      (saleUpdates.paymentType !== undefined && saleUpdates.paymentType !== existing.paymentType) ||
+      paymentTypeChanged ||
+      (isNextDeferred && creditPaidExplicitlyProvided) ||
       saleUpdates.paymentSplits !== undefined ||
       (saleUpdates.paymentMethod !== undefined && saleUpdates.paymentMethod !== existing.paymentMethod) ||
       (saleUpdates.pagoMovilAccount !== undefined &&
@@ -9152,10 +9157,21 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
     let nextCreditDays = saleUpdates.creditDays ?? existing.creditDays;
     let nextCreditDueDate = saleUpdates.creditDueDate ?? existing.creditDueDate;
 
-    // Recalcular estado de crédito/apartado si cambió el total de la venta
-    if (totalChanged && !isVoidedExisting && isNextDeferred) {
-      const paidNow = Math.max(0, Number(nextCreditPaidAmount || 0));
-      nextCreditStatus = paidNow >= nextTotal - 0.01 && nextTotal > 0 ? 'PAGADO' : 'PENDIENTE';
+    // Recalcular estado de crédito/apartado si cambió el total o la condición de pago
+    if (!isVoidedExisting && isNextDeferred) {
+      const paidNow = Math.max(0, Number(nextCreditPaidAmount ?? (wasDeferred ? existing.creditPaidAmount : 0) ?? 0));
+      nextCreditPaidAmount = Math.min(nextTotal, Math.round(paidNow * 100) / 100);
+      nextCreditStatus =
+        nextCreditPaidAmount >= nextTotal - 0.01 && nextTotal > 0 ? 'PAGADO' : 'PENDIENTE';
+      nextCreditDays = nextCreditDays || 15;
+      if (!nextCreditDueDate) {
+        const base = existing.createdAt ? new Date(existing.createdAt) : new Date();
+        const localBase = Number.isNaN(base.getTime())
+          ? new Date()
+          : new Date(base.getFullYear(), base.getMonth(), base.getDate());
+        localBase.setDate(localBase.getDate() + nextCreditDays);
+        nextCreditDueDate = `${localBase.getFullYear()}-${String(localBase.getMonth() + 1).padStart(2, '0')}-${String(localBase.getDate()).padStart(2, '0')}`;
+      }
     }
 
     if (paymentChanged) {
@@ -9370,19 +9386,29 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
             0
           );
           const initialCollectedUSD = isDeferred
-            ? Math.max(
-                0,
-                Math.round(((existing.creditPaidAmount || 0) - subsequentPaymentsSum) * 100) / 100
-              )
-            : Math.max(0, Math.round((Number(nextTotal) || 0) * 100) / 100);
+            ? creditPaidExplicitlyProvided
+              ? Math.max(
+                  0,
+                  Math.min(
+                    nextTotal,
+                    Math.round(((Number(saleUpdates.creditPaidAmount) || 0) - subsequentPaymentsSum) * 100) / 100
+                  )
+                )
+              : !wasDeferred && paymentTypeChanged
+                ? 0
+                : Math.max(
+                    0,
+                    Math.round(((existing.creditPaidAmount || 0) - subsequentPaymentsSum) * 100) / 100
+                  )
+            : Math.max(0, Math.round((Number(nextTotal) - subsequentPaymentsSum) * 100) / 100);
 
-          if (initialCollectedUSD > 0) {
+          if (initialCollectedUSD > 0.005) {
             const incomeRes = recordAutomaticSaleIncomeInTreasury({
               saleId,
               invoiceNumber: existing.invoiceNumber,
               customerName: nextName || existing.customerName,
               amountUSD: initialCollectedUSD,
-              amountBs: isDeferred ? undefined : nextTotalBs,
+              amountBs: isDeferred ? undefined : subsequentPaymentsSum > 0 ? undefined : nextTotalBs,
               bcvRate: nextRate,
               paymentMethod: nextPaymentMethod,
               pagoMovilAccount: nextPagoMovilAccount,
@@ -9402,12 +9428,17 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
               nextTreasuryMovementId = incomeRes.movement.id;
             }
           } else {
-            nextTreasuryAccountId = targetAccount.id;
-            nextTreasuryAccountName = targetAccount.name;
+            nextTreasuryAccountId = isDeferred ? undefined : targetAccount.id;
+            nextTreasuryAccountName = isDeferred ? undefined : targetAccount.name;
             nextTreasuryMovementId = undefined;
           }
         } else {
           const linkedMovement = linkedSaleMovements[0];
+          const subsequentPaymentsSum = (existing.creditPayments || []).reduce(
+            (sum, p) => sum + (Number(p.amountUSD) || 0),
+            0
+          );
+          const isDeferredSingle = nextPaymentType === 'CREDITO' || nextPaymentType === 'APARTADO';
 
           if (!isVoidedSale && linkedMovement) {
             const movAmountUSD = Math.round((Number(linkedMovement.amountUSD) || 0) * 100) / 100;
@@ -9416,127 +9447,162 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
             const movAmountBs =
               Math.round((Number(linkedMovement.amountBs) || movAmountUSD * movRate) * 100) / 100;
 
-            const isDeferredSingle = nextPaymentType === 'CREDITO' || nextPaymentType === 'APARTADO';
             const desiredMovUSD = isDeferredSingle
-              ? movAmountUSD
-              : Math.max(0, Math.round((Number(nextTotal) || 0) * 100) / 100);
-            const desiredMovBs = isDeferredSingle
-              ? movAmountBs
-              : hasExplicitTotalBs
-                ? nextTotalBs
-                : Math.abs(desiredMovUSD - movAmountUSD) < 0.005
-                  ? movAmountBs
-                  : Math.round(desiredMovUSD * movRate * 100) / 100;
+              ? creditPaidExplicitlyProvided
+                ? Math.max(
+                    0,
+                    Math.min(
+                      nextTotal,
+                      Math.round(((Number(saleUpdates.creditPaidAmount) || 0) - subsequentPaymentsSum) * 100) / 100
+                    )
+                  )
+                : !wasDeferred && paymentTypeChanged
+                  ? 0
+                  : movAmountUSD
+              : Math.max(0, Math.round((Number(nextTotal) - subsequentPaymentsSum) * 100) / 100);
 
-            const wasPending = isPendingTreasurySettlement(linkedMovement);
-            const nextDeferCheck = shouldDeferPosSettlementToNextDay7am(
-              nextPaymentMethod,
-              targetAccount,
-              existing.createdAt
-            );
+            if (desiredMovUSD <= 0.005) {
+              // No initial cash paid (e.g. switched CONTADO -> CREDITO con abono $0, o ya cobrado vía abonos CxC): revertir movimiento inicial
+              deleteTreasuryMovement(linkedMovement.id, true);
+              nextTreasuryAccountId = isDeferredSingle ? undefined : targetAccount.id;
+              nextTreasuryAccountName = isDeferredSingle ? undefined : targetAccount.name;
+              nextTreasuryMovementId = undefined;
+            } else {
+              const desiredMovBs = isDeferredSingle
+                ? hasExplicitTotalBs
+                  ? nextTotalBs
+                  : Math.abs(desiredMovUSD - movAmountUSD) < 0.005
+                    ? movAmountBs
+                    : Math.round(desiredMovUSD * movRate * 100) / 100
+                : subsequentPaymentsSum > 0.005
+                  ? Math.round(desiredMovUSD * movRate * 100) / 100
+                  : hasExplicitTotalBs
+                    ? nextTotalBs
+                    : Math.abs(desiredMovUSD - movAmountUSD) < 0.005
+                      ? movAmountBs
+                      : Math.round(desiredMovUSD * movRate * 100) / 100;
 
-            // 1. Revert income from previous Treasury account (ONLY if it was already accredited)
-            const oldAccount = treasuryAccountsRef.current.find(
-              (a) => a.id === linkedMovement.accountId
-            );
-            if (!wasPending && oldAccount && movAmountUSD > 0) {
-              const oldNativeRevert = oldAccount.currency === 'BS' ? -movAmountBs : -movAmountUSD;
-              applyAccountDelta(oldAccount, -movAmountUSD, movRate, oldNativeRevert);
-            }
-
-            // 2. Credit updated income to destination Treasury account (ONLY if NOT deferred to next day 7:00 AM)
-            const freshTarget =
-              treasuryAccountsRef.current.find((a) => a.id === targetAccount.id) || targetAccount;
-            const newNativeDelta = freshTarget.currency === 'BS' ? desiredMovBs : desiredMovUSD;
-            const updatedTargetAcc =
-              !nextDeferCheck.defer && desiredMovUSD > 0
-                ? applyAccountDelta(freshTarget, desiredMovUSD, movRate, newNativeDelta)
-                : freshTarget;
-
-            const methodDetail =
-              nextPaymentMethod === 'Pago Móvil'
-                ? `Pago Móvil (${updatedTargetAcc.name})`
-                : nextPaymentMethod === 'Punto de Venta (Bs)'
-                  ? `Punto de Venta · ${updatedTargetAcc.name}`
-                  : `${nextPaymentMethod} · ${updatedTargetAcc.name}`;
-
-            const nowIso = new Date().toISOString();
-            const updatedMovement: TreasuryMovement = {
-              ...linkedMovement,
-              date: nextDeferCheck.defer
-                ? nextDeferCheck.settlementDateYMD || linkedMovement.date
-                : wasPending
-                  ? getVenezuelaDateYMD()
-                  : linkedMovement.date,
-              amountUSD: desiredMovUSD,
-              amountBs: desiredMovBs,
-              accountId: updatedTargetAcc.id,
-              accountName: updatedTargetAcc.name,
-              accountGroup: updatedTargetAcc.group,
-              description: `${existing.invoiceNumber} · ${nextName || existing.customerName} (${methodDetail})`,
-              settlementStatus: nextDeferCheck.defer ? 'PENDIENTE' : 'ACREDITADO',
-              scheduledSettlementAt: nextDeferCheck.defer
-                ? nextDeferCheck.scheduledAtISO
-                : undefined,
-              settledAt: nextDeferCheck.defer
-                ? undefined
-                : wasPending
-                  ? nowIso
-                  : linkedMovement.settledAt,
-              notes:
-                (saleUpdates.notes !== undefined ? saleUpdates.notes.trim() : existing.notes) ||
-                undefined,
-              updatedAt: nowIso,
-            };
-
-            pendingSyncTreasuryMovementIdsRef.current.add(updatedMovement.id);
-            const nextMovements = treasuryMovementsRef.current
-              .map((m) => (m.id === updatedMovement.id ? updatedMovement : m))
-              .sort(
-                (a, b) =>
-                  (b.date || b.createdAt || '').localeCompare(a.date || a.createdAt || '') ||
-                  (b.createdAt || '').localeCompare(a.createdAt || '')
+              const wasPending = isPendingTreasurySettlement(linkedMovement);
+              const nextDeferCheck = shouldDeferPosSettlementToNextDay7am(
+                nextPaymentMethod,
+                targetAccount,
+                existing.createdAt
               );
-            treasuryMovementsRef.current = nextMovements;
-            setTreasuryMovements(nextMovements);
-            try {
-              safeSetStorageItem(STORAGE_KEYS.TREASURY_MOVEMENTS, JSON.stringify(nextMovements));
-            } catch {}
-            syncTreasuryMovementToFirestore(updatedMovement)
-              .then(() => pendingSyncTreasuryMovementIdsRef.current.delete(updatedMovement.id))
-              .catch(() => {});
 
-            nextTreasuryAccountId = updatedTargetAcc.id;
-            nextTreasuryAccountName = updatedTargetAcc.name;
-            nextTreasuryMovementId = updatedMovement.id;
+              // 1. Revert income from previous Treasury account (ONLY if it was already accredited)
+              const oldAccount = treasuryAccountsRef.current.find(
+                (a) => a.id === linkedMovement.accountId
+              );
+              if (!wasPending && oldAccount && movAmountUSD > 0) {
+                const oldNativeRevert = oldAccount.currency === 'BS' ? -movAmountBs : -movAmountUSD;
+                applyAccountDelta(oldAccount, -movAmountUSD, movRate, oldNativeRevert);
+              }
+
+              // 2. Credit updated income to destination Treasury account (ONLY if NOT deferred to next day 7:00 AM)
+              const freshTarget =
+                treasuryAccountsRef.current.find((a) => a.id === targetAccount.id) || targetAccount;
+              const newNativeDelta = freshTarget.currency === 'BS' ? desiredMovBs : desiredMovUSD;
+              const updatedTargetAcc =
+                !nextDeferCheck.defer && desiredMovUSD > 0
+                  ? applyAccountDelta(freshTarget, desiredMovUSD, movRate, newNativeDelta)
+                  : freshTarget;
+
+              const methodDetail =
+                nextPaymentMethod === 'Pago Móvil'
+                  ? `Pago Móvil (${updatedTargetAcc.name})`
+                  : nextPaymentMethod === 'Punto de Venta (Bs)'
+                    ? `Punto de Venta · ${updatedTargetAcc.name}`
+                    : `${nextPaymentMethod} · ${updatedTargetAcc.name}`;
+
+              const nowIso = new Date().toISOString();
+              const updatedMovement: TreasuryMovement = {
+                ...linkedMovement,
+                date: nextDeferCheck.defer
+                  ? nextDeferCheck.settlementDateYMD || linkedMovement.date
+                  : wasPending
+                    ? getVenezuelaDateYMD()
+                    : linkedMovement.date,
+                category: isDeferredSingle
+                  ? 'Abono Inicial Venta'
+                  : nextPaymentType === 'MERCADOLIBRE'
+                    ? 'Venta MercadoLibre'
+                    : 'Ventas POS',
+                amountUSD: desiredMovUSD,
+                amountBs: desiredMovBs,
+                accountId: updatedTargetAcc.id,
+                accountName: updatedTargetAcc.name,
+                accountGroup: updatedTargetAcc.group,
+                description: `${existing.invoiceNumber} · ${nextName || existing.customerName} (${methodDetail})`,
+                settlementStatus: nextDeferCheck.defer ? 'PENDIENTE' : 'ACREDITADO',
+                scheduledSettlementAt: nextDeferCheck.defer
+                  ? nextDeferCheck.scheduledAtISO
+                  : undefined,
+                settledAt: nextDeferCheck.defer
+                  ? undefined
+                  : wasPending
+                    ? nowIso
+                    : linkedMovement.settledAt,
+                notes:
+                  (saleUpdates.notes !== undefined ? saleUpdates.notes.trim() : existing.notes) ||
+                  undefined,
+                updatedAt: nowIso,
+              };
+
+              pendingSyncTreasuryMovementIdsRef.current.add(updatedMovement.id);
+              const nextMovements = treasuryMovementsRef.current
+                .map((m) => (m.id === updatedMovement.id ? updatedMovement : m))
+                .sort(
+                  (a, b) =>
+                    (b.date || b.createdAt || '').localeCompare(a.date || a.createdAt || '') ||
+                    (b.createdAt || '').localeCompare(a.createdAt || '')
+                );
+              treasuryMovementsRef.current = nextMovements;
+              setTreasuryMovements(nextMovements);
+              try {
+                safeSetStorageItem(STORAGE_KEYS.TREASURY_MOVEMENTS, JSON.stringify(nextMovements));
+              } catch {}
+              syncTreasuryMovementToFirestore(updatedMovement)
+                .then(() => pendingSyncTreasuryMovementIdsRef.current.delete(updatedMovement.id))
+                .catch(() => {});
+
+              nextTreasuryAccountId = updatedTargetAcc.id;
+              nextTreasuryAccountName = updatedTargetAcc.name;
+              nextTreasuryMovementId = updatedMovement.id;
+            }
           } else if (!isVoidedSale) {
-            // Legacy sale without a Treasury movement yet: compute initial collected amount and link it
-            const isDeferred = nextPaymentType === 'CREDITO' || nextPaymentType === 'APARTADO';
-            const subsequentPaymentsSum = (existing.creditPayments || []).reduce(
-              (sum, p) => sum + (Number(p.amountUSD) || 0),
-              0
-            );
-            const initialCollectedUSD = isDeferred
-              ? Math.max(
-                  0,
-                  Math.round(((existing.creditPaidAmount || 0) - subsequentPaymentsSum) * 100) / 100
-                )
-              : Math.max(0, Math.round((Number(nextTotal) || 0) * 100) / 100);
+            // Legacy sale or CREDITO sin movimiento inicial -> crear movimiento según condición nueva
+            const initialCollectedUSD = isDeferredSingle
+              ? creditPaidExplicitlyProvided
+                ? Math.max(
+                    0,
+                    Math.min(
+                      nextTotal,
+                      Math.round(((Number(saleUpdates.creditPaidAmount) || 0) - subsequentPaymentsSum) * 100) / 100
+                    )
+                  )
+                : !wasDeferred && paymentTypeChanged
+                  ? 0
+                  : Math.max(
+                      0,
+                      Math.round(((existing.creditPaidAmount || 0) - subsequentPaymentsSum) * 100) / 100
+                    )
+              : Math.max(0, Math.round((Number(nextTotal) - subsequentPaymentsSum) * 100) / 100);
 
-            if (initialCollectedUSD > 0) {
+            if (initialCollectedUSD > 0.005) {
               const incomeRes = recordAutomaticSaleIncomeInTreasury({
                 saleId,
                 invoiceNumber: existing.invoiceNumber,
                 customerName: nextName || existing.customerName,
                 amountUSD: initialCollectedUSD,
-                amountBs: isDeferred ? undefined : nextTotalBs,
+                amountBs:
+                  isDeferredSingle || subsequentPaymentsSum > 0.005 ? undefined : nextTotalBs,
                 bcvRate: nextRate,
                 paymentMethod: nextPaymentMethod,
                 pagoMovilAccount: nextPagoMovilAccount,
                 explicitAccountId: targetAccount.id,
                 date: existing.createdAt ? existing.createdAt.split('T')[0] : undefined,
                 saleCreatedAt: existing.createdAt,
-                category: isDeferred
+                category: isDeferredSingle
                   ? 'Abono Inicial Venta'
                   : nextPaymentType === 'MERCADOLIBRE'
                     ? 'Venta MercadoLibre'
@@ -9549,13 +9615,14 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
                 nextTreasuryMovementId = incomeRes.movement.id;
               }
             } else {
-              nextTreasuryAccountId = targetAccount.id;
-              nextTreasuryAccountName = targetAccount.name;
+              nextTreasuryAccountId = isDeferredSingle ? undefined : targetAccount.id;
+              nextTreasuryAccountName = isDeferredSingle ? undefined : targetAccount.name;
+              nextTreasuryMovementId = undefined;
             }
           } else {
             // Voided sale: update metadata only without altering Treasury liquidity
-            nextTreasuryAccountId = targetAccount.id;
-            nextTreasuryAccountName = targetAccount.name;
+            nextTreasuryAccountId = isDeferredSingle ? undefined : targetAccount.id;
+            nextTreasuryAccountName = isDeferredSingle ? undefined : targetAccount.name;
           }
         }
       }

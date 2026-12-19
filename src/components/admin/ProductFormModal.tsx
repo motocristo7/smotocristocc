@@ -93,6 +93,12 @@ import {
   formatProductVariantLabel,
 } from '../../utils/productVariants';
 import { safeSetStorageJson } from '../../utils/safeStorage';
+import {
+  generateShortSku,
+  generateEan13Barcode,
+  isValidEan13,
+} from '../../utils/codeGenerator';
+import { BarcodePreview } from './BarcodePreview';
 
 export type CategoryMutationEvent =
   | { type: 'rename'; oldName: string; newName: string; seq: number }
@@ -265,6 +271,8 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
   const [variantCustomColorInput, setVariantCustomColorInput] = useState('');
   const [variantCustomColorHex, setVariantCustomColorHex] = useState('#111827');
   const [variantMatrixDefaultStock, setVariantMatrixDefaultStock] = useState<number>(1);
+  const [copiedCodeKey, setCopiedCodeKey] = useState<string | null>(null);
+  const [expandedVariantBarcodeId, setExpandedVariantBarcodeId] = useState<string | null>(null);
 
   const variantsSectionRef = useRef<HTMLDivElement | null>(null);
   const scrollBodyRef = useRef<HTMLDivElement | null>(null);
@@ -1261,6 +1269,189 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [products, extraReservedSkus, normalizedFormSku, effectiveExcludeId, formData.hasVariants]);
 
+  const collectUsedSkus = (excludeVariantIndex?: number): Set<string> => {
+    const used = new Set<string>();
+    products.forEach((p) => {
+      if (effectiveExcludeId && p.id === effectiveExcludeId) return;
+      if (p.sku && p.sku.trim()) used.add(p.sku.trim().toUpperCase());
+      if (Array.isArray(p.variants)) {
+        p.variants.forEach((v) => {
+          if (v.sku && v.sku.trim()) used.add(v.sku.trim().toUpperCase());
+        });
+      }
+    });
+    extraReservedSkus.forEach((r) => {
+      if (r.sku && r.sku.trim()) used.add(r.sku.trim().toUpperCase());
+    });
+    formData.variants.forEach((v, idx) => {
+      if (excludeVariantIndex !== undefined && idx === excludeVariantIndex) return;
+      if (v.sku && v.sku.trim()) used.add(v.sku.trim().toUpperCase());
+    });
+    return used;
+  };
+
+  const collectUsedBarcodes = (excludeVariantIndex?: number): Set<string> => {
+    const used = new Set<string>();
+    products.forEach((p) => {
+      if (effectiveExcludeId && p.id === effectiveExcludeId) return;
+      if (p.barcode && p.barcode.trim()) used.add(p.barcode.trim());
+      if (Array.isArray(p.variants)) {
+        p.variants.forEach((v) => {
+          if (v.barcode && v.barcode.trim()) used.add(v.barcode.trim());
+        });
+      }
+    });
+    extraReservedBarcodes.forEach((r) => {
+      if (r.barcode && r.barcode.trim()) used.add(r.barcode.trim());
+    });
+    formData.variants.forEach((v, idx) => {
+      if (excludeVariantIndex !== undefined && idx === excludeVariantIndex) return;
+      if (v.barcode && v.barcode.trim()) used.add(v.barcode.trim());
+    });
+    return used;
+  };
+
+  const copyCodeValue = async (rawValue: string, fieldKey: string, label: string) => {
+    const clean = (rawValue || '').trim();
+    if (!clean) return;
+    try {
+      await navigator.clipboard.writeText(clean);
+    } catch {
+      const ta = document.createElement('textarea');
+      ta.value = clean;
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      try {
+        document.execCommand('copy');
+      } catch {
+        // ignore
+      }
+      document.body.removeChild(ta);
+    }
+    setCopiedCodeKey(fieldKey);
+    showToast(`✓ ${label} copiado: ${clean}`);
+    window.setTimeout(() => {
+      setCopiedCodeKey((prev) => (prev === fieldKey ? null : prev));
+    }, 1800);
+  };
+
+  const handleGenerateMainSku = () => {
+    const usedSkus = collectUsedSkus();
+    const generated = generateShortSku({
+      name: formData.name,
+      description: formData.description,
+      category: formData.category,
+      brand: formData.brand,
+      existingSkus: usedSkus,
+    });
+    setFormData((prev) => ({ ...prev, sku: generated }));
+    if (formError) setFormError(null);
+    showToast(
+      formData.name.trim() || formData.description.trim()
+        ? `✓ SKU generado: ${generated}`
+        : `SKU generado: ${generated} (escribe el nombre/descripción para hacerlo más específico)`
+    );
+  };
+
+  const handleGenerateMainBarcode = () => {
+    const usedBarcodes = collectUsedBarcodes();
+    const generated = generateEan13Barcode(usedBarcodes);
+    setFormData((prev) => ({ ...prev, barcode: generated }));
+    if (formError) setFormError(null);
+    showToast(`✓ Código de barra EAN-13 generado: ${generated}`);
+  };
+
+  const handleGenerateMainBoth = () => {
+    const usedSkus = collectUsedSkus();
+    const usedBarcodes = collectUsedBarcodes();
+    const nextSku = generateShortSku({
+      name: formData.name,
+      description: formData.description,
+      category: formData.category,
+      brand: formData.brand,
+      existingSkus: usedSkus,
+    });
+    const nextBarcode = generateEan13Barcode(usedBarcodes);
+    setFormData((prev) => ({ ...prev, sku: nextSku, barcode: nextBarcode }));
+    if (formError) setFormError(null);
+    showToast(`✓ SKU (${nextSku}) y código de barra (${nextBarcode}) generados`);
+  };
+
+  const handleGenerateVariantSku = (vIdx: number) => {
+    const target = formData.variants[vIdx];
+    if (!target) return;
+    const usedSkus = collectUsedSkus(vIdx);
+    const variantLabel = formatProductVariantLabel(target) || `${vIdx + 1}`;
+    const generated = generateShortSku({
+      name: formData.name,
+      description: formData.description,
+      category: formData.category,
+      brand: formData.brand,
+      variantLabel,
+      existingSkus: usedSkus,
+    });
+    setFormData((prev) => ({
+      ...prev,
+      variants: prev.variants.map((it, i) => (i === vIdx ? { ...it, sku: generated } : it)),
+    }));
+    if (formError) setFormError(null);
+    showToast(`✓ SKU de variante generado: ${generated}`);
+  };
+
+  const handleGenerateVariantBarcode = (vIdx: number) => {
+    const target = formData.variants[vIdx];
+    if (!target) return;
+    const usedBarcodes = collectUsedBarcodes(vIdx);
+    const generated = generateEan13Barcode(usedBarcodes);
+    setFormData((prev) => ({
+      ...prev,
+      variants: prev.variants.map((it, i) =>
+        i === vIdx ? { ...it, barcode: generated } : it
+      ),
+    }));
+    if (formError) setFormError(null);
+    showToast(`✓ Código de barra EAN-13 generado: ${generated}`);
+  };
+
+  const handleGenerateMissingVariantCodes = () => {
+    const usedSkus = collectUsedSkus();
+    const usedBarcodes = collectUsedBarcodes();
+    let skuCount = 0;
+    let barcodeCount = 0;
+    const nextVariants = formData.variants.map((v, idx) => {
+      let sku = (v.sku || '').trim();
+      let barcode = (v.barcode || '').trim();
+      if (!sku) {
+        const variantLabel = formatProductVariantLabel(v) || `${idx + 1}`;
+        sku = generateShortSku({
+          name: formData.name,
+          description: formData.description,
+          category: formData.category,
+          brand: formData.brand,
+          variantLabel,
+          existingSkus: usedSkus,
+        });
+        usedSkus.add(sku.toUpperCase());
+        skuCount += 1;
+      }
+      if (!barcode) {
+        barcode = generateEan13Barcode(usedBarcodes);
+        usedBarcodes.add(barcode);
+        barcodeCount += 1;
+      }
+      return { ...v, sku, barcode };
+    });
+    if (skuCount === 0 && barcodeCount === 0) {
+      showToast('Todas las variantes ya tienen SKU y código de barra.');
+      return;
+    }
+    setFormData((prev) => ({ ...prev, variants: nextVariants }));
+    if (formError) setFormError(null);
+    showToast(`✓ Generados ${skuCount} SKU y ${barcodeCount} códigos de barra.`);
+  };
+
   const handleCreateCategory = () => {
     const trimmed = newCategoryName.trim();
     if (!trimmed) return;
@@ -1890,37 +2081,47 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
                   <div>
                     <div className="flex items-center justify-between gap-2 mb-1">
                       <label className="block font-semibold text-slate-700">Código / SKU *</label>
-                      {isPurchaseOrder && (
+                      <button
+                        type="button"
+                        onClick={handleGenerateMainSku}
+                        className="inline-flex items-center gap-1 text-[10px] font-bold text-amber-800 hover:text-amber-950 bg-amber-50 hover:bg-amber-100 border border-amber-200 px-2 py-0.5 rounded-md cursor-pointer transition-colors"
+                        title="Generar SKU corto basado en el nombre/descripción"
+                      >
+                        <Sparkles className="w-3 h-3 shrink-0" />
+                        <span>Generar SKU</span>
+                      </button>
+                    </div>
+                    <div className="relative flex items-center">
+                      <input
+                        type="text"
+                        required
+                        value={formData.sku}
+                        onChange={(e) => {
+                          setFormData({ ...formData, sku: e.target.value });
+                          if (formError) setFormError(null);
+                        }}
+                        placeholder="Ej. KIT-EMB-01"
+                        className={`w-full p-2.5 ${formData.sku.trim() ? 'pr-9' : ''} rounded-lg border font-mono ${
+                          duplicateSkuProduct
+                            ? 'border-rose-400 bg-rose-50 text-rose-900 focus:outline-hidden focus:border-rose-500'
+                            : 'border-slate-200 bg-slate-50'
+                        }`}
+                      />
+                      {formData.sku.trim() && (
                         <button
                           type="button"
-                          onClick={() => {
-                            setFormData((prev) => ({
-                              ...prev,
-                              sku: `REP-${String(Date.now()).slice(-5)}`,
-                            }));
-                            if (formError) setFormError(null);
-                          }}
-                          className="text-[10px] font-bold text-amber-700 hover:text-amber-800 cursor-pointer"
+                          onClick={() => copyCodeValue(formData.sku, 'main-sku', 'SKU')}
+                          className="absolute right-2 p-1 rounded-md text-slate-500 hover:text-slate-900 hover:bg-slate-200/70 cursor-pointer"
+                          title="Copiar SKU"
                         >
-                          Auto
+                          {copiedCodeKey === 'main-sku' ? (
+                            <Check className="w-3.5 h-3.5 text-emerald-600" />
+                          ) : (
+                            <Copy className="w-3.5 h-3.5" />
+                          )}
                         </button>
                       )}
                     </div>
-                    <input
-                      type="text"
-                      required
-                      value={formData.sku}
-                      onChange={(e) => {
-                        setFormData({ ...formData, sku: e.target.value });
-                        if (formError) setFormError(null);
-                      }}
-                      placeholder="Ej. FRN-DISC-01"
-                      className={`w-full p-2.5 rounded-lg border font-mono ${
-                        duplicateSkuProduct
-                          ? 'border-rose-400 bg-rose-50 text-rose-900 focus:outline-hidden focus:border-rose-500'
-                          : 'border-slate-200 bg-slate-50'
-                      }`}
-                    />
                     {duplicateSkuProduct && (
                       <p className="text-[10px] text-rose-600 font-semibold mt-1 flex items-center gap-1">
                         <AlertTriangle className="w-3 h-3 shrink-0" />
@@ -1956,26 +2157,81 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
                   </div>
                 ) : (
                   <div>
-                    <label className="font-semibold text-slate-700 mb-1 flex items-center justify-between">
-                      <span className="flex items-center gap-1.5">
+                    <div className="flex items-center justify-between gap-2 mb-1">
+                      <label className="font-semibold text-slate-700 flex items-center gap-1.5">
                         <Barcode className="w-3.5 h-3.5 text-indigo-600" />
                         <span>Código de Barra</span>
-                      </span>
-                      <span className="text-[10px] text-slate-400 font-normal">Opcional</span>
-                    </label>
-                    <input
-                      type="text"
-                      value={formData.barcode}
-                      onChange={(e) => setFormData({ ...formData, barcode: e.target.value })}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter') e.preventDefault();
-                      }}
-                      placeholder="Ej. 7591234567890 (o lector)"
-                      className="w-full p-2.5 rounded-lg border border-slate-200 bg-slate-50 font-mono text-indigo-950 focus:border-indigo-500 focus:bg-white"
-                    />
+                      </label>
+                      <button
+                        type="button"
+                        onClick={handleGenerateMainBarcode}
+                        className="inline-flex items-center gap-1 text-[10px] font-bold text-indigo-800 hover:text-indigo-950 bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 px-2 py-0.5 rounded-md cursor-pointer transition-colors"
+                        title="Generar código de barra EAN-13 único"
+                      >
+                        <Barcode className="w-3 h-3 shrink-0" />
+                        <span>Generar Barra</span>
+                      </button>
+                    </div>
+                    <div className="relative flex items-center">
+                      <input
+                        type="text"
+                        value={formData.barcode}
+                        onChange={(e) => setFormData({ ...formData, barcode: e.target.value })}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') e.preventDefault();
+                        }}
+                        placeholder="Ej. 2000000000015 (o lector)"
+                        className={`w-full p-2.5 ${formData.barcode.trim() ? 'pr-9' : ''} rounded-lg border border-slate-200 bg-slate-50 font-mono text-indigo-950 focus:border-indigo-500 focus:bg-white`}
+                      />
+                      {formData.barcode.trim() && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            copyCodeValue(formData.barcode, 'main-barcode', 'Código de barra')
+                          }
+                          className="absolute right-2 p-1 rounded-md text-slate-500 hover:text-slate-900 hover:bg-slate-200/70 cursor-pointer"
+                          title="Copiar código de barra"
+                        >
+                          {copiedCodeKey === 'main-barcode' ? (
+                            <Check className="w-3.5 h-3.5 text-emerald-600" />
+                          ) : (
+                            <Copy className="w-3.5 h-3.5" />
+                          )}
+                        </button>
+                      )}
+                    </div>
                   </div>
                 )}
               </div>
+
+              {!formData.hasVariants && (
+                <div className="space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-[11px] text-slate-500">
+                      {formData.name.trim() || formData.description.trim()
+                        ? 'Puedes generar un SKU corto según la descripción y un código EAN-13 estándar.'
+                        : 'Escribe primero el nombre o descripción del artículo para un SKU más preciso.'}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={handleGenerateMainBoth}
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-slate-800 text-[11px] font-bold cursor-pointer shrink-0 transition-colors"
+                    >
+                      <Sparkles className="w-3 h-3 text-amber-600 shrink-0" />
+                      <span>Generar SKU y Barra</span>
+                    </button>
+                  </div>
+
+                  {isValidEan13(formData.barcode) && (
+                    <BarcodePreview
+                      code={formData.barcode}
+                      label={formData.name}
+                      sku={formData.sku}
+                      onCopied={(msg) => showToast(`✓ ${msg}`)}
+                    />
+                  )}
+                </div>
+              )}
 
               {/* Categorías del Artículo (Selección múltiple + crear/editar) */}
               <div className="rounded-xl border border-indigo-200/90 bg-indigo-50/40 p-3.5 space-y-2.5">
@@ -3586,6 +3842,15 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
                               <Plus className="w-3 h-3" />
                               <span>Agregar otra medida / variante</span>
                             </button>
+                            <button
+                              type="button"
+                              onClick={handleGenerateMissingVariantCodes}
+                              className="px-2 py-0.5 rounded-md bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 text-indigo-900 font-bold inline-flex items-center gap-1 cursor-pointer"
+                              title="Generar SKU corto y código de barra EAN-13 para las variantes vacías"
+                            >
+                              <Sparkles className="w-3 h-3 shrink-0" />
+                              <span>Generar códigos faltantes</span>
+                            </button>
                           </div>
                           {formData.tracksInventory && (
                             <span className="font-mono font-bold text-emerald-700 tabular-nums">
@@ -3893,29 +4158,62 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
                                 {/* SKU y Código de barra individuales de esta variante */}
                                 <div className="grid grid-cols-12 gap-2 items-start">
                                   <div className="col-span-12 sm:col-span-6">
-                                    <label className="block text-[9px] font-bold uppercase text-slate-500 mb-0.5">
-                                      SKU de esta variante
-                                    </label>
-                                    <input
-                                      type="text"
-                                      value={variant.sku || ''}
-                                      onChange={(e) => {
-                                        const val = e.target.value;
-                                        setFormData((prev) => ({
-                                          ...prev,
-                                          variants: prev.variants.map((it, i) =>
-                                            i === vIdx ? { ...it, sku: val } : it
-                                          ),
-                                        }));
-                                        if (formError) setFormError(null);
-                                      }}
-                                      placeholder="Ej. PIS-B150-025"
-                                      className={`w-full px-2 py-1.5 rounded-lg border text-xs font-mono font-semibold ${
-                                        skuConflict
-                                          ? 'border-rose-400 bg-rose-50 text-rose-900'
-                                          : 'border-slate-200 bg-white text-slate-900'
-                                      }`}
-                                    />
+                                    <div className="flex items-center justify-between gap-1 mb-0.5">
+                                      <label className="block text-[9px] font-bold uppercase text-slate-500">
+                                        SKU de esta variante
+                                      </label>
+                                      <button
+                                        type="button"
+                                        onClick={() => handleGenerateVariantSku(vIdx)}
+                                        className="text-[9px] font-bold text-amber-800 hover:text-amber-950 inline-flex items-center gap-0.5 cursor-pointer"
+                                        title="Generar SKU corto para esta variante"
+                                      >
+                                        <Sparkles className="w-2.5 h-2.5 shrink-0" />
+                                        <span>Generar</span>
+                                      </button>
+                                    </div>
+                                    <div className="relative flex items-center">
+                                      <input
+                                        type="text"
+                                        value={variant.sku || ''}
+                                        onChange={(e) => {
+                                          const val = e.target.value;
+                                          setFormData((prev) => ({
+                                            ...prev,
+                                            variants: prev.variants.map((it, i) =>
+                                              i === vIdx ? { ...it, sku: val } : it
+                                            ),
+                                          }));
+                                          if (formError) setFormError(null);
+                                        }}
+                                        placeholder="Ej. PIS-B15-025"
+                                        className={`w-full px-2 py-1.5 ${(variant.sku || '').trim() ? 'pr-7' : ''} rounded-lg border text-xs font-mono font-semibold ${
+                                          skuConflict
+                                            ? 'border-rose-400 bg-rose-50 text-rose-900'
+                                            : 'border-slate-200 bg-white text-slate-900'
+                                        }`}
+                                      />
+                                      {(variant.sku || '').trim() && (
+                                        <button
+                                          type="button"
+                                          onClick={() =>
+                                            copyCodeValue(
+                                              variant.sku || '',
+                                              `var-sku-${variant.id || vIdx}`,
+                                              'SKU'
+                                            )
+                                          }
+                                          className="absolute right-1.5 p-0.5 rounded text-slate-400 hover:text-slate-900 cursor-pointer"
+                                          title="Copiar SKU"
+                                        >
+                                          {copiedCodeKey === `var-sku-${variant.id || vIdx}` ? (
+                                            <Check className="w-3 h-3 text-emerald-600" />
+                                          ) : (
+                                            <Copy className="w-3 h-3" />
+                                          )}
+                                        </button>
+                                      )}
+                                    </div>
                                     {skuConflict && (
                                       <p className="text-[10px] text-rose-600 font-semibold mt-0.5 leading-tight">
                                         {skuConflict}
@@ -3924,39 +4222,104 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
                                   </div>
 
                                   <div className="col-span-12 sm:col-span-6">
-                                    <label className="text-[9px] font-bold uppercase text-slate-500 mb-0.5 flex items-center gap-1">
-                                      <Barcode className="w-3 h-3 text-indigo-500 shrink-0" />
-                                      <span>Código de barra (opc.)</span>
-                                    </label>
-                                    <input
-                                      type="text"
-                                      value={variant.barcode || ''}
-                                      onChange={(e) => {
-                                        const val = e.target.value;
-                                        setFormData((prev) => ({
-                                          ...prev,
-                                          variants: prev.variants.map((it, i) =>
-                                            i === vIdx ? { ...it, barcode: val } : it
-                                          ),
-                                        }));
-                                        if (formError) setFormError(null);
-                                      }}
-                                      onKeyDown={(e) => {
-                                        if (e.key === 'Enter') e.preventDefault();
-                                      }}
-                                      placeholder="Ej. 7591234567890 (o lector)"
-                                      className={`w-full px-2 py-1.5 rounded-lg border text-xs font-mono font-semibold ${
-                                        barcodeConflict
-                                          ? 'border-rose-400 bg-rose-50 text-rose-900'
-                                          : 'border-slate-200 bg-white text-indigo-950 focus:border-indigo-500'
-                                      }`}
-                                    />
+                                    <div className="flex items-center justify-between gap-1 mb-0.5">
+                                      <label className="text-[9px] font-bold uppercase text-slate-500 flex items-center gap-1">
+                                        <Barcode className="w-3 h-3 text-indigo-500 shrink-0" />
+                                        <span>Código de barra (opc.)</span>
+                                      </label>
+                                      <div className="flex items-center gap-1.5">
+                                        {isValidEan13(variant.barcode) && (
+                                          <button
+                                            type="button"
+                                            onClick={() =>
+                                              setExpandedVariantBarcodeId((prev) =>
+                                                prev === (variant.id || String(vIdx))
+                                                  ? null
+                                                  : variant.id || String(vIdx)
+                                              )
+                                            }
+                                            className="text-[9px] font-bold text-emerald-700 hover:text-emerald-900 cursor-pointer"
+                                          >
+                                            {expandedVariantBarcodeId === (variant.id || String(vIdx))
+                                              ? 'Ocultar'
+                                              : 'Ver'}
+                                          </button>
+                                        )}
+                                        <button
+                                          type="button"
+                                          onClick={() => handleGenerateVariantBarcode(vIdx)}
+                                          className="text-[9px] font-bold text-indigo-700 hover:text-indigo-950 inline-flex items-center gap-0.5 cursor-pointer"
+                                          title="Generar código EAN-13 único"
+                                        >
+                                          <Barcode className="w-2.5 h-2.5 shrink-0" />
+                                          <span>Generar</span>
+                                        </button>
+                                      </div>
+                                    </div>
+                                    <div className="relative flex items-center">
+                                      <input
+                                        type="text"
+                                        value={variant.barcode || ''}
+                                        onChange={(e) => {
+                                          const val = e.target.value;
+                                          setFormData((prev) => ({
+                                            ...prev,
+                                            variants: prev.variants.map((it, i) =>
+                                              i === vIdx ? { ...it, barcode: val } : it
+                                            ),
+                                          }));
+                                          if (formError) setFormError(null);
+                                        }}
+                                        onKeyDown={(e) => {
+                                          if (e.key === 'Enter') e.preventDefault();
+                                        }}
+                                        placeholder="Ej. 2000000000015 (o lector)"
+                                        className={`w-full px-2 py-1.5 ${(variant.barcode || '').trim() ? 'pr-7' : ''} rounded-lg border text-xs font-mono font-semibold ${
+                                          barcodeConflict
+                                            ? 'border-rose-400 bg-rose-50 text-rose-900'
+                                            : 'border-slate-200 bg-white text-indigo-950 focus:border-indigo-500'
+                                        }`}
+                                      />
+                                      {(variant.barcode || '').trim() && (
+                                        <button
+                                          type="button"
+                                          onClick={() =>
+                                            copyCodeValue(
+                                              variant.barcode || '',
+                                              `var-bar-${variant.id || vIdx}`,
+                                              'Código de barra'
+                                            )
+                                          }
+                                          className="absolute right-1.5 p-0.5 rounded text-slate-400 hover:text-slate-900 cursor-pointer"
+                                          title="Copiar código de barra"
+                                        >
+                                          {copiedCodeKey === `var-bar-${variant.id || vIdx}` ? (
+                                            <Check className="w-3 h-3 text-emerald-600" />
+                                          ) : (
+                                            <Copy className="w-3 h-3" />
+                                          )}
+                                        </button>
+                                      )}
+                                    </div>
                                     {barcodeConflict && (
                                       <p className="text-[10px] text-rose-600 font-semibold mt-0.5 leading-tight">
                                         {barcodeConflict}
                                       </p>
                                     )}
                                   </div>
+
+                                  {isValidEan13(variant.barcode) &&
+                                    expandedVariantBarcodeId === (variant.id || String(vIdx)) && (
+                                      <div className="col-span-12">
+                                        <BarcodePreview
+                                          code={variant.barcode || ''}
+                                          label={`${formData.name}${formatProductVariantLabel(variant) ? ` · ${formatProductVariantLabel(variant)}` : ''}`}
+                                          sku={variant.sku}
+                                          compact
+                                          onCopied={(msg) => showToast(`✓ ${msg}`)}
+                                        />
+                                      </div>
+                                    )}
                                 </div>
 
                                 {/* Costo y Precios individuales de esta variante */}

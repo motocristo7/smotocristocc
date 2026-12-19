@@ -4,6 +4,8 @@ import {
   DEFAULT_EXPENSE_CATEGORIES,
   DEFAULT_INCOME_CATEGORIES,
   DebtPriority,
+  ExpensePaymentCurrency,
+  ExpensePaymentMethod,
   TreasuryAccount,
   TreasuryAccountGroup,
   TreasuryCommitment,
@@ -58,6 +60,8 @@ import {
   ArrowLeftRight,
   Repeat,
   DollarSign,
+  Smartphone,
+  CreditCard,
 } from 'lucide-react';
 
 const WEEKDAY_OPTIONS: Array<{ day: number; short: string; full: string; plural: string }> = [
@@ -538,6 +542,12 @@ export const TreasuryFinanceView: React.FC = () => {
   const [movIsSalaryAdvance, setMovIsSalaryAdvance] = useState(false);
   const [movLinkedCommitmentId, setMovLinkedCommitmentId] = useState('');
   const [movCreditPersonalAccountId, setMovCreditPersonalAccountId] = useState('');
+  const [movPaymentKey, setMovPaymentKey] = useState<
+    'PAGO_MOVIL' | 'TRANSFERENCIA' | 'TARJETA' | 'EFECTIVO_USD' | 'EFECTIVO_BS' | 'USDT'
+  >('EFECTIVO_USD');
+  const [movIncludeBankCommission, setMovIncludeBankCommission] = useState(true);
+  const [movBankCommissionMode, setMovBankCommissionMode] = useState<'PERCENT' | 'AMOUNT'>('PERCENT');
+  const [movBankCommissionInput, setMovBankCommissionInput] = useState('0.3');
   const [movError, setMovError] = useState('');
   const [showInlineNewMovCat, setShowInlineNewMovCat] = useState(false);
   const [inlineNewMovCatName, setInlineNewMovCatName] = useState('');
@@ -1707,6 +1717,25 @@ export const TreasuryFinanceView: React.FC = () => {
     setMovType(defaultType);
     setMovAccountId(firstAcc?.id || '');
     setMovInputCurrency(firstAcc?.currency || 'USD');
+    const inferredKey:
+      | 'PAGO_MOVIL'
+      | 'TRANSFERENCIA'
+      | 'TARJETA'
+      | 'EFECTIVO_USD'
+      | 'EFECTIVO_BS'
+      | 'USDT' = !firstAcc
+      ? 'EFECTIVO_USD'
+      : firstAcc.currency === 'USDT' || firstAcc.group === 'BILLETERA_DIVISAS'
+        ? 'USDT'
+        : firstAcc.currency === 'BS' && firstAcc.group === 'EFECTIVO'
+          ? 'EFECTIVO_BS'
+          : firstAcc.currency === 'BS'
+            ? 'PAGO_MOVIL'
+            : 'EFECTIVO_USD';
+    setMovPaymentKey(inferredKey);
+    setMovIncludeBankCommission(true);
+    setMovBankCommissionMode('PERCENT');
+    setMovBankCommissionInput('0.3');
     setMovDate(todayStr);
     setMovCategory(
       defaultType === 'INGRESO'
@@ -1836,11 +1865,67 @@ export const TreasuryFinanceView: React.FC = () => {
     }
   };
 
+  const handleSelectMovPaymentMethod = (
+    key: 'PAGO_MOVIL' | 'TRANSFERENCIA' | 'TARJETA' | 'EFECTIVO_USD' | 'EFECTIVO_BS' | 'USDT'
+  ) => {
+    setMovPaymentKey(key);
+    if (key === 'PAGO_MOVIL') {
+      setMovIncludeBankCommission(true);
+      if (!movBankCommissionInput) {
+        setMovBankCommissionMode('PERCENT');
+        setMovBankCommissionInput('0.3');
+      }
+    }
+    if (treasuryAccounts.length === 0) return;
+    let suggested: TreasuryAccount | undefined;
+    if (key === 'PAGO_MOVIL' || key === 'TRANSFERENCIA' || key === 'TARJETA') {
+      suggested =
+        treasuryAccounts.find((a) => a.currency === 'BS' && a.group === 'BANCO_NACIONAL') ||
+        treasuryAccounts.find((a) => a.currency === 'BS');
+      setMovInputCurrency('BS');
+    } else if (key === 'EFECTIVO_USD') {
+      suggested =
+        treasuryAccounts.find((a) => a.currency === 'USD' && a.group === 'EFECTIVO') ||
+        treasuryAccounts.find((a) => a.currency === 'USD');
+      setMovInputCurrency('USD');
+    } else if (key === 'EFECTIVO_BS') {
+      suggested =
+        treasuryAccounts.find((a) => a.currency === 'BS' && a.group === 'EFECTIVO') ||
+        treasuryAccounts.find((a) => a.currency === 'BS');
+      setMovInputCurrency('BS');
+    } else {
+      suggested =
+        treasuryAccounts.find((a) => a.currency === 'USDT') ||
+        treasuryAccounts.find((a) => a.group === 'BILLETERA_DIVISAS') ||
+        treasuryAccounts.find((a) => a.currency === 'USD');
+      setMovInputCurrency('USDT');
+    }
+    if (suggested) {
+      setMovAccountId(suggested.id);
+    }
+  };
+
   const handleMovementAccountChange = (newAccId: string) => {
     setMovAccountId(newAccId);
     const acc = treasuryAccounts.find((a) => a.id === newAccId);
     if (acc) {
       setMovInputCurrency(acc.currency);
+      if (movType === 'GASTO') {
+        if (acc.currency === 'BS' && acc.group === 'EFECTIVO') {
+          setMovPaymentKey('EFECTIVO_BS');
+        } else if (
+          acc.currency === 'BS' &&
+          movPaymentKey !== 'PAGO_MOVIL' &&
+          movPaymentKey !== 'TRANSFERENCIA' &&
+          movPaymentKey !== 'TARJETA'
+        ) {
+          setMovPaymentKey('PAGO_MOVIL');
+        } else if (acc.currency === 'USDT' || acc.group === 'BILLETERA_DIVISAS') {
+          setMovPaymentKey('USDT');
+        } else if (acc.currency === 'USD') {
+          setMovPaymentKey('EFECTIVO_USD');
+        }
+      }
     }
   };
 
@@ -1986,6 +2071,49 @@ export const TreasuryFinanceView: React.FC = () => {
       return;
     }
 
+    const movPayMeta: {
+      paymentCurrencyType: ExpensePaymentCurrency;
+      paymentMethod: ExpensePaymentMethod;
+      bsPaymentChannel?: 'PAGO_MOVIL' | 'TRANSFERENCIA';
+    } =
+      movPaymentKey === 'PAGO_MOVIL'
+        ? {
+            paymentCurrencyType: 'BS',
+            paymentMethod: 'Pago Móvil',
+            bsPaymentChannel: 'PAGO_MOVIL',
+          }
+        : movPaymentKey === 'TRANSFERENCIA'
+          ? {
+              paymentCurrencyType: 'BS',
+              paymentMethod: 'Transferencia Bancaria Bs',
+              bsPaymentChannel: 'TRANSFERENCIA',
+            }
+          : movPaymentKey === 'TARJETA'
+            ? {
+                paymentCurrencyType: 'PUNTO_VENTA',
+                paymentMethod: 'Punto de Venta (Bs)',
+              }
+            : movPaymentKey === 'EFECTIVO_BS'
+              ? {
+                  paymentCurrencyType: 'EFECTIVO_BS',
+                  paymentMethod: 'Efectivo Bs',
+                }
+              : movPaymentKey === 'USDT'
+                ? {
+                    paymentCurrencyType: 'USDT',
+                    paymentMethod: 'USDT (Binance Pay)',
+                  }
+                : {
+                    paymentCurrencyType: 'EFECTIVO_USD',
+                    paymentMethod: 'Efectivo en Dólares ($)',
+                  };
+
+    const shouldDeductMovCommission =
+      movType === 'GASTO' &&
+      movPaymentKey === 'PAGO_MOVIL' &&
+      movIncludeBankCommission &&
+      movBankCommissionPreview.bs > 0;
+
     const res = recordTreasuryMovement({
       date: movDate,
       type: movType,
@@ -2005,6 +2133,23 @@ export const TreasuryFinanceView: React.FC = () => {
         movType === 'GASTO' && movCreditPersonalAccountId
           ? movCreditPersonalAccountId
           : undefined,
+      ...(movType === 'GASTO'
+        ? {
+            paymentCurrencyType: movPayMeta.paymentCurrencyType,
+            paymentMethod: movPayMeta.paymentMethod,
+            bsPaymentChannel: movPayMeta.bsPaymentChannel,
+            bankCommissionPercent: shouldDeductMovCommission
+              ? movBankCommissionPreview.percent
+              : undefined,
+            bankCommissionUSD: shouldDeductMovCommission
+              ? movBankCommissionPreview.usd
+              : undefined,
+            bankCommissionBs: shouldDeductMovCommission
+              ? movBankCommissionPreview.bs
+              : undefined,
+            deductBankCommission: shouldDeductMovCommission,
+          }
+        : {}),
     });
 
     if (res) {
@@ -2015,9 +2160,12 @@ export const TreasuryFinanceView: React.FC = () => {
         movType === 'GASTO' && movCreditPersonalAccountId
           ? ' · Acreditado en tu Cuenta Personal.'
           : '';
+      const commFeedback = res.commissionMovement
+        ? ` · Comisión bancaria Pago Móvil descontada: ${formatBs(res.commissionMovement.amountBs)}.`
+        : '';
       showBanner(
         'success',
-        `${movType === 'INGRESO' ? 'Ingreso' : 'Gasto'} registrado (${res.movement.movementNumber}). Saldo actualizado en ${res.account.name}.${advanceFeedback}${personalFeedback}`
+        `${movType === 'INGRESO' ? 'Ingreso' : 'Gasto'} registrado (${res.movement.movementNumber}). Saldo actualizado en ${res.account.name}.${commFeedback}${advanceFeedback}${personalFeedback}`
       );
       setIsMovementModalOpen(false);
     } else {
@@ -2033,6 +2181,38 @@ export const TreasuryFinanceView: React.FC = () => {
     }
     return Math.round(val * 100) / 100;
   }, [movAmountInput, movInputCurrency, bcvRate]);
+
+  const movBankCommissionPreview = useMemo(() => {
+    if (movType !== 'GASTO' || movPaymentKey !== 'PAGO_MOVIL' || !movIncludeBankCommission) {
+      return { percent: undefined as number | undefined, bs: 0, usd: 0, totalBs: 0 };
+    }
+    const amt = parseFloat(movAmountInput || '0');
+    if (isNaN(amt) || amt <= 0) {
+      return { percent: undefined as number | undefined, bs: 0, usd: 0, totalBs: 0 };
+    }
+    const baseBs = movInputCurrency === 'BS' ? amt : amt * bcvRate;
+    const raw = parseFloat(movBankCommissionInput || '0');
+    if (isNaN(raw) || raw <= 0 || baseBs <= 0) {
+      return { percent: undefined as number | undefined, bs: 0, usd: 0, totalBs: baseBs };
+    }
+    if (movBankCommissionMode === 'PERCENT') {
+      const bs = Math.round(baseBs * (raw / 100) * 100) / 100;
+      const usd = Math.round((bs / bcvRate) * 100) / 100;
+      return { percent: raw, bs, usd, totalBs: Math.round((baseBs + bs) * 100) / 100 };
+    }
+    const bs = Math.round(raw * 100) / 100;
+    const usd = Math.round((bs / bcvRate) * 100) / 100;
+    return { percent: undefined as number | undefined, bs, usd, totalBs: Math.round((baseBs + bs) * 100) / 100 };
+  }, [
+    movType,
+    movPaymentKey,
+    movIncludeBankCommission,
+    movBankCommissionMode,
+    movBankCommissionInput,
+    movAmountInput,
+    movInputCurrency,
+    bcvRate,
+  ]);
 
   // Sorted accounts for USDT purchase selectors
   const usdtWalletAccounts = useMemo(
@@ -5719,6 +5899,48 @@ export const TreasuryFinanceView: React.FC = () => {
                 </>
               ) : (
                 <>
+                  {movType === 'GASTO' && (
+                    <div className="space-y-2">
+                      <label className="block font-semibold text-slate-700">
+                        ¿Cómo se pagó el gasto? *
+                      </label>
+                      <div className="grid grid-cols-2 sm:grid-cols-3 gap-1.5">
+                        {(
+                          [
+                            { key: 'PAGO_MOVIL', label: 'Pago Móvil', icon: Smartphone },
+                            { key: 'TRANSFERENCIA', label: 'Transferencia', icon: Landmark },
+                            { key: 'TARJETA', label: 'Tarjeta', icon: CreditCard },
+                            { key: 'EFECTIVO_USD', label: 'Efectivo Dólares', icon: DollarSign },
+                            { key: 'EFECTIVO_BS', label: 'Efectivo Bs', icon: Banknote },
+                            { key: 'USDT', label: 'USDT', icon: Coins },
+                          ] as const
+                        ).map((opt) => {
+                          const Icon = opt.icon;
+                          const active = movPaymentKey === opt.key;
+                          return (
+                            <button
+                              key={opt.key}
+                              type="button"
+                              onClick={() => handleSelectMovPaymentMethod(opt.key)}
+                              className={`px-2.5 py-2 rounded-xl border text-xs font-bold flex items-center gap-1.5 transition-colors cursor-pointer ${
+                                active
+                                  ? 'bg-slate-900 text-white border-slate-900'
+                                  : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+                              }`}
+                            >
+                              <Icon
+                                className={`w-3.5 h-3.5 shrink-0 ${
+                                  active ? 'text-amber-400' : 'text-slate-500'
+                                }`}
+                              />
+                              <span className="truncate">{opt.label}</span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                     <div>
                       <label className="block font-semibold text-slate-700 mb-1">
@@ -5868,6 +6090,133 @@ export const TreasuryFinanceView: React.FC = () => {
                       )}
                     </div>
                   </div>
+
+                  {movType === 'GASTO' && movPaymentKey === 'PAGO_MOVIL' && (
+                    <div className="rounded-xl border border-amber-200 bg-amber-50/70 p-3 space-y-2.5">
+                      <label className="flex items-start gap-2.5 cursor-pointer select-none">
+                        <input
+                          type="checkbox"
+                          checked={movIncludeBankCommission}
+                          onChange={(e) => {
+                            const checked = e.target.checked;
+                            setMovIncludeBankCommission(checked);
+                            if (checked && !movBankCommissionInput) {
+                              setMovBankCommissionMode('PERCENT');
+                              setMovBankCommissionInput('0.3');
+                            }
+                          }}
+                          className="mt-0.5 w-4 h-4 rounded border-amber-400 text-amber-600 focus:ring-amber-500 cursor-pointer"
+                        />
+                        <div className="min-w-0">
+                          <span className="block font-bold text-amber-950 text-xs">
+                            Descontar también la comisión del banco (Pago Móvil)
+                          </span>
+                          <span className="block text-[10px] text-amber-800/90 mt-0.5">
+                            Se debitará de la misma cuenta bancaria como un movimiento vinculado de Comisión Bancaria.
+                          </span>
+                        </div>
+                      </label>
+
+                      {movIncludeBankCommission && (
+                        <div className="space-y-2 pt-1 border-t border-amber-200/80">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div className="flex flex-wrap items-center gap-1">
+                              {['0.3', '0.5', '1', '1.5'].map((pct) => (
+                                <button
+                                  key={pct}
+                                  type="button"
+                                  onClick={() => {
+                                    setMovBankCommissionMode('PERCENT');
+                                    setMovBankCommissionInput(pct);
+                                  }}
+                                  className={`px-2 py-1 rounded-md text-[10px] font-bold border transition-colors cursor-pointer font-mono ${
+                                    movBankCommissionMode === 'PERCENT' &&
+                                    movBankCommissionInput === pct
+                                      ? 'bg-amber-500 text-slate-950 border-amber-500'
+                                      : 'bg-white text-amber-900 border-amber-200 hover:bg-amber-100/70'
+                                  }`}
+                                >
+                                  {pct}%
+                                </button>
+                              ))}
+                            </div>
+
+                            <div className="flex items-center gap-1 p-0.5 rounded-lg bg-white border border-amber-200">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setMovBankCommissionMode('PERCENT');
+                                  setMovBankCommissionInput('0.3');
+                                }}
+                                className={`px-2 py-1 rounded-md text-[10px] font-bold cursor-pointer transition-colors ${
+                                  movBankCommissionMode === 'PERCENT'
+                                    ? 'bg-amber-500 text-slate-950'
+                                    : 'text-slate-600 hover:text-slate-900'
+                                }`}
+                              >
+                                Porcentaje (%)
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setMovBankCommissionMode('AMOUNT');
+                                  setMovBankCommissionInput('');
+                                }}
+                                className={`px-2 py-1 rounded-md text-[10px] font-bold cursor-pointer transition-colors ${
+                                  movBankCommissionMode === 'AMOUNT'
+                                    ? 'bg-amber-500 text-slate-950'
+                                    : 'text-slate-600 hover:text-slate-900'
+                                }`}
+                              >
+                                Monto (Bs.)
+                              </button>
+                            </div>
+                          </div>
+
+                          <div className="relative">
+                            <input
+                              type="number"
+                              step="any"
+                              min="0"
+                              value={movBankCommissionInput}
+                              onChange={(e) => setMovBankCommissionInput(e.target.value)}
+                              placeholder={
+                                movBankCommissionMode === 'PERCENT'
+                                  ? 'Ej: 0.3 (0.3% interbancario)'
+                                  : 'Ej: 285.00 Bs.'
+                              }
+                              className="w-full pl-3 pr-12 py-2 rounded-xl border border-amber-300 bg-white font-mono text-xs font-bold text-slate-900 focus:outline-none focus:ring-2 focus:ring-amber-500/30"
+                            />
+                            <span className="absolute right-3 top-1/2 -translate-y-1/2 text-[11px] font-mono font-bold text-amber-700">
+                              {movBankCommissionMode === 'PERCENT' ? '%' : 'Bs.'}
+                            </span>
+                          </div>
+
+                          {movBankCommissionPreview.bs > 0 ? (
+                            <p className="text-[10px] font-mono font-semibold text-amber-950 flex flex-wrap items-center justify-between gap-1">
+                              <span>
+                                Comisión a descontar:{' '}
+                                <strong className="text-rose-700">
+                                  {formatBs(movBankCommissionPreview.bs)}
+                                </strong>{' '}
+                                <span className="text-amber-800/80">
+                                  ({formatUSD(movBankCommissionPreview.usd)})
+                                </span>
+                              </span>
+                              <span>
+                                Total a debitar:{' '}
+                                <strong>{formatBs(movBankCommissionPreview.totalBs)}</strong>
+                              </span>
+                            </p>
+                          ) : (
+                            <p className="text-[10px] text-amber-800/90">
+                              Ingresa el monto del gasto arriba para calcular la comisión automáticamente.
+                            </p>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  )}
 
                   {movType === 'GASTO' && (() => {
                     const selectedCmt = treasuryCommitments.find(

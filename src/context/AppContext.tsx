@@ -797,7 +797,13 @@ interface AppContextType {
     bcvRate?: number;
     paymentCurrencyType: ExpensePaymentCurrency;
     paymentMethod: ExpensePaymentMethod;
+    bsPaymentChannel?: 'PAGO_MOVIL' | 'TRANSFERENCIA';
     cardBank?: string;
+    bankCommissionPercent?: number;
+    bankCommissionUSD?: number;
+    bankCommissionBs?: number;
+    bankCommissionMovementId?: string;
+    deductBankCommission?: boolean;
     reference?: string;
     notes?: string;
     treasuryAccountId?: string;
@@ -901,10 +907,19 @@ interface AppContextType {
     isSalaryAdvance?: boolean;
     linkedCommitmentId?: string;
     creditPersonalAccountId?: string;
+    paymentCurrencyType?: ExpensePaymentCurrency;
+    paymentMethod?: ExpensePaymentMethod;
+    bsPaymentChannel?: 'PAGO_MOVIL' | 'TRANSFERENCIA';
+    cardBank?: string;
+    bankCommissionPercent?: number;
+    bankCommissionUSD?: number;
+    bankCommissionBs?: number;
+    deductBankCommission?: boolean;
   }) => {
     movement: TreasuryMovement;
     account: TreasuryAccount;
     expense?: BusinessExpense;
+    commissionMovement?: TreasuryMovement;
     updatedCommitment?: TreasuryCommitment;
   } | null;
   recordUsdtPurchase: (data: {
@@ -15578,6 +15593,33 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
       expenseData.paymentCurrencyType === 'PUNTO_VENTA' && expenseData.cardBank?.trim()
         ? expenseData.cardBank.trim()
         : undefined;
+    const cleanBsChannel =
+      expenseData.paymentCurrencyType === 'BS' ? expenseData.bsPaymentChannel : undefined;
+    const isPagoMovilChannel = cleanBsChannel === 'PAGO_MOVIL';
+    const cleanCommPct =
+      isPagoMovilChannel && Number(expenseData.bankCommissionPercent) > 0
+        ? Math.round(Number(expenseData.bankCommissionPercent) * 1000) / 1000
+        : undefined;
+    let cleanCommBs =
+      isPagoMovilChannel && Number(expenseData.bankCommissionBs) > 0
+        ? Math.round(Number(expenseData.bankCommissionBs) * 100) / 100
+        : undefined;
+    let cleanCommUSD =
+      isPagoMovilChannel && Number(expenseData.bankCommissionUSD) > 0
+        ? Math.round(Number(expenseData.bankCommissionUSD) * 100) / 100
+        : undefined;
+    if (isPagoMovilChannel) {
+      if ((cleanCommBs === undefined || cleanCommBs <= 0) && cleanCommUSD && cleanCommUSD > 0) {
+        cleanCommBs = Math.round(cleanCommUSD * activeRate * 100) / 100;
+      } else if (
+        (cleanCommUSD === undefined || cleanCommUSD <= 0) &&
+        cleanCommBs &&
+        cleanCommBs > 0
+      ) {
+        cleanCommUSD = Math.round((cleanCommBs / activeRate) * 100) / 100;
+      }
+    }
+    let linkedCommissionMovementId = expenseData.bankCommissionMovementId;
 
     const shouldDeduct = !expenseData.skipTreasuryDeduction && expenseData.deductFromTreasury !== false;
     if (shouldDeduct && amountUSD > 0) {
@@ -15588,17 +15630,25 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
       );
       if (targetAccount) {
         const nativeDelta = targetAccount.currency === 'BS' ? -amountBs : -amountUSD;
-        applyAccountDelta(targetAccount, -amountUSD, activeRate, nativeDelta);
+        let updatedTargetAcc = applyAccountDelta(targetAccount, -amountUSD, activeRate, nativeDelta);
 
         const cardNoteSuffix = cleanCardBank ? ` · Punto de Venta (Tarjeta ${cleanCardBank})` : '';
+        const channelNoteSuffix =
+          cleanBsChannel === 'PAGO_MOVIL'
+            ? ' · Pago Móvil'
+            : cleanBsChannel === 'TRANSFERENCIA'
+            ? ' · Transferencia'
+            : '';
         const advanceNoteSuffix =
           isSalaryAdvance && linkedCommitmentTitle
             ? ` · Vale descontado de: ${linkedCommitmentTitle}`
             : '';
 
+        const mainMovId = `mov-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+        const mainMovNumber = nextMovementNumber();
         const newMovement: TreasuryMovement = {
-          id: `mov-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-          movementNumber: nextMovementNumber(),
+          id: mainMovId,
+          movementNumber: mainMovNumber,
           date: expenseDate,
           type: 'GASTO',
           accountId: targetAccount.id,
@@ -15619,13 +15669,54 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
                 ? `Gasto ${expenseNumber} · Pagado a: ${expenseData.beneficiary.trim()}`
                 : `Gasto del negocio ${expenseNumber}`)) +
             cardNoteSuffix +
+            channelNoteSuffix +
             advanceNoteSuffix,
           createdAt: now,
           updatedAt: now,
         };
 
-        pendingSyncTreasuryMovementIdsRef.current.add(newMovement.id);
-        const nextMovements = [newMovement, ...treasuryMovementsRef.current].sort(
+        const createdMovs: TreasuryMovement[] = [newMovement];
+
+        const shouldDeductCommission =
+          isPagoMovilChannel &&
+          expenseData.deductBankCommission !== false &&
+          ((cleanCommBs || 0) > 0 || (cleanCommUSD || 0) > 0);
+
+        if (shouldDeductCommission) {
+          const commBsVal = Math.round((cleanCommBs || (cleanCommUSD || 0) * activeRate) * 100) / 100;
+          const commUsdVal = Math.round((cleanCommUSD || commBsVal / activeRate) * 100) / 100;
+          const commNativeDelta = updatedTargetAcc.currency === 'BS' ? -commBsVal : -commUsdVal;
+          updatedTargetAcc = applyAccountDelta(updatedTargetAcc, -commUsdVal, activeRate, commNativeDelta);
+          const commMovId = `mov-comm-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+          const pctLabel = cleanCommPct ? `${cleanCommPct}% · ` : '';
+          const commissionMovement: TreasuryMovement = {
+            id: commMovId,
+            movementNumber: nextMovementNumber(),
+            date: expenseDate,
+            type: 'GASTO',
+            accountId: updatedTargetAcc.id,
+            accountName: updatedTargetAcc.name,
+            accountGroup: updatedTargetAcc.group,
+            category: 'Comisión Bancaria',
+            description: `Comisión bancaria Pago Móvil por gasto: ${expenseData.description.trim()} (${pctLabel}Bs. ${commBsVal.toFixed(2)})`,
+            amountUSD: commUsdVal,
+            bcvRate: activeRate,
+            amountBs: commBsVal,
+            reference: expenseData.reference?.trim() || undefined,
+            expenseId,
+            linkedMovementId: mainMovId,
+            notes: `Comisión asociada a ${expenseNumber} (${mainMovNumber})`,
+            createdAt: now,
+            updatedAt: now,
+          };
+          createdMovs.push(commissionMovement);
+          linkedCommissionMovementId = commMovId;
+          cleanCommBs = commBsVal;
+          cleanCommUSD = commUsdVal;
+        }
+
+        createdMovs.forEach((m) => pendingSyncTreasuryMovementIdsRef.current.add(m.id));
+        const nextMovements = [...createdMovs, ...treasuryMovementsRef.current].sort(
           (a, b) =>
             (b.date || b.createdAt || '').localeCompare(a.date || a.createdAt || '') ||
             (b.createdAt || '').localeCompare(a.createdAt || '')
@@ -15635,9 +15726,11 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
         try {
           safeSetStorageItem(STORAGE_KEYS.TREASURY_MOVEMENTS, JSON.stringify(nextMovements));
         } catch {}
-        syncTreasuryMovementToFirestore(newMovement)
-          .then(() => pendingSyncTreasuryMovementIdsRef.current.delete(newMovement.id))
-          .catch(() => {});
+        createdMovs.forEach((m) => {
+          syncTreasuryMovementToFirestore(m)
+            .then(() => pendingSyncTreasuryMovementIdsRef.current.delete(m.id))
+            .catch(() => {});
+        });
 
         linkedAccountId = targetAccount.id;
         linkedAccountName = targetAccount.name;
@@ -15658,7 +15751,12 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
       amountBs,
       paymentCurrencyType: expenseData.paymentCurrencyType,
       paymentMethod: expenseData.paymentMethod,
+      bsPaymentChannel: cleanBsChannel,
       cardBank: cleanCardBank,
+      bankCommissionPercent: cleanCommPct,
+      bankCommissionUSD: cleanCommUSD,
+      bankCommissionBs: cleanCommBs,
+      bankCommissionMovementId: linkedCommissionMovementId,
       reference: expenseData.reference?.trim() || undefined,
       notes: expenseData.notes?.trim() || undefined,
       treasuryAccountId: linkedAccountId,
@@ -16008,11 +16106,24 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
     const linkedMovement =
       (existing?.treasuryMovementId
         ? treasuryMovementsRef.current.find((m) => m.id === existing.treasuryMovementId)
-        : undefined) || treasuryMovementsRef.current.find((m) => m.expenseId === id);
+        : undefined) ||
+      treasuryMovementsRef.current.find(
+        (m) => m.expenseId === id && m.id !== existing?.bankCommissionMovementId
+      );
 
     // Revert deducted liquidity in Treasury & remove linked movement
     if (linkedMovement) {
       deleteTreasuryMovement(linkedMovement.id, true);
+    }
+
+    // Revert & remove linked bank commission movement if one was deducted for Pago Móvil
+    if (existing?.bankCommissionMovementId) {
+      const commMov = treasuryMovementsRef.current.find(
+        (m) => m.id === existing.bankCommissionMovementId
+      );
+      if (commMov) {
+        deleteTreasuryMovement(commMov.id, true);
+      }
     }
 
     recordDeleted('expenses', [id]);
@@ -17377,12 +17488,45 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
           ? sign * Math.round(rawInput * 100) / 100
           : undefined;
 
-    const updatedAccount = applyAccountDelta(account, sign * amountUSD, rate, explicitNativeDelta);
+    let updatedAccount = applyAccountDelta(account, sign * amountUSD, rate, explicitNativeDelta);
 
     const now = new Date().toISOString();
     const movDate = data.date || now.split('T')[0];
 
     const movementId = `mov-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    const mainMovementNumber = nextMovementNumber();
+
+    // Optional automatic bank commission deduction for Pago Móvil expenses
+    const isPagoMovilExpense =
+      data.type === 'GASTO' &&
+      data.bsPaymentChannel === 'PAGO_MOVIL' &&
+      data.deductBankCommission !== false;
+    const rawCommBs =
+      isPagoMovilExpense && Number(data.bankCommissionBs) > 0
+        ? Math.round(Number(data.bankCommissionBs) * 100) / 100
+        : isPagoMovilExpense && Number(data.bankCommissionUSD) > 0
+        ? Math.round(Number(data.bankCommissionUSD) * rate * 100) / 100
+        : 0;
+    const rawCommUSD =
+      isPagoMovilExpense && Number(data.bankCommissionUSD) > 0
+        ? Math.round(Number(data.bankCommissionUSD) * 100) / 100
+        : rawCommBs > 0
+        ? Math.round((rawCommBs / rate) * 100) / 100
+        : 0;
+    const cleanCommPct =
+      isPagoMovilExpense && Number(data.bankCommissionPercent) > 0
+        ? Math.round(Number(data.bankCommissionPercent) * 1000) / 1000
+        : undefined;
+    const commissionMovementId =
+      rawCommBs > 0 || rawCommUSD > 0
+        ? `mov-comm-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`
+        : undefined;
+
+    if (commissionMovementId) {
+      const commNativeDelta =
+        updatedAccount.currency === 'BS' ? -rawCommBs : -rawCommUSD;
+      updatedAccount = applyAccountDelta(updatedAccount, -rawCommUSD, rate, commNativeDelta);
+    }
 
     let updatedCommitment: TreasuryCommitment | undefined;
     let salaryAdvanceCommitmentId: string | undefined;
@@ -17415,8 +17559,15 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
         amountUSD,
         amountBs,
         bcvRate: rate,
-        paymentCurrencyType: mapped.currencyType,
-        paymentMethod: mapped.method,
+        paymentCurrencyType: data.paymentCurrencyType || mapped.currencyType,
+        paymentMethod: data.paymentMethod || mapped.method,
+        bsPaymentChannel: data.bsPaymentChannel,
+        cardBank: data.cardBank,
+        bankCommissionPercent: cleanCommPct,
+        bankCommissionUSD: rawCommUSD > 0 ? rawCommUSD : undefined,
+        bankCommissionBs: rawCommBs > 0 ? rawCommBs : undefined,
+        bankCommissionMovementId: commissionMovementId,
+        deductBankCommission: false,
         reference: data.reference,
         notes: data.notes,
         treasuryAccountId: account.id,
@@ -17431,14 +17582,24 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
       });
     }
 
+    const paymentChannelNote =
+      data.bsPaymentChannel === 'PAGO_MOVIL'
+        ? 'Pago Móvil'
+        : data.bsPaymentChannel === 'TRANSFERENCIA'
+        ? 'Transferencia'
+        : data.paymentMethod && data.type === 'GASTO'
+        ? data.paymentMethod
+        : undefined;
     const advanceNote = salaryAdvanceCommitmentTitle
       ? `Vale descontado de: ${salaryAdvanceCommitmentTitle}`
       : undefined;
-    const combinedNotes = [data.notes?.trim(), advanceNote].filter(Boolean).join(' · ') || undefined;
+    const combinedNotes =
+      [data.notes?.trim(), paymentChannelNote, advanceNote].filter(Boolean).join(' · ') ||
+      undefined;
 
     const newMovement: TreasuryMovement = {
       id: movementId,
-      movementNumber: nextMovementNumber(),
+      movementNumber: mainMovementNumber,
       date: movDate,
       type: data.type,
       accountId: account.id,
@@ -17458,8 +17619,35 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
       updatedAt: now,
     };
 
-    pendingSyncTreasuryMovementIdsRef.current.add(newMovement.id);
-    const nextMovements = [newMovement, ...treasuryMovementsRef.current].sort(
+    const createdMovements: TreasuryMovement[] = [newMovement];
+    let commissionMovement: TreasuryMovement | undefined;
+    if (commissionMovementId) {
+      const pctLabel = cleanCommPct ? `${cleanCommPct}% · ` : '';
+      commissionMovement = {
+        id: commissionMovementId,
+        movementNumber: nextMovementNumber(),
+        date: movDate,
+        type: 'GASTO',
+        accountId: updatedAccount.id,
+        accountName: updatedAccount.name,
+        accountGroup: updatedAccount.group,
+        category: 'Comisión Bancaria',
+        description: `Comisión bancaria Pago Móvil por gasto: ${data.description.trim()} (${pctLabel}Bs. ${rawCommBs.toFixed(2)})`,
+        amountUSD: rawCommUSD,
+        bcvRate: rate,
+        amountBs: rawCommBs,
+        reference: data.reference?.trim() || undefined,
+        expenseId: createdExpense?.id,
+        linkedMovementId: movementId,
+        notes: `Comisión asociada a ${mainMovementNumber}`,
+        createdAt: now,
+        updatedAt: now,
+      };
+      createdMovements.push(commissionMovement);
+    }
+
+    createdMovements.forEach((m) => pendingSyncTreasuryMovementIdsRef.current.add(m.id));
+    const nextMovements = [...createdMovements, ...treasuryMovementsRef.current].sort(
       (a, b) =>
         (b.date || b.createdAt || '').localeCompare(a.date || a.createdAt || '') ||
         (b.createdAt || '').localeCompare(a.createdAt || '')
@@ -17469,9 +17657,11 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
     try {
       safeSetStorageItem(STORAGE_KEYS.TREASURY_MOVEMENTS, JSON.stringify(nextMovements));
     } catch {}
-    syncTreasuryMovementToFirestore(newMovement)
-      .then(() => pendingSyncTreasuryMovementIdsRef.current.delete(newMovement.id))
-      .catch(() => {});
+    createdMovements.forEach((m) => {
+      syncTreasuryMovementToFirestore(m)
+        .then(() => pendingSyncTreasuryMovementIdsRef.current.delete(m.id))
+        .catch(() => {});
+    });
 
     if (data.type === 'GASTO' && data.creditPersonalAccountId && amountUSD > 0) {
       syncBusinessValeToPersonalAccount({
@@ -17494,6 +17684,7 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
       movement: newMovement,
       account: updatedAccount,
       expense: createdExpense,
+      commissionMovement,
       updatedCommitment,
     };
   };

@@ -36,8 +36,18 @@ import {
   UserCheck,
 } from 'lucide-react';
 
+type ExpensePaymentUIKey =
+  | 'PAGO_MOVIL'
+  | 'TRANSFERENCIA'
+  | 'PUNTO_VENTA'
+  | 'EFECTIVO_USD'
+  | 'EFECTIVO_BS'
+  | 'USDT';
+
 interface PaymentOptionConfig {
+  key: ExpensePaymentUIKey;
   type: ExpensePaymentCurrency;
+  bsPaymentChannel?: 'PAGO_MOVIL' | 'TRANSFERENCIA';
   shortLabel: string;
   method: ExpensePaymentMethod;
   helper: string;
@@ -47,30 +57,45 @@ interface PaymentOptionConfig {
 
 const EXPENSE_PAYMENT_OPTIONS: PaymentOptionConfig[] = [
   {
+    key: 'PAGO_MOVIL',
     type: 'BS',
-    shortLabel: 'Bs (Transf. / Pago Móvil)',
-    method: 'Bolívares (Transferencia / Pago Móvil)',
-    helper: 'Transferencia bancaria o Pago Móvil en Bs',
+    bsPaymentChannel: 'PAGO_MOVIL',
+    shortLabel: 'Pago Móvil',
+    method: 'Pago Móvil',
+    helper: 'Pago Móvil en Bs (con comisión bancaria)',
     primaryInput: 'BS',
     icon: Smartphone,
   },
   {
+    key: 'TRANSFERENCIA',
+    type: 'BS',
+    bsPaymentChannel: 'TRANSFERENCIA',
+    shortLabel: 'Transferencia',
+    method: 'Transferencia Bancaria Bs',
+    helper: 'Transferencia bancaria en Bolívares',
+    primaryInput: 'BS',
+    icon: Landmark,
+  },
+  {
+    key: 'PUNTO_VENTA',
     type: 'PUNTO_VENTA',
-    shortLabel: 'Punto de Venta (Tarjeta)',
+    shortLabel: 'Tarjeta (Punto de Venta)',
     method: 'Punto de Venta (Bs)',
     helper: 'Tarjeta de débito / crédito en Bs',
     primaryInput: 'BS',
     icon: CreditCard,
   },
   {
-    type: 'USDT',
-    shortLabel: 'USDT',
-    method: 'USDT (Binance Pay)',
-    helper: 'Cripto / Binance Pay en USDT',
+    key: 'EFECTIVO_USD',
+    type: 'EFECTIVO_USD',
+    shortLabel: 'Efectivo Dólares',
+    method: 'Efectivo en Dólares ($)',
+    helper: 'Pago en divisas en efectivo ($)',
     primaryInput: 'USD',
-    icon: Coins,
+    icon: DollarSign,
   },
   {
+    key: 'EFECTIVO_BS',
     type: 'EFECTIVO_BS',
     shortLabel: 'Efectivo Bs',
     method: 'Efectivo Bs',
@@ -79,14 +104,28 @@ const EXPENSE_PAYMENT_OPTIONS: PaymentOptionConfig[] = [
     icon: Banknote,
   },
   {
-    type: 'EFECTIVO_USD',
-    shortLabel: 'Efectivo en Dólares',
-    method: 'Efectivo en Dólares ($)',
-    helper: 'Pago en divisas en efectivo ($)',
+    key: 'USDT',
+    type: 'USDT',
+    shortLabel: 'USDT',
+    method: 'USDT (Binance Pay)',
+    helper: 'Cripto / Binance Pay en USDT',
     primaryInput: 'USD',
-    icon: DollarSign,
+    icon: Coins,
   },
 ];
+
+const getExpensePaymentKey = (expense: BusinessExpense): ExpensePaymentUIKey => {
+  if (expense.paymentCurrencyType === 'BS') {
+    if (expense.bsPaymentChannel === 'PAGO_MOVIL') return 'PAGO_MOVIL';
+    if (expense.bsPaymentChannel === 'TRANSFERENCIA') return 'TRANSFERENCIA';
+    const methodLower = (expense.paymentMethod || '').toLowerCase();
+    if (methodLower.includes('pago móvil') || methodLower.includes('pago movil')) {
+      return 'PAGO_MOVIL';
+    }
+    return 'TRANSFERENCIA';
+  }
+  return expense.paymentCurrencyType || 'EFECTIVO_USD';
+};
 
 type PeriodFilter = 'ALL' | 'TODAY' | 'THIS_MONTH' | 'LAST_MONTH';
 
@@ -121,7 +160,7 @@ export const ExpensesView: React.FC = () => {
   // Filters
   const [searchTerm, setSearchTerm] = useState('');
   const [categoryFilter, setCategoryFilter] = useState<string>('ALL');
-  const [paymentFilter, setPaymentFilter] = useState<'ALL' | ExpensePaymentCurrency>('ALL');
+  const [paymentFilter, setPaymentFilter] = useState<'ALL' | ExpensePaymentUIKey>('ALL');
   const [periodFilter, setPeriodFilter] = useState<PeriodFilter>('ALL');
 
   // Create / Edit Expense Modal
@@ -132,7 +171,11 @@ export const ExpensesView: React.FC = () => {
   const [formCategory, setFormCategory] = useState<string>(DEFAULT_EXPENSE_CATEGORIES[0]);
   const [formDescription, setFormDescription] = useState('');
   const [formBeneficiary, setFormBeneficiary] = useState('');
+  const [formPaymentKey, setFormPaymentKey] = useState<ExpensePaymentUIKey>('EFECTIVO_USD');
   const [formPaymentType, setFormPaymentType] = useState<ExpensePaymentCurrency>('EFECTIVO_USD');
+  const [formIncludeBankCommission, setFormIncludeBankCommission] = useState(true);
+  const [formBankCommissionMode, setFormBankCommissionMode] = useState<'PERCENT' | 'AMOUNT'>('PERCENT');
+  const [formBankCommissionInput, setFormBankCommissionInput] = useState('0.3');
   const [formCardBank, setFormCardBank] = useState<string>(DEFAULT_EXPENSE_POS_BANKS[0]);
   const [showInlineNewBank, setShowInlineNewBank] = useState(false);
   const [inlineNewBankName, setInlineNewBankName] = useState('');
@@ -187,7 +230,7 @@ export const ExpensesView: React.FC = () => {
       if (categoryFilter !== 'ALL' && ex.category.toLowerCase() !== categoryFilter.toLowerCase()) {
         return false;
       }
-      if (paymentFilter !== 'ALL' && ex.paymentCurrencyType !== paymentFilter) {
+      if (paymentFilter !== 'ALL' && getExpensePaymentKey(ex) !== paymentFilter) {
         return false;
       }
       const exDate = ex.date || ex.createdAt.split('T')[0];
@@ -361,7 +404,11 @@ export const ExpensesView: React.FC = () => {
     setFormDescription('');
     setFormBeneficiary('');
     const initialPaymentType: ExpensePaymentCurrency = 'EFECTIVO_USD';
+    setFormPaymentKey('EFECTIVO_USD');
     setFormPaymentType(initialPaymentType);
+    setFormIncludeBankCommission(true);
+    setFormBankCommissionMode('PERCENT');
+    setFormBankCommissionInput('0.3');
     setFormCardBank(expensePosBanks[0] || DEFAULT_EXPENSE_POS_BANKS[0]);
     setShowInlineNewBank(false);
     setInlineNewBankName('');
@@ -388,7 +435,23 @@ export const ExpensesView: React.FC = () => {
     setFormDescription(expense.description);
     setFormBeneficiary(expense.beneficiary || '');
     const payType = expense.paymentCurrencyType || 'EFECTIVO_USD';
+    const payKey = getExpensePaymentKey(expense);
+    setFormPaymentKey(payKey);
     setFormPaymentType(payType);
+    if ((expense.bankCommissionBs || 0) > 0) {
+      setFormIncludeBankCommission(true);
+      if (expense.bankCommissionPercent && expense.bankCommissionPercent > 0) {
+        setFormBankCommissionMode('PERCENT');
+        setFormBankCommissionInput(String(expense.bankCommissionPercent));
+      } else {
+        setFormBankCommissionMode('AMOUNT');
+        setFormBankCommissionInput(String(expense.bankCommissionBs));
+      }
+    } else {
+      setFormIncludeBankCommission(false);
+      setFormBankCommissionMode('PERCENT');
+      setFormBankCommissionInput('0.3');
+    }
     const initialBank =
       expense.cardBank || expensePosBanks[0] || DEFAULT_EXPENSE_POS_BANKS[0];
     setFormCardBank(initialBank);
@@ -442,7 +505,7 @@ export const ExpensesView: React.FC = () => {
     setFormRate(val);
     const rate = parseFloat(val);
     if (!isNaN(rate) && rate > 0) {
-      const selectedCfg = EXPENSE_PAYMENT_OPTIONS.find((o) => o.type === formPaymentType);
+      const selectedCfg = EXPENSE_PAYMENT_OPTIONS.find((o) => o.key === formPaymentKey);
       if (selectedCfg?.primaryInput === 'BS' && formAmountBs !== '') {
         const numBs = parseFloat(formAmountBs);
         if (!isNaN(numBs)) setFormAmountUSD((numBs / rate).toFixed(2));
@@ -452,6 +515,37 @@ export const ExpensesView: React.FC = () => {
       }
     }
   };
+
+  const expenseCommissionPreview = useMemo(() => {
+    if (formPaymentKey !== 'PAGO_MOVIL' || !formIncludeBankCommission) {
+      return { percent: undefined as number | undefined, bs: 0, usd: 0 };
+    }
+    const rate = Math.max(0.01, parseFloat(formRate) || bcvRate || 1);
+    const baseUSD = parseFloat(formAmountUSD) || 0;
+    const baseBsRaw = parseFloat(formAmountBs) || 0;
+    const baseBs = baseBsRaw > 0 ? baseBsRaw : baseUSD * rate;
+    const rawVal = parseFloat(formBankCommissionInput);
+    if (!Number.isFinite(rawVal) || rawVal <= 0 || baseBs <= 0) {
+      return { percent: undefined as number | undefined, bs: 0, usd: 0 };
+    }
+    if (formBankCommissionMode === 'PERCENT') {
+      const bs = Math.round(baseBs * (rawVal / 100) * 100) / 100;
+      const usd = Math.round((bs / rate) * 100) / 100;
+      return { percent: rawVal, bs, usd };
+    }
+    const bs = Math.round(rawVal * 100) / 100;
+    const usd = Math.round((bs / rate) * 100) / 100;
+    return { percent: undefined as number | undefined, bs, usd };
+  }, [
+    formPaymentKey,
+    formIncludeBankCommission,
+    formBankCommissionMode,
+    formBankCommissionInput,
+    formAmountBs,
+    formAmountUSD,
+    formRate,
+    bcvRate,
+  ]);
 
   const handleInlineAddCategory = () => {
     const trimmed = inlineNewCatName.trim();
@@ -522,8 +616,17 @@ export const ExpensesView: React.FC = () => {
     }
 
     const opt =
+      EXPENSE_PAYMENT_OPTIONS.find((o) => o.key === formPaymentKey) ||
       EXPENSE_PAYMENT_OPTIONS.find((o) => o.type === formPaymentType) ||
       EXPENSE_PAYMENT_OPTIONS[EXPENSE_PAYMENT_OPTIONS.length - 1];
+
+    const isPagoMovil = opt.key === 'PAGO_MOVIL';
+    const shouldDeductComm =
+      !editingExpense &&
+      isPagoMovil &&
+      formIncludeBankCommission &&
+      formDeductTreasury &&
+      expenseCommissionPreview.bs > 0;
 
     if (editingExpense) {
       updateExpense(editingExpense.id, {
@@ -536,6 +639,7 @@ export const ExpensesView: React.FC = () => {
         bcvRate: rate,
         paymentCurrencyType: opt.type,
         paymentMethod: opt.method,
+        bsPaymentChannel: opt.bsPaymentChannel,
         cardBank: finalCardBank,
         reference: formReference.trim() || undefined,
         notes: formNotes.trim() || undefined,
@@ -555,7 +659,12 @@ export const ExpensesView: React.FC = () => {
         bcvRate: rate,
         paymentCurrencyType: opt.type,
         paymentMethod: opt.method,
+        bsPaymentChannel: opt.bsPaymentChannel,
         cardBank: finalCardBank,
+        bankCommissionPercent: shouldDeductComm ? expenseCommissionPreview.percent : undefined,
+        bankCommissionUSD: shouldDeductComm ? expenseCommissionPreview.usd : undefined,
+        bankCommissionBs: shouldDeductComm ? expenseCommissionPreview.bs : undefined,
+        deductBankCommission: shouldDeductComm,
         reference: formReference.trim() || undefined,
         notes: formNotes.trim() || undefined,
         deductFromTreasury: formDeductTreasury,
@@ -584,9 +693,11 @@ export const ExpensesView: React.FC = () => {
     setTimeout(() => setCatFeedback(null), 3000);
   };
 
-  const getPaymentOptionBadgeStyle = (type: ExpensePaymentCurrency) => {
-    switch (type) {
-      case 'BS':
+  const getPaymentOptionBadgeStyle = (key: ExpensePaymentUIKey) => {
+    switch (key) {
+      case 'PAGO_MOVIL':
+        return 'bg-sky-50 text-sky-800 border-sky-200';
+      case 'TRANSFERENCIA':
         return 'bg-blue-50 text-blue-800 border-blue-200';
       case 'PUNTO_VENTA':
         return 'bg-indigo-50 text-indigo-800 border-indigo-200';
@@ -600,12 +711,13 @@ export const ExpensesView: React.FC = () => {
     }
   };
 
-  const getPaymentShortLabel = (type: ExpensePaymentCurrency) => {
-    const found = EXPENSE_PAYMENT_OPTIONS.find((o) => o.type === type);
-    return found ? found.shortLabel : type;
+  const getPaymentShortLabelByKey = (key: ExpensePaymentUIKey) => {
+    const found = EXPENSE_PAYMENT_OPTIONS.find((o) => o.key === key);
+    return found ? found.shortLabel : key;
   };
 
   const selectedPaymentOption =
+    EXPENSE_PAYMENT_OPTIONS.find((o) => o.key === formPaymentKey) ||
     EXPENSE_PAYMENT_OPTIONS.find((o) => o.type === formPaymentType) ||
     EXPENSE_PAYMENT_OPTIONS[EXPENSE_PAYMENT_OPTIONS.length - 1];
 
@@ -856,12 +968,12 @@ export const ExpensesView: React.FC = () => {
             <Filter className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
             <select
               value={paymentFilter}
-              onChange={(e) => setPaymentFilter(e.target.value as 'ALL' | ExpensePaymentCurrency)}
+              onChange={(e) => setPaymentFilter(e.target.value as 'ALL' | ExpensePaymentUIKey)}
               className="w-full pl-8 pr-3 py-2 border border-slate-300 rounded-lg text-xs text-slate-900 bg-white focus:outline-hidden focus:ring-2 focus:ring-amber-500"
             >
               <option value="ALL">Todas las formas de pago</option>
               {EXPENSE_PAYMENT_OPTIONS.map((opt) => (
-                <option key={opt.type} value={opt.type}>
+                <option key={opt.key} value={opt.key}>
                   {opt.shortLabel}
                 </option>
               ))}
@@ -991,25 +1103,42 @@ export const ExpensesView: React.FC = () => {
                       )}
                     </td>
                     <td className="py-3 px-4 whitespace-nowrap">
-                      <span
-                        className={`inline-flex items-center px-2 py-0.5 rounded border text-[11px] font-semibold ${getPaymentOptionBadgeStyle(
-                          expense.paymentCurrencyType
-                        )}`}
-                      >
-                        {getPaymentShortLabel(expense.paymentCurrencyType)}
-                      </span>
-                      {expense.paymentCurrencyType === 'PUNTO_VENTA' && expense.cardBank && (
-                        <span className="flex items-center gap-1 text-[10px] text-indigo-700 font-semibold mt-1">
-                          <CreditCard className="w-3 h-3 shrink-0" />
-                          <span>Tarjeta: {expense.cardBank}</span>
-                        </span>
-                      )}
-                      {expense.deductedFromTreasury && expense.treasuryAccountName && (
-                        <span className="flex items-center gap-1 text-[10px] text-emerald-700 font-medium mt-1">
-                          <Landmark className="w-3 h-3 shrink-0" />
-                          <span>{expense.treasuryAccountName}</span>
-                        </span>
-                      )}
+                      {(() => {
+                        const payKey = getExpensePaymentKey(expense);
+                        return (
+                          <>
+                            <span
+                              className={`inline-flex items-center px-2 py-0.5 rounded border text-[11px] font-semibold ${getPaymentOptionBadgeStyle(
+                                payKey
+                              )}`}
+                            >
+                              {getPaymentShortLabelByKey(payKey)}
+                            </span>
+                            {(expense.bankCommissionBs || 0) > 0 && (
+                              <span className="flex items-center gap-1 text-[10px] text-amber-800 font-semibold mt-1 font-mono">
+                                <span>
+                                  Comisión banco: {formatBs(expense.bankCommissionBs || 0)}
+                                  {expense.bankCommissionPercent
+                                    ? ` (${expense.bankCommissionPercent}%)`
+                                    : ''}
+                                </span>
+                              </span>
+                            )}
+                            {expense.paymentCurrencyType === 'PUNTO_VENTA' && expense.cardBank && (
+                              <span className="flex items-center gap-1 text-[10px] text-indigo-700 font-semibold mt-1">
+                                <CreditCard className="w-3 h-3 shrink-0" />
+                                <span>Tarjeta: {expense.cardBank}</span>
+                              </span>
+                            )}
+                            {expense.deductedFromTreasury && expense.treasuryAccountName && (
+                              <span className="flex items-center gap-1 text-[10px] text-emerald-700 font-medium mt-1">
+                                <Landmark className="w-3 h-3 shrink-0" />
+                                <span>{expense.treasuryAccountName}</span>
+                              </span>
+                            )}
+                          </>
+                        );
+                      })()}
                     </td>
                     <td className="py-3 px-4 text-right font-mono tabular-nums font-bold text-slate-950 whitespace-nowrap">
                       {formatUSD(expense.amountUSD)}
@@ -1373,7 +1502,7 @@ export const ExpensesView: React.FC = () => {
                 );
               })()}
 
-              {/* Row 3: Cómo se pagó (5 métodos incluyendo Punto de Venta) */}
+              {/* Row 3: Cómo se pagó (Pago Móvil, Transferencia, Tarjeta, Efectivo USD, Efectivo Bs, USDT) */}
               <div className="space-y-3">
                 <div>
                   <label className="block text-xs font-bold text-slate-800 mb-2">
@@ -1382,13 +1511,21 @@ export const ExpensesView: React.FC = () => {
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                     {EXPENSE_PAYMENT_OPTIONS.map((opt) => {
                       const Icon = opt.icon;
-                      const active = formPaymentType === opt.type;
+                      const active = formPaymentKey === opt.key;
                       return (
                         <button
-                          key={opt.type}
+                          key={opt.key}
                           type="button"
                           onClick={() => {
+                            setFormPaymentKey(opt.key);
                             setFormPaymentType(opt.type);
+                            if (opt.key === 'PAGO_MOVIL') {
+                              setFormIncludeBankCommission(true);
+                              if (!formBankCommissionInput) {
+                                setFormBankCommissionMode('PERCENT');
+                                setFormBankCommissionInput('0.3');
+                              }
+                            }
                             const bankForSuggestion =
                               opt.type === 'PUNTO_VENTA'
                                 ? formCardBank || expensePosBanks[0] || DEFAULT_EXPENSE_POS_BANKS[0]
@@ -1428,6 +1565,151 @@ export const ExpensesView: React.FC = () => {
                     })}
                   </div>
                 </div>
+
+                {/* Comisión Bancaria automática para Pago Móvil */}
+                {formPaymentKey === 'PAGO_MOVIL' && !editingExpense && (
+                  <div className="rounded-xl border border-amber-200 bg-amber-50/70 p-3.5 space-y-2.5">
+                    <label className="flex items-start gap-2.5 cursor-pointer select-none">
+                      <input
+                        type="checkbox"
+                        checked={formIncludeBankCommission}
+                        onChange={(e) => {
+                          const checked = e.target.checked;
+                          setFormIncludeBankCommission(checked);
+                          if (checked && !formBankCommissionInput) {
+                            setFormBankCommissionMode('PERCENT');
+                            setFormBankCommissionInput('0.3');
+                          }
+                        }}
+                        className="mt-0.5 w-4 h-4 rounded border-amber-400 text-amber-600 focus:ring-amber-500 cursor-pointer"
+                      />
+                      <div className="min-w-0">
+                        <span className="block font-bold text-amber-950 text-xs">
+                          Descontar también la comisión del banco (Pago Móvil)
+                        </span>
+                        <span className="block text-[10px] text-amber-800/90 mt-0.5">
+                          Se debitará de la misma cuenta bancaria como un movimiento vinculado de Comisión Bancaria.
+                        </span>
+                      </div>
+                    </label>
+
+                    {formIncludeBankCommission && (
+                      <div className="space-y-2 pt-1.5 border-t border-amber-200/80">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex flex-wrap items-center gap-1">
+                            {['0.3', '0.5', '1', '1.5'].map((pct) => (
+                              <button
+                                key={pct}
+                                type="button"
+                                onClick={() => {
+                                  setFormBankCommissionMode('PERCENT');
+                                  setFormBankCommissionInput(pct);
+                                }}
+                                className={`px-2 py-1 rounded-md text-[10px] font-bold border transition-colors cursor-pointer font-mono ${
+                                  formBankCommissionMode === 'PERCENT' &&
+                                  formBankCommissionInput === pct
+                                    ? 'bg-amber-500 text-slate-950 border-amber-500'
+                                    : 'bg-white text-amber-900 border-amber-200 hover:bg-amber-100/70'
+                                }`}
+                              >
+                                {pct}%
+                              </button>
+                            ))}
+                          </div>
+
+                          <div className="flex items-center gap-1 p-0.5 rounded-lg bg-white border border-amber-200">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setFormBankCommissionMode('PERCENT');
+                                setFormBankCommissionInput('0.3');
+                              }}
+                              className={`px-2 py-1 rounded-md text-[10px] font-bold cursor-pointer transition-colors ${
+                                formBankCommissionMode === 'PERCENT'
+                                  ? 'bg-amber-500 text-slate-950'
+                                  : 'text-slate-600 hover:text-slate-900'
+                              }`}
+                            >
+                              Porcentaje (%)
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setFormBankCommissionMode('AMOUNT');
+                                setFormBankCommissionInput('');
+                              }}
+                              className={`px-2 py-1 rounded-md text-[10px] font-bold cursor-pointer transition-colors ${
+                                formBankCommissionMode === 'AMOUNT'
+                                  ? 'bg-amber-500 text-slate-950'
+                                  : 'text-slate-600 hover:text-slate-900'
+                              }`}
+                            >
+                              Monto (Bs.)
+                            </button>
+                          </div>
+                        </div>
+
+                        <div className="relative">
+                          <input
+                            type="number"
+                            step="any"
+                            min="0"
+                            value={formBankCommissionInput}
+                            onChange={(e) => setFormBankCommissionInput(e.target.value)}
+                            placeholder={
+                              formBankCommissionMode === 'PERCENT'
+                                ? 'Ej: 0.3 (0.3% interbancario)'
+                                : 'Ej: 285.00 Bs.'
+                            }
+                            className="w-full pl-3 pr-12 py-2 rounded-xl border border-amber-300 bg-white font-mono text-xs font-bold text-slate-900 focus:outline-hidden focus:ring-2 focus:ring-amber-500/30"
+                          />
+                          <span className="absolute right-3 top-1/2 -translate-y-1/2 text-[11px] font-mono font-bold text-amber-700">
+                            {formBankCommissionMode === 'PERCENT' ? '%' : 'Bs.'}
+                          </span>
+                        </div>
+
+                        {expenseCommissionPreview.bs > 0 ? (
+                          <p className="text-[11px] font-mono font-semibold text-amber-950 flex flex-wrap items-center justify-between gap-1">
+                            <span>
+                              Comisión a descontar:{' '}
+                              <strong className="text-rose-700">
+                                {formatBs(expenseCommissionPreview.bs)}
+                              </strong>{' '}
+                              <span className="text-amber-800/80">
+                                ({formatUSD(expenseCommissionPreview.usd)})
+                              </span>
+                            </span>
+                            <span>
+                              Total a debitar:{' '}
+                              <strong>
+                                {formatBs(
+                                  (parseFloat(formAmountBs) || 0) + expenseCommissionPreview.bs
+                                )}
+                              </strong>
+                            </span>
+                          </p>
+                        ) : (
+                          <p className="text-[10px] text-amber-800/90">
+                            Ingresa el monto del gasto abajo para ver el cálculo exacto de la comisión bancaria.
+                          </p>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {editingExpense && (editingExpense.bankCommissionBs || 0) > 0 && (
+                  <div className="rounded-xl border border-amber-200 bg-amber-50/70 px-3.5 py-2.5 text-[11px] text-amber-950 font-medium">
+                    Comisión bancaria Pago Móvil registrada al crear este gasto:{' '}
+                    <strong className="font-mono">
+                      {formatBs(editingExpense.bankCommissionBs || 0)}
+                    </strong>
+                    {editingExpense.bankCommissionPercent
+                      ? ` (${editingExpense.bankCommissionPercent}%)`
+                      : ''}
+                    . Al eliminar el gasto también se revierte esta comisión en Tesorería.
+                  </div>
+                )}
 
                 {/* Selector de Banco de la Tarjeta cuando el pago es por Punto de Venta */}
                 {formPaymentType === 'PUNTO_VENTA' && (
@@ -1549,8 +1831,18 @@ export const ExpensesView: React.FC = () => {
                       : Number(editingExpense.amountUSD) || 0
                     : 0;
                 const currentNative = selectedAcc ? Number(selectedAcc.nativeBalance) || 0 : 0;
+                const commDeductionNative =
+                  !editingExpense &&
+                  formPaymentKey === 'PAGO_MOVIL' &&
+                  formIncludeBankCommission &&
+                  expenseCommissionPreview.bs > 0
+                    ? selectedAcc?.currency === 'BS'
+                      ? expenseCommissionPreview.bs
+                      : expenseCommissionPreview.usd
+                    : 0;
                 const deductionNative =
-                  selectedAcc?.currency === 'BS' ? parsedBsVal : parsedUSDVal;
+                  (selectedAcc?.currency === 'BS' ? parsedBsVal : parsedUSDVal) +
+                  commDeductionNative;
                 const projectedNative =
                   currentNative + prevDeductionOnSameAccount - deductionNative;
                 const formatAccNative = (acc: typeof selectedAcc, val: number) => {
@@ -1648,7 +1940,8 @@ export const ExpensesView: React.FC = () => {
                             {selectedAcc && (parsedUSDVal > 0 || parsedBsVal > 0) && (
                               <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] bg-white border border-slate-200 rounded-lg px-3 py-2">
                                 <span className="text-slate-600">
-                                  Saldo estimado en <strong>{selectedAcc.name}</strong> tras el gasto:
+                                  Saldo estimado en <strong>{selectedAcc.name}</strong> tras el gasto
+                                  {commDeductionNative > 0 ? ' + comisión' : ''}:
                                 </span>
                                 <span
                                   className={`font-mono font-bold tabular-nums ${

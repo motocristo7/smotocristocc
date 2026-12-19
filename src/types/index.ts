@@ -1553,6 +1553,8 @@ export type ExpensePaymentCurrency =
 
 export type ExpensePaymentMethod =
   | 'Bolívares (Transferencia / Pago Móvil)'
+  | 'Pago Móvil'
+  | 'Transferencia Bancaria Bs'
   | 'Punto de Venta (Bs)'
   | 'USDT (Binance Pay)'
   | 'Efectivo Bs'
@@ -1570,7 +1572,12 @@ export interface BusinessExpense {
   amountBs: number; // Monto equivalente en Bolívares
   paymentCurrencyType: ExpensePaymentCurrency; // 'BS' | 'PUNTO_VENTA' | 'USDT' | 'EFECTIVO_BS' | 'EFECTIVO_USD'
   paymentMethod: ExpensePaymentMethod;
+  bsPaymentChannel?: 'PAGO_MOVIL' | 'TRANSFERENCIA'; // Distingue Pago Móvil vs Transferencia cuando paymentCurrencyType === 'BS'
   cardBank?: string; // Banco de la tarjeta usada cuando se paga por Punto de Venta (ej. Banesco Personal, Provincial o banco agregado)
+  bankCommissionPercent?: number; // % de comisión bancaria aplicado (ej. 0.3% interbancario Pago Móvil)
+  bankCommissionUSD?: number; // Comisión bancaria en USD descontada de Tesorería
+  bankCommissionBs?: number; // Comisión bancaria en Bs. descontada de Tesorería
+  bankCommissionMovementId?: string; // ID del movimiento vinculado de Comisión Bancaria en Tesorería
   reference?: string; // Número de referencia o comprobante
   notes?: string;
   treasuryAccountId?: string; // Cuenta de Tesorería de la cual se descontó el gasto

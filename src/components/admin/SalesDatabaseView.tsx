@@ -280,6 +280,8 @@ export const SalesDatabaseView: React.FC = () => {
   const [editCreditDays, setEditCreditDays] = useState<string>('15');
   const [editCreditDueDate, setEditCreditDueDate] = useState('');
   const [editNotes, setEditNotes] = useState('');
+  const [editPaymentType, setEditPaymentType] = useState<SalePaymentType>('CONTADO');
+  const [editInitialPaidUSD, setEditInitialPaidUSD] = useState<string>('0');
   const [editPaymentMethod, setEditPaymentMethod] = useState<PaymentMethod>('Pago Móvil');
   const [editPagoMovilAccount, setEditPagoMovilAccount] =
     useState<PagoMovilAccountOption>('BANESCO_PERSONAL');
@@ -1347,6 +1349,18 @@ export const SalesDatabaseView: React.FC = () => {
             )
           : 15;
 
+    const existingSubsequentSum = (sale.creditPayments || []).reduce(
+      (sum, p) => sum + (Number(p.amountUSD) || 0),
+      0
+    );
+    const isSaleCurrentlyDeferred =
+      sale.paymentType === 'CREDITO' || sale.paymentType === 'APARTADO';
+    const initialDownPaymentNum = isSaleCurrentlyDeferred
+      ? linkedMov
+        ? Math.max(0, Number(linkedMov.amountUSD) || 0)
+        : Math.max(0, Math.round(((sale.creditPaidAmount || 0) - existingSubsequentSum) * 100) / 100)
+      : 0;
+
     setEditSaleModal(sale);
     setEditCustomerId('');
     setEditCustomerName(sale.customerName || '');
@@ -1355,6 +1369,8 @@ export const SalesDatabaseView: React.FC = () => {
     setEditCreditDays(String(inferredCreditDays));
     setEditCreditDueDate(sale.creditDueDate || '');
     setEditNotes(sale.notes || '');
+    setEditPaymentType(sale.paymentType || 'CONTADO');
+    setEditInitialPaidUSD(initialDownPaymentNum > 0 ? initialDownPaymentNum.toFixed(2) : '0');
     setEditPaymentMethod(initialMethod);
     setEditPagoMovilAccount(inferredPmAccount);
     setEditTreasuryAccountId(matchedAccId);
@@ -1734,15 +1750,31 @@ export const SalesDatabaseView: React.FC = () => {
       resolvedExplicitTotalBs = Math.round(parsedSingleBs * 100) / 100;
     }
 
-    const canChangePaymentType =
-      editSaleModal.paymentType !== 'CREDITO' && editSaleModal.paymentType !== 'APARTADO';
+    const conditionChanged = editPaymentType !== (editSaleModal.paymentType || 'CONTADO');
+    const isTargetDeferred = editPaymentType === 'CREDITO' || editPaymentType === 'APARTADO';
+    const existingSubsequentPaid = (editSaleModal.creditPayments || []).reduce(
+      (sum, p) => sum + (Number(p.amountUSD) || 0),
+      0
+    );
+    const parsedInitialPaidUSD = isTargetDeferred
+      ? Math.max(0, Math.min(targetTotalUSD, Math.round((parseFloat(editInitialPaidUSD) || 0) * 100) / 100))
+      : 0;
+    const totalCreditPaidToSave = isTargetDeferred
+      ? Math.min(
+          targetTotalUSD,
+          Math.round((parsedInitialPaidUSD + existingSubsequentPaid) * 100) / 100
+        )
+      : undefined;
+
     const nextPaymentTypeForEdit: SalePaymentType | undefined =
-      editPaymentTouched && canChangePaymentType
-        ? editIsMixto
-          ? 'MIXTO'
-          : editSaleModal.paymentType === 'MIXTO'
-            ? 'CONTADO'
-            : editSaleModal.paymentType || 'CONTADO'
+      editPaymentTouched || conditionChanged
+        ? isTargetDeferred
+          ? editPaymentType
+          : editIsMixto
+            ? 'MIXTO'
+            : editPaymentType === 'MERCADOLIBRE'
+              ? 'MERCADOLIBRE'
+              : 'CONTADO'
         : undefined;
 
     const firstCashEditSplit =
@@ -1767,14 +1799,14 @@ export const SalesDatabaseView: React.FC = () => {
       .reduce((s, c) => s + Math.abs(c.delta), 0);
 
     const hasCreditTerm =
-      editSaleModal.paymentType === 'CREDITO' ||
-      editSaleModal.paymentType === 'APARTADO' ||
-      (editIsMixto && editSplits.some((s) => s.splitType === 'CREDITO'));
+      isTargetDeferred || (editIsMixto && editSplits.some((s) => s.splitType === 'CREDITO'));
     const parsedEditCreditDays = parseInt(editCreditDays, 10);
     const validEditCreditDays =
       hasCreditTerm && !Number.isNaN(parsedEditCreditDays) && parsedEditCreditDays >= 1
         ? parsedEditCreditDays
-        : undefined;
+        : hasCreditTerm
+          ? 15
+          : undefined;
 
     const isMlEdit = editSaleModal.paymentType === 'MERCADOLIBRE';
     const nowIso = new Date().toISOString();
@@ -1821,21 +1853,33 @@ export const SalesDatabaseView: React.FC = () => {
             syncInventoryOnItemsChange: true,
           }
         : {}),
-      ...(resolvedExplicitTotalBs !== undefined ? { totalBs: resolvedExplicitTotalBs } : {}),
-      ...(editPaymentTouched || editPaidBsTouched || (totalActuallyChanged && editIsMixto)
-        ? editIsMixto && resolvedSplitsPayload
+      ...(resolvedExplicitTotalBs !== undefined && !isTargetDeferred ? { totalBs: resolvedExplicitTotalBs } : {}),
+      ...(editPaymentTouched || editPaidBsTouched || conditionChanged || (totalActuallyChanged && editIsMixto)
+        ? !isTargetDeferred && editIsMixto && resolvedSplitsPayload
           ? {
-              paymentType: nextPaymentTypeForEdit || editSaleModal.paymentType,
+              paymentType: nextPaymentTypeForEdit || editPaymentType,
               paymentSplits: resolvedSplitsPayload,
               paymentMethod: firstCashEditSplit ? firstCashEditSplit.paymentMethod : editPaymentMethod,
               syncTreasuryPayment: true,
             }
           : {
-              paymentType: nextPaymentTypeForEdit,
+              paymentType: nextPaymentTypeForEdit || editPaymentType,
               paymentSplits: undefined,
               paymentMethod: editPaymentMethod,
               pagoMovilAccount: editPaymentMethod === 'Pago Móvil' ? editPagoMovilAccount : undefined,
-              treasuryAccountId: editTreasuryAccountId || undefined,
+              treasuryAccountId:
+                isTargetDeferred && parsedInitialPaidUSD <= 0.005
+                  ? undefined
+                  : editTreasuryAccountId || undefined,
+              ...(isTargetDeferred
+                ? {
+                    creditPaidAmount: totalCreditPaidToSave,
+                    creditStatus:
+                      (totalCreditPaidToSave || 0) >= targetTotalUSD - 0.01 && targetTotalUSD > 0
+                        ? 'PAGADO'
+                        : 'PENDIENTE',
+                  }
+                : {}),
               syncTreasuryPayment: true,
             }
         : {}),
@@ -1857,6 +1901,24 @@ export const SalesDatabaseView: React.FC = () => {
       showToast(
         `Factura ${editSaleModal.invoiceNumber} actualizada · Inventario ajustado (${parts.join(', ')}) · Nuevo total: ${formatUSD(targetTotalUSD)}`
       );
+    } else if (conditionChanged) {
+      if (isTargetDeferred) {
+        const pendingAfter = Math.max(
+          0,
+          Math.round((targetTotalUSD - (totalCreditPaidToSave || 0)) * 100) / 100
+        );
+        showToast(
+          `Factura ${editSaleModal.invoiceNumber} cambiada a ${editPaymentType === 'APARTADO' ? 'APARTADO' : 'CRÉDITO'} · Abono inicial: ${formatUSD(parsedInitialPaidUSD)} · Pendiente CxC: ${formatUSD(pendingAfter)} (Tesorería sincronizada)`
+        );
+      } else {
+        const destAccountLabel =
+          updated?.treasuryAccountName ||
+          treasuryAccounts.find((a) => a.id === editTreasuryAccountId)?.name ||
+          getDefaultAccountLabelForMethod(editPaymentMethod, editPagoMovilAccount);
+        showToast(
+          `Factura ${editSaleModal.invoiceNumber} cambiada a CONTADO · ${editPaymentMethod} → ${destAccountLabel} (Tesorería y CxC sincronizadas)`
+        );
+      }
     } else if (editPaymentTouched || editPaidBsTouched) {
       if (editIsMixto && resolvedSplitsPayload) {
         showToast(
@@ -4593,8 +4655,143 @@ export const SalesDatabaseView: React.FC = () => {
                   )}
                 </div>
 
-                {/* Selector Pago Único vs Pago Mixto (para ventas que no son Crédito/Apartado) */}
-                {editSaleModal.paymentType !== 'CREDITO' && editSaleModal.paymentType !== 'APARTADO' && (
+                {/* Condición de Pago: Contado ↔ Crédito */}
+                {editSaleModal.paymentType !== 'MERCADOLIBRE' && (
+                  <div className="space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <label className="block text-[11px] font-bold text-slate-700">
+                        Condición de Pago
+                      </label>
+                      {editPaymentType !== (editSaleModal.paymentType || 'CONTADO') && (
+                        <span className="text-[10px] font-bold text-amber-800 bg-amber-100 px-2 py-0.5 rounded-md">
+                          Cambiará de {editSaleModal.paymentType === 'CREDITO' ? 'Crédito' : editSaleModal.paymentType === 'APARTADO' ? 'Apartado' : 'Contado'} a {editPaymentType === 'CREDITO' ? 'Crédito' : 'Contado'}
+                        </span>
+                      )}
+                    </div>
+                    <div className="grid grid-cols-2 gap-1.5 bg-slate-200/70 p-1 rounded-xl">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setEditPaymentType('CONTADO');
+                          setEditIsMixto(false);
+                          setEditPaymentTouched(true);
+                        }}
+                        className={`py-2 px-3 rounded-lg text-xs font-bold transition-all cursor-pointer flex items-center justify-center gap-1.5 ${
+                          editPaymentType !== 'CREDITO' && editPaymentType !== 'APARTADO'
+                            ? 'bg-emerald-600 text-white shadow-2xs'
+                            : 'text-slate-700 hover:bg-white/70'
+                        }`}
+                      >
+                        <CheckCircle2 className="w-3.5 h-3.5" />
+                        <span>Contado</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setEditPaymentType('CREDITO');
+                          setEditIsMixto(false);
+                          setEditPaymentTouched(true);
+                          if (editSaleModal.paymentType !== 'CREDITO' && editSaleModal.paymentType !== 'APARTADO') {
+                            setEditInitialPaidUSD('0');
+                            if (!editCreditDueDate) {
+                              const days = Math.max(1, parseInt(editCreditDays, 10) || 15);
+                              setEditCreditDays(String(days));
+                              const base = new Date(editSaleModal.createdAt);
+                              const localBase = Number.isNaN(base.getTime())
+                                ? new Date()
+                                : new Date(base.getFullYear(), base.getMonth(), base.getDate());
+                              localBase.setDate(localBase.getDate() + days);
+                              const ymd = `${localBase.getFullYear()}-${String(localBase.getMonth() + 1).padStart(2, '0')}-${String(localBase.getDate()).padStart(2, '0')}`;
+                              setEditCreditDueDate(ymd);
+                            }
+                          }
+                        }}
+                        className={`py-2 px-3 rounded-lg text-xs font-bold transition-all cursor-pointer flex items-center justify-center gap-1.5 ${
+                          editPaymentType === 'CREDITO' || editPaymentType === 'APARTADO'
+                            ? 'bg-amber-600 text-white shadow-2xs'
+                            : 'text-slate-700 hover:bg-white/70'
+                        }`}
+                      >
+                        <Clock className="w-3.5 h-3.5" />
+                        <span>Crédito</span>
+                      </button>
+                    </div>
+
+                    {editPaymentType === 'CREDITO' || editPaymentType === 'APARTADO' ? (() => {
+                      const subSum = (editSaleModal.creditPayments || []).reduce(
+                        (s, p) => s + (Number(p.amountUSD) || 0),
+                        0
+                      );
+                      const initVal = Math.max(
+                        0,
+                        Math.min(effectiveEditTotal, parseFloat(editInitialPaidUSD) || 0)
+                      );
+                      const pendingPreview = Math.max(
+                        0,
+                        Math.round((effectiveEditTotal - initVal - subSum) * 100) / 100
+                      );
+                      return (
+                        <div className="p-3 rounded-xl bg-amber-50/80 border border-amber-200 space-y-2">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <label className="text-[11px] font-bold text-amber-950">
+                              Abono inicial recibido ($)
+                            </label>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setEditInitialPaidUSD('0');
+                                setEditPaymentTouched(true);
+                              }}
+                              className="text-[10px] font-bold text-amber-900 bg-white border border-amber-300 hover:bg-amber-100 px-2 py-0.5 rounded-md cursor-pointer"
+                            >
+                              $0 (100% a Crédito)
+                            </button>
+                          </div>
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 items-center">
+                            <input
+                              type="number"
+                              min={0}
+                              max={effectiveEditTotal}
+                              step="any"
+                              value={editInitialPaidUSD}
+                              onChange={(e) => {
+                                setEditInitialPaidUSD(e.target.value);
+                                setEditPaymentTouched(true);
+                              }}
+                              placeholder="0.00"
+                              className="w-full px-3 py-2 rounded-lg border border-amber-300 bg-white font-mono text-sm font-bold text-slate-900"
+                            />
+                            <div className="text-[11px] text-amber-950 bg-white/90 border border-amber-200 rounded-lg px-2.5 py-1.5 font-mono">
+                              <span className="block text-[9px] uppercase font-sans font-bold text-slate-500">
+                                Saldo pendiente en CxC
+                              </span>
+                              <span className="font-extrabold text-amber-900">
+                                {formatUSD(pendingPreview)}
+                              </span>
+                              {subSum > 0 && (
+                                <span className="block text-[9px] text-emerald-700 font-sans font-semibold">
+                                  Incluye {formatUSD(subSum)} en abonos previos
+                                </span>
+                              )}
+                            </div>
+                          </div>
+                          <p className="text-[10px] text-amber-900/85">
+                            {initVal > 0
+                              ? 'Selecciona abajo el método y cuenta de Tesorería donde cayó ese abono inicial.'
+                              : 'Al guardar con abono $0, se revertirá cualquier ingreso previo de esta venta en Tesorería y el monto quedará pendiente en Cuentas por Cobrar.'}
+                          </p>
+                        </div>
+                      );
+                    })() : editSaleModal.paymentType === 'CREDITO' || editSaleModal.paymentType === 'APARTADO' ? (
+                      <div className="p-2.5 rounded-xl bg-emerald-50 border border-emerald-200 text-[11px] text-emerald-950 font-medium">
+                        Al guardar, esta factura pasará a <strong>Contado</strong>, se quitará de Cuentas por Cobrar pendientes y se registrará en la cuenta de Tesorería seleccionada abajo (sin duplicar abonos ya cobrados).
+                      </div>
+                    ) : null}
+                  </div>
+                )}
+
+                {/* Selector Pago Único vs Pago Mixto (para ventas de Contado / Mixto) */}
+                {editPaymentType !== 'CREDITO' && editPaymentType !== 'APARTADO' && (
                   <div className="grid grid-cols-2 gap-1.5 bg-slate-200/70 p-1 rounded-xl">
                     <button
                       type="button"
@@ -5150,7 +5347,8 @@ export const SalesDatabaseView: React.FC = () => {
                       </div>
                     );
                   })()
-                ) : (
+                ) : (editPaymentType === 'CREDITO' || editPaymentType === 'APARTADO') &&
+                  (parseFloat(editInitialPaidUSD) || 0) <= 0.005 ? null : (
                   <>
                     <div>
                       <label className="block text-xs font-semibold text-slate-700 mb-1.5">
@@ -5272,8 +5470,8 @@ export const SalesDatabaseView: React.FC = () => {
                     </div>
 
                     {/* Monto Pagado en Bolívares (Bs.) — editable igual que en Punto de Venta */}
-                    {editSaleModal.paymentType !== 'CREDITO' &&
-                      editSaleModal.paymentType !== 'APARTADO' && (() => {
+                    {editPaymentType !== 'CREDITO' &&
+                      editPaymentType !== 'APARTADO' && (() => {
                         const displayBsVal = editPaidBsTouched
                           ? editPaidAmountBs
                           : editItemsTouched
@@ -5377,8 +5575,8 @@ export const SalesDatabaseView: React.FC = () => {
                       const oldAccName =
                         linkedMov?.accountName || editSaleModal.treasuryAccountName || '';
                       const isDeferred =
-                        editSaleModal.paymentType === 'CREDITO' ||
-                        editSaleModal.paymentType === 'APARTADO';
+                        editPaymentType === 'CREDITO' ||
+                        editPaymentType === 'APARTADO';
                       const subsequentSum = (editSaleModal.creditPayments || []).reduce(
                         (s, p) => s + (Number(p.amountUSD) || 0),
                         0
@@ -5608,13 +5806,13 @@ export const SalesDatabaseView: React.FC = () => {
                   </div>
                 </div>
 
-                {(editSaleModal.paymentType === 'CREDITO' ||
-                  editSaleModal.paymentType === 'APARTADO' ||
+                {(editPaymentType === 'CREDITO' ||
+                  editPaymentType === 'APARTADO' ||
                   (editIsMixto && editSplits.some((s) => s.splitType === 'CREDITO'))) && (
                   <div className="bg-amber-50/70 border border-amber-200 rounded-xl p-3 space-y-2">
                     <div className="flex items-center justify-between gap-2 flex-wrap">
                       <span className="text-xs font-bold text-amber-950">
-                        {editSaleModal.paymentType === 'APARTADO'
+                        {editPaymentType === 'APARTADO'
                           ? 'Plazo de Apartado (Días)'
                           : 'Días de Crédito y Vencimiento'}
                       </span>

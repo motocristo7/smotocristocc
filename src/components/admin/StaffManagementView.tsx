@@ -493,6 +493,63 @@ export const StaffManagementView: React.FC = () => {
     showToast('Registro de asistencia guardado.');
   };
 
+  // Inline quick registration bar state (choose worker, day & arrival time directly)
+  const [quickAttUserId, setQuickAttUserId] = useState<string>('');
+  const [quickAttDate, setQuickAttDate] = useState<string>(getLocalTodayISO());
+  const [quickAttTime, setQuickAttTime] = useState<string>('08:00');
+  const [quickAttOutTime, setQuickAttOutTime] = useState<string>('');
+  const [quickAttExcused, setQuickAttExcused] = useState<boolean>(false);
+  const [quickAttNotes, setQuickAttNotes] = useState<string>('');
+  const [cardInputs, setCardInputs] = useState<Record<string, { date: string; time: string }>>({});
+
+  const effectiveQuickUserId = quickAttUserId || activeEmployees[0]?.id || employeeAccounts[0]?.id || '';
+  const quickAttUser = useMemo(
+    () => employeeAccounts.find((u) => u.id === effectiveQuickUserId) || null,
+    [employeeAccounts, effectiveQuickUserId]
+  );
+
+  const quickAttPreview = useMemo(() => {
+    if (!quickAttUser || !quickAttTime) return null;
+    const scheduled = quickAttUser.scheduledStartTime || '08:00';
+    const tol = quickAttUser.lateToleranceMinutes ?? 10;
+    const { status, minutesLate } = computePunctuality(quickAttTime, scheduled, tol);
+    const hourlyRateUSD = computeHourlyRateUSD(
+      quickAttUser.monthlySalaryUSD,
+      quickAttUser.workHoursPerMonth
+    );
+    const calc = computeTardinessDeduction({
+      minutesLate,
+      hourlyRateUSD,
+      bcvRate: settings.bcvRate || 1,
+      excused: quickAttExcused,
+      status,
+    });
+    return { scheduled, tol, status, minutesLate, hourlyRateUSD, ...calc };
+  }, [quickAttUser, quickAttTime, quickAttExcused, settings.bcvRate]);
+
+  const handleQuickInlineSave = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!effectiveQuickUserId || !quickAttDate || !quickAttTime) return;
+    upsertStaffAttendance({
+      userId: effectiveQuickUserId,
+      date: quickAttDate,
+      checkInTime: quickAttTime,
+      checkOutTime: quickAttOutTime || undefined,
+      deductionExcused: quickAttExcused,
+      notes: quickAttNotes || undefined,
+      checkInSource: 'ADMIN',
+    });
+    if (attendanceRange === 'TODAY' && quickAttDate !== todayISO) {
+      setAttendanceRange('MONTH');
+    }
+    showToast(
+      `Llegada guardada para ${quickAttUser?.name || 'trabajador'} el ${quickAttDate} a las ${formatTime12h(quickAttTime)}.`
+    );
+    setQuickAttNotes('');
+    setQuickAttExcused(false);
+    setQuickAttOutTime('');
+  };
+
   // =========================================================================
   // Tab 3: Performance Evaluation & Reports
   // =========================================================================
@@ -1045,66 +1102,278 @@ export const StaffManagementView: React.FC = () => {
             </div>
           </div>
 
+          {/* Inline Manual Arrival Entry Bar (Day + Time + Live Deduction Preview) */}
+          {employeeAccounts.length > 0 && (
+            <form
+              onSubmit={handleQuickInlineSave}
+              className="bg-white border border-slate-200 rounded-xl p-4 space-y-3"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <p className="text-xs font-bold text-slate-900">
+                  Registrar llegada (elige el día y escribe o selecciona la hora)
+                </p>
+                {quickAttPreview && (
+                  <span
+                    className={`text-[11px] font-bold tabular-nums ${
+                      quickAttPreview.status === 'PUNTUAL'
+                        ? 'text-emerald-700'
+                        : quickAttExcused
+                        ? 'text-slate-500 line-through'
+                        : 'text-rose-700'
+                    }`}
+                  >
+                    {quickAttPreview.status === 'PUNTUAL'
+                      ? `Puntual (entrada ${formatTime12h(quickAttPreview.scheduled)})`
+                      : `Tarde +${quickAttPreview.minutesLate} min (${(quickAttPreview.minutesLate / 60).toFixed(2)} h)${
+                          quickAttPreview.hourlyRateUSD > 0
+                            ? ` · Descuento -${formatUSD(quickAttPreview.deductionUSD)}`
+                            : ' · Sin sueldo config.'
+                        }`}
+                  </span>
+                )}
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-12 gap-2.5 items-end">
+                <div className="lg:col-span-3">
+                  <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+                    Trabajador
+                  </label>
+                  <select
+                    required
+                    value={effectiveQuickUserId}
+                    onChange={(e) => {
+                      const nextId = e.target.value;
+                      setQuickAttUserId(nextId);
+                      const emp = employeeAccounts.find((u) => u.id === nextId);
+                      if (emp?.scheduledStartTime) {
+                        setQuickAttTime(emp.scheduledStartTime);
+                      }
+                    }}
+                    className="w-full px-2.5 py-2 text-xs bg-white border border-slate-200 rounded-lg"
+                  >
+                    {employeeAccounts.map((u) => (
+                      <option key={u.id} value={u.id}>
+                        {u.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div className="lg:col-span-2">
+                  <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+                    Día
+                  </label>
+                  <input
+                    type="date"
+                    required
+                    value={quickAttDate}
+                    onChange={(e) => setQuickAttDate(e.target.value)}
+                    className="w-full px-2.5 py-2 text-xs font-mono border border-slate-200 rounded-lg bg-white"
+                  />
+                </div>
+
+                <div className="lg:col-span-2">
+                  <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+                    Hora que llegó
+                  </label>
+                  <input
+                    type="time"
+                    required
+                    value={quickAttTime}
+                    onChange={(e) => setQuickAttTime(e.target.value)}
+                    className="w-full px-2.5 py-2 text-xs font-mono border border-slate-200 rounded-lg bg-white"
+                  />
+                </div>
+
+                <div className="lg:col-span-2">
+                  <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+                    Salida (opcional)
+                  </label>
+                  <input
+                    type="time"
+                    value={quickAttOutTime}
+                    onChange={(e) => setQuickAttOutTime(e.target.value)}
+                    className="w-full px-2.5 py-2 text-xs font-mono border border-slate-200 rounded-lg bg-white"
+                  />
+                </div>
+
+                <div className="lg:col-span-3 flex items-center gap-2">
+                  <input
+                    type="text"
+                    value={quickAttNotes}
+                    onChange={(e) => setQuickAttNotes(e.target.value)}
+                    placeholder="Nota (opcional)"
+                    className="w-full px-2.5 py-2 text-xs border border-slate-200 rounded-lg bg-white min-w-0"
+                  />
+                  <button
+                    type="submit"
+                    className="px-3.5 py-2 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold rounded-lg flex items-center gap-1.5 shrink-0 whitespace-nowrap cursor-pointer"
+                  >
+                    <LogIn className="w-3.5 h-3.5" />
+                    <span>Guardar</span>
+                  </button>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="text-[11px] text-slate-500 mr-0.5">Hora rápida:</span>
+                  {['08:00', '08:30', '09:00', '09:30', '10:00'].map((hhmm) => (
+                    <button
+                      key={hhmm}
+                      type="button"
+                      onClick={() => setQuickAttTime(hhmm)}
+                      className={`px-2 py-0.5 text-[11px] font-mono rounded border cursor-pointer transition-colors ${
+                        quickAttTime === hhmm
+                          ? 'bg-slate-900 text-white border-slate-900'
+                          : 'bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100'
+                      }`}
+                    >
+                      {formatTime12h(hhmm)}
+                    </button>
+                  ))}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setQuickAttDate(getLocalTodayISO());
+                      setQuickAttTime(getLocalTimeHHMM());
+                    }}
+                    className="px-2 py-0.5 text-[11px] font-semibold rounded border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 cursor-pointer"
+                  >
+                    Ahora
+                  </button>
+                </div>
+
+                {quickAttPreview && quickAttPreview.status === 'TARDE' && (
+                  <label className="flex items-center gap-1.5 text-[11px] font-semibold text-amber-900 cursor-pointer select-none">
+                    <input
+                      type="checkbox"
+                      checked={quickAttExcused}
+                      onChange={(e) => setQuickAttExcused(e.target.checked)}
+                      className="rounded border-amber-300"
+                    />
+                    <span>Exonerar descuento (justificada)</span>
+                  </label>
+                )}
+              </div>
+            </form>
+          )}
+
           {/* Quick Today Check-in Strip for Active Employees */}
           {activeEmployees.length > 0 && attendanceRange === 'TODAY' && (
             <div className="bg-white border border-slate-200 rounded-xl p-4">
-              <div className="flex items-center justify-between mb-3">
+              <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
                 <p className="text-xs font-bold text-slate-900">
                   Control rápido de jornada — Hoy ({todayISO})
                 </p>
                 <p className="text-[11px] text-slate-500">
-                  La llegada se registra automáticamente cuando el trabajador inicia sesión, o puedes marcarla aquí.
+                  Ajusta el día o la hora directamente en cada tarjeta antes de marcar llegada.
                 </p>
               </div>
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
                 {activeEmployees.map((emp) => {
                   const rec = staffAttendance.find((r) => r.userId === emp.id && r.date === todayISO);
+                  const draft = cardInputs[emp.id] || {
+                    date: todayISO,
+                    time: emp.scheduledStartTime || '08:00',
+                  };
                   return (
                     <div
                       key={emp.id}
-                      className="border border-slate-200 rounded-lg p-3 flex items-center justify-between gap-2 bg-slate-50/50"
+                      className="border border-slate-200 rounded-lg p-3 space-y-2.5 bg-slate-50/50"
                     >
-                      <div className="min-w-0">
-                        <p className="text-xs font-bold text-slate-900 truncate">{emp.name}</p>
-                        <p className="text-[11px] text-slate-500 tabular-nums">
-                          {rec
-                            ? rec.punctualityStatus === 'PUNTUAL'
-                              ? `Llegó ${formatTime12h(rec.checkInTime)} · Puntual`
-                              : rec.punctualityStatus === 'TARDE'
-                              ? `Llegó ${formatTime12h(rec.checkInTime)} · +${rec.minutesLate} min`
-                              : rec.punctualityStatus
-                            : `Entrada ${formatTime12h(emp.scheduledStartTime || '08:00')} · Sin marcar`}
-                        </p>
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <p className="text-xs font-bold text-slate-900 truncate">{emp.name}</p>
+                          <p className="text-[11px] text-slate-500 tabular-nums">
+                            {rec
+                              ? rec.punctualityStatus === 'PUNTUAL'
+                                ? `Llegó ${formatTime12h(rec.checkInTime)} · Puntual`
+                                : rec.punctualityStatus === 'TARDE'
+                                ? `Llegó ${formatTime12h(rec.checkInTime)} · +${rec.minutesLate} min`
+                                : rec.punctualityStatus
+                              : `Entrada ${formatTime12h(emp.scheduledStartTime || '08:00')} · Sin marcar`}
+                          </p>
+                        </div>
+                        {rec && (
+                          <button
+                            type="button"
+                            onClick={() => openAttendanceModal(rec)}
+                            className="p-1 text-slate-400 hover:text-slate-900 hover:bg-white rounded cursor-pointer shrink-0"
+                            title="Editar fecha u hora"
+                          >
+                            <Edit3 className="w-3.5 h-3.5" />
+                          </button>
+                        )}
                       </div>
+
                       {!rec ? (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            recordStaffCheckIn(emp, 'ADMIN');
-                            showToast(`Llegada marcada para ${emp.name}.`);
-                          }}
-                          className="px-2.5 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold rounded-md flex items-center gap-1 shrink-0 cursor-pointer"
-                        >
-                          <LogIn className="w-3 h-3" />
-                          <span>Llegada</span>
-                        </button>
+                        <div className="flex items-center gap-1.5">
+                          <input
+                            type="date"
+                            value={draft.date}
+                            onChange={(e) =>
+                              setCardInputs((prev) => ({
+                                ...prev,
+                                [emp.id]: { ...draft, date: e.target.value },
+                              }))
+                            }
+                            className="w-[116px] px-1.5 py-1 text-[11px] font-mono bg-white border border-slate-200 rounded-md min-w-0"
+                            title="Día de llegada"
+                          />
+                          <input
+                            type="time"
+                            value={draft.time}
+                            onChange={(e) =>
+                              setCardInputs((prev) => ({
+                                ...prev,
+                                [emp.id]: { ...draft, time: e.target.value },
+                              }))
+                            }
+                            className="w-[88px] px-1.5 py-1 text-[11px] font-mono bg-white border border-slate-200 rounded-md min-w-0"
+                            title="Hora de llegada"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const chosenDate = draft.date || todayISO;
+                              const chosenTime = draft.time || getLocalTimeHHMM();
+                              upsertStaffAttendance({
+                                userId: emp.id,
+                                date: chosenDate,
+                                checkInTime: chosenTime,
+                                checkInSource: 'ADMIN',
+                              });
+                              if (chosenDate !== todayISO) setAttendanceRange('MONTH');
+                              showToast(
+                                `Llegada guardada para ${emp.name} (${chosenDate} · ${formatTime12h(chosenTime)}).`
+                              );
+                            }}
+                            className="px-2.5 py-1 bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold rounded-md flex items-center gap-1 shrink-0 cursor-pointer ml-auto"
+                          >
+                            <LogIn className="w-3 h-3" />
+                            <span>Llegada</span>
+                          </button>
+                        </div>
                       ) : !rec.checkOutTime &&
                         (rec.punctualityStatus === 'PUNTUAL' || rec.punctualityStatus === 'TARDE') ? (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            recordStaffCheckOut(rec.id);
-                            showToast(`Salida marcada para ${emp.name}.`);
-                          }}
-                          className="px-2.5 py-1.5 bg-slate-900 hover:bg-slate-800 text-white text-[11px] font-bold rounded-md flex items-center gap-1 shrink-0 cursor-pointer"
-                        >
-                          <LogOut className="w-3 h-3" />
-                          <span>Salida</span>
-                        </button>
+                        <div className="flex items-center justify-end gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              recordStaffCheckOut(rec.id);
+                              showToast(`Salida marcada para ${emp.name}.`);
+                            }}
+                            className="px-2.5 py-1 bg-slate-900 hover:bg-slate-800 text-white text-[11px] font-bold rounded-md flex items-center gap-1 shrink-0 cursor-pointer"
+                          >
+                            <LogOut className="w-3 h-3" />
+                            <span>Salida</span>
+                          </button>
+                        </div>
                       ) : (
-                        <span className="text-[11px] font-semibold text-slate-500 shrink-0 tabular-nums">
+                        <p className="text-[11px] font-semibold text-slate-500 text-right tabular-nums">
                           {rec.checkOutTime ? `Sal. ${formatTime12h(rec.checkOutTime)}` : rec.punctualityStatus}
-                        </span>
+                        </p>
                       )}
                     </div>
                   );

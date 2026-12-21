@@ -84,8 +84,11 @@ export const WeeklyPayrollPanel: React.FC<WeeklyPayrollPanelProps> = ({
     expenses,
     treasuryCommitments,
     treasuryAccounts,
+    serviceOrders,
+    technicians,
     addExpense,
     settleStaffAttendanceWeek,
+    settleTechnicianDebtsInWeeklyPayroll,
     toggleAttendanceDeductionExcused,
     sendStaffNotification,
     settings,
@@ -126,6 +129,8 @@ export const WeeklyPayrollPanel: React.FC<WeeklyPayrollPanelProps> = ({
         attendanceRecords: staffAttendance,
         expenses,
         treasuryCommitments,
+        serviceOrders,
+        technicians,
         weekStart: weekBounds.weekStart,
         weekEnd: weekBounds.weekEnd,
         bcvRate,
@@ -137,6 +142,8 @@ export const WeeklyPayrollPanel: React.FC<WeeklyPayrollPanelProps> = ({
     staffAttendance,
     expenses,
     treasuryCommitments,
+    serviceOrders,
+    technicians,
     weekBounds.weekStart,
     weekBounds.weekEnd,
     bcvRate,
@@ -158,9 +165,10 @@ export const WeeklyPayrollPanel: React.FC<WeeklyPayrollPanelProps> = ({
         advancesUSD: acc.advancesUSD + s.advancesTotalUSD,
         lateUSD: acc.lateUSD + s.lateDeductionUSD,
         lateHours: acc.lateHours + s.totalLateHours,
+        workshopUSD: acc.workshopUSD + s.workshopDebtTotalUSD,
         netUSD: acc.netUSD + s.netPayUSD,
       }),
-      { baseUSD: 0, advancesUSD: 0, lateUSD: 0, lateHours: 0, netUSD: 0 }
+      { baseUSD: 0, advancesUSD: 0, lateUSD: 0, lateHours: 0, workshopUSD: 0, netUSD: 0 }
     );
   }, [workerSummaries]);
 
@@ -210,7 +218,7 @@ export const WeeklyPayrollPanel: React.FC<WeeklyPayrollPanelProps> = ({
         deductFromTreasury: Boolean(selectedAccount),
         skipTreasuryDeduction: !selectedAccount,
         skipCommitmentDeduction: true,
-        notes: `${payrollTag} Base: ${formatUSD(activeSummary.weeklyBaseUSD)} · Vales: -${formatUSD(activeSummary.advancesTotalUSD)} · Tardanzas (${activeSummary.totalLateHours.toFixed(2)}h): -${formatUSD(activeSummary.lateDeductionUSD)} · Neto pagado: ${formatUSD(netPayUSD)}`,
+        notes: `${payrollTag} Base: ${formatUSD(activeSummary.weeklyBaseUSD)} · Vales: -${formatUSD(activeSummary.advancesTotalUSD)} · Tardanzas (${activeSummary.totalLateHours.toFixed(2)}h): -${formatUSD(activeSummary.lateDeductionUSD)} · Cobros taller: -${formatUSD(activeSummary.workshopDebtTotalUSD)} · Neto pagado: ${formatUSD(netPayUSD)}`,
       });
     }
 
@@ -219,6 +227,19 @@ export const WeeklyPayrollPanel: React.FC<WeeklyPayrollPanelProps> = ({
       settleStaffAttendanceWeek(
         unsettledLateEntries.map((l) => l.record.id),
         weekBounds.weekStart
+      );
+    }
+
+    // 2b. Mark queued workshop direct-collection debts as deducted so they are never double-discounted
+    if (activeSummary.unsettledWorkshopDebts.length > 0) {
+      settleTechnicianDebtsInWeeklyPayroll(
+        activeSummary.unsettledWorkshopDebts.map((d) => ({
+          orderId: d.row.order.id,
+          paymentId: d.row.payment.id,
+          amountUSD: d.deductAmountUSD,
+        })),
+        weekBounds.weekStart,
+        payrollTag
       );
     }
 
@@ -344,10 +365,10 @@ export const WeeklyPayrollPanel: React.FC<WeeklyPayrollPanelProps> = ({
       )}
 
       {/* Team Summary Strip */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+      <div className="grid grid-cols-2 lg:grid-cols-5 gap-3">
         <div className="bg-white border border-slate-200 rounded-xl p-3.5">
           <p className="text-[11px] font-semibold text-slate-500 uppercase tracking-wider">
-            Base Semanal Equipo
+            Base Semanal
           </p>
           <p className="text-xl font-bold text-slate-900 font-mono tabular-nums mt-1">
             {formatUSD(totals.baseUSD)}
@@ -363,13 +384,11 @@ export const WeeklyPayrollPanel: React.FC<WeeklyPayrollPanelProps> = ({
           <p className="text-xl font-bold text-rose-700 font-mono tabular-nums mt-1">
             -{formatUSD(totals.advancesUSD)}
           </p>
-          <p className="text-[11px] text-slate-500 font-mono tabular-nums">
-            En la semana seleccionada
-          </p>
+          <p className="text-[11px] text-slate-500">En esta semana</p>
         </div>
         <div className="bg-white border border-slate-200 rounded-xl p-3.5">
           <p className="text-[11px] font-semibold text-slate-500 uppercase tracking-wider">
-            Descuento Tardanzas
+            Tardanzas
           </p>
           <p className="text-xl font-bold text-amber-700 font-mono tabular-nums mt-1">
             -{formatUSD(totals.lateUSD)}
@@ -378,9 +397,18 @@ export const WeeklyPayrollPanel: React.FC<WeeklyPayrollPanelProps> = ({
             {totals.lateHours.toFixed(2)} h acumuladas
           </p>
         </div>
-        <div className="bg-slate-900 text-white rounded-xl p-3.5">
+        <div className="bg-white border border-slate-200 rounded-xl p-3.5">
+          <p className="text-[11px] font-semibold text-slate-500 uppercase tracking-wider">
+            Cobros Taller
+          </p>
+          <p className="text-xl font-bold text-blue-700 font-mono tabular-nums mt-1">
+            -{formatUSD(totals.workshopUSD)}
+          </p>
+          <p className="text-[11px] text-slate-500">Deuda neta USD</p>
+        </div>
+        <div className="bg-slate-900 text-white rounded-xl p-3.5 col-span-2 lg:col-span-1">
           <p className="text-[11px] font-semibold text-slate-300 uppercase tracking-wider">
-            Neto Total a Pagar
+            Neto a Pagar
           </p>
           <p className="text-xl font-bold text-emerald-400 font-mono tabular-nums mt-1">
             {formatUSD(totals.netUSD)}
@@ -620,11 +648,51 @@ export const WeeklyPayrollPanel: React.FC<WeeklyPayrollPanelProps> = ({
                 )}
               </div>
 
+              {/* Section 3: Deuda por cobros de taller (USD) */}
+              <div className="space-y-2">
+                <div className="flex items-center justify-between">
+                  <h4 className="text-xs font-bold text-slate-900 flex items-center gap-1.5">
+                    <Receipt className="w-3.5 h-3.5 text-blue-600" />
+                    <span>Deuda por cobros de taller (USD) ({activeSummary.workshopDebts.length})</span>
+                  </h4>
+                  <span className="text-xs font-bold font-mono tabular-nums text-blue-700">
+                    -{formatUSD(activeSummary.workshopDebtTotalUSD)}
+                  </span>
+                </div>
+                {activeSummary.workshopDebts.length === 0 ? (
+                  <p className="text-xs text-slate-500 bg-slate-50 border border-dashed border-slate-200 rounded-lg p-3">
+                    Sin deudas por cobros de taller enviadas a descuento para esta semana.
+                  </p>
+                ) : (
+                  <div className="border border-slate-200 rounded-lg divide-y divide-slate-100">
+                    {activeSummary.workshopDebts.map((d) => {
+                      const { order, dc } = d.row;
+                      return (
+                        <div key={`${order.id}-${d.row.payment.id}`} className="px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+                          <div className="min-w-0">
+                            <p className="font-semibold text-slate-900">
+                              Orden #{order.orderNumber} · {order.customerName}
+                            </p>
+                            <p className="text-[11px] text-slate-500 tabular-nums">
+                              Cobrado {formatUSD(dc.collectedAmountUSD)} − Com. {formatUSD(dc.commissionAmountUSD)} (compensada)
+                              {d.alreadySettledThisWeek ? ' · Ya descontada' : ''}
+                            </p>
+                          </div>
+                          <span className="font-bold font-mono tabular-nums text-blue-700 shrink-0">
+                            -{formatUSD(d.deductAmountUSD)}
+                          </span>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+
               {/* Net Summary */}
               <div className="bg-slate-900 text-white rounded-xl p-4 flex flex-wrap items-center justify-between gap-4">
                 <div className="space-y-0.5 text-xs">
                   <p className="text-slate-300 tabular-nums">
-                    Base {formatUSD(activeSummary.weeklyBaseUSD)} − Vales {formatUSD(activeSummary.advancesTotalUSD)} − Tardanzas {formatUSD(activeSummary.lateDeductionUSD)}
+                    Base {formatUSD(activeSummary.weeklyBaseUSD)} − Vales {formatUSD(activeSummary.advancesTotalUSD)} − Tardanzas {formatUSD(activeSummary.lateDeductionUSD)} − Taller {formatUSD(activeSummary.workshopDebtTotalUSD)}
                   </p>
                   <p className="text-[11px] text-slate-400">
                     Total descontado: <strong className="text-rose-300 font-mono">-{formatUSD(activeSummary.totalDeductionsUSD)}</strong>

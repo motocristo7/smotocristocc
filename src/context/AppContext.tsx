@@ -11,6 +11,8 @@ import {
   ServiceOrderEntryType,
   ServiceOrderPaymentStatus,
   ServiceOrderPaymentRecord,
+  TechnicianDebtPaymentRecord,
+  TechnicianDirectCollectionData,
   getServiceOrderPaymentSummary,
   isSeatUpholsteryOrder,
   isSeatCoverOrder,
@@ -248,6 +250,10 @@ import {
   computeTardinessDeduction,
   DEFAULT_WORK_HOURS_PER_MONTH,
 } from '../utils/payrollAttendance';
+import {
+  computeDirectCollectionMath,
+  deriveDirectCollectionStatus,
+} from '../utils/technicianDirectCollection';
 import { getLocalTodayISO, getLocalTimeHHMM } from '../utils/taskNotifications';
 import { safeSetStorageItem } from '../utils/safeStorage';
 import {
@@ -603,6 +609,73 @@ interface AppContextType {
       markAsFullPayment?: boolean;
     }
   ) => { updatedOrder: ServiceOrder; paymentRecord: ServiceOrderPaymentRecord } | null;
+  recordTechnicianDirectCollection: (
+    orderId: string,
+    data: {
+      technicianId: string;
+      collectedCurrency: 'USD' | 'BS';
+      collectedAmountNative: number;
+      rateType: 'BCV' | 'USDT' | 'MANUAL';
+      rateApplied: number;
+      commissionBaseUSD: number;
+      commissionMode: 'PERCENT' | 'FIXED';
+      commissionRatePct: number;
+      commissionFixedUSD?: number;
+      collectionDate: string;
+      reference?: string;
+      notes?: string;
+      markAsFullPayment?: boolean;
+    }
+  ) => { updatedOrder: ServiceOrder; paymentRecord: ServiceOrderPaymentRecord } | null;
+  updateTechnicianDirectCollection: (
+    orderId: string,
+    paymentId: string,
+    updates: {
+      technicianId?: string;
+      collectedCurrency?: 'USD' | 'BS';
+      collectedAmountNative?: number;
+      rateType?: 'BCV' | 'USDT' | 'MANUAL';
+      rateApplied?: number;
+      commissionBaseUSD?: number;
+      commissionMode?: 'PERCENT' | 'FIXED';
+      commissionRatePct?: number;
+      commissionFixedUSD?: number;
+      collectionDate?: string;
+      reference?: string;
+      notes?: string;
+    }
+  ) => ServiceOrder | null;
+  reverseTechnicianDirectCollection: (
+    orderId: string,
+    paymentId: string,
+    reason: string
+  ) => { success: boolean; error?: string; updatedOrder?: ServiceOrder };
+  recordTechnicianDebtRepayment: (
+    orderId: string,
+    paymentId: string,
+    repayment: {
+      date: string;
+      currency: 'USD' | 'BS';
+      amountNative: number;
+      rateType: 'BCV' | 'USDT' | 'MANUAL';
+      rateUsed: number;
+      paymentMethod: PaymentMethod;
+      pagoMovilAccount?: PagoMovilAccountOption;
+      explicitAccountId?: string;
+      reference?: string;
+      notes?: string;
+    }
+  ) => { success: boolean; error?: string; updatedOrder?: ServiceOrder };
+  sendTechnicianDebtToWeeklyPayroll: (
+    orderId: string,
+    paymentId: string,
+    weekStart: string
+  ) => { success: boolean; error?: string; updatedOrder?: ServiceOrder };
+  settleTechnicianDebtsInWeeklyPayroll: (
+    items: Array<{ orderId: string; paymentId: string; amountUSD: number }>,
+    weekStart: string,
+    payrollTag: string
+  ) => number;
   deleteServiceOrderPayment: (orderId: string, paymentId: string) => ServiceOrder | undefined;
   deleteServiceOrder: (id: string, restoreStock?: boolean) => void;
 
@@ -10798,7 +10871,10 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
     const resolvedEntryType: ServiceOrderEntryType =
       order.entryType || (isCover ? 'FORRO' : isUpholstery ? 'ASIENTO' : 'MOTOCICLETA');
     const paySummary = getServiceOrderPaymentSummary(order, rate);
-    const orderPayments = Array.isArray(order.payments) ? order.payments : [];
+    const rawOrderPayments = Array.isArray(order.payments) ? order.payments : [];
+    const orderPayments = rawOrderPayments.filter(
+      (p) => !(p.destination === 'TECNICO_DEUDA_USD' && p.directCollection?.reversedAt)
+    );
     const sortedOrderPayments = [...orderPayments].sort((a, b) => {
       const ta = new Date(a.date || 0).getTime();
       const tb = new Date(b.date || 0).getTime();
@@ -11839,9 +11915,11 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
     }
 
     const nextPayments = existingPayments.filter((p) => p.id !== paymentId);
-    const rate = existing.bcvRate || settingsRef.current.bcvRate || 1;
-    const nextPaidUSD = Math.round(nextPayments.reduce((s, p) => s + (Number(p.amountUSD) || 0), 0) * 100) / 100;
-    const nextPaidBs = Math.round(nextPayments.reduce((s, p) => s + (Number(p.amountBs) || 0), 0) * 100) / 100;
+    const activePayments = nextPayments.filter(
+      (p) => !(p.destination === 'TECNICO_DEUDA_USD' && p.directCollection?.reversedAt)
+    );
+    const nextPaidUSD = Math.round(activePayments.reduce((s, p) => s + (Number(p.amountUSD) || 0), 0) * 100) / 100;
+    const nextPaidBs = Math.round(activePayments.reduce((s, p) => s + (Number(p.amountBs) || 0), 0) * 100) / 100;
     const nextStatus: ServiceOrderPaymentStatus =
       existing.totalCost > 0 && nextPaidUSD >= existing.totalCost - 0.02
         ? 'PAGADO'
@@ -11871,6 +11949,708 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
     syncWorkshopOrderToSale(updatedOrder);
 
     return updatedOrder;
+  };
+
+  const persistUpdatedServiceOrder = (updatedOrder: ServiceOrder) => {
+    const nextList = serviceOrdersRef.current.map((o) =>
+      o.id === updatedOrder.id ? updatedOrder : o
+    );
+    serviceOrdersRef.current = nextList;
+    setServiceOrders(nextList);
+    try {
+      idbSet(IDB_CACHE_KEYS.SERVICE_ORDERS, nextList).catch(() => {});
+    } catch {}
+    syncServiceOrderToFirestore(updatedOrder).catch((err) =>
+      console.warn('Firestore service order direct collection sync error:', err)
+    );
+    syncWorkshopOrderToSale(updatedOrder);
+  };
+
+  const reconcileDirectCollectionCommission = (params: {
+    order: ServiceOrder;
+    paymentId: string;
+    technician: Technician;
+    commissionBaseUSD: number;
+    commissionMode: 'PERCENT' | 'FIXED';
+    commissionRatePct: number;
+    commissionAmountUSD: number;
+    commissionCompensatedUSD: number;
+    previousCompensatedUSD?: number;
+    existingCommissionId?: string;
+    collectionDate: string;
+    reverseOnly?: boolean;
+  }): string | undefined => {
+    const prevComp = Math.max(0, Number(params.previousCompensatedUSD || 0));
+    const existingComm =
+      (params.existingCommissionId
+        ? serviceCommissionsRef.current.find((c) => c.id === params.existingCommissionId)
+        : undefined) ||
+      serviceCommissionsRef.current.find(
+        (c) =>
+          c.serviceOrderId === params.order.id &&
+          c.technicianId === params.technician.id &&
+          (!c.roleTag || c.roleTag === 'GENERAL')
+      );
+
+    if (params.reverseOnly) {
+      if (!existingComm) return undefined;
+      const nextPaid = Math.max(
+        0,
+        Math.round((existingComm.paidAmountUSD - prevComp) * 100) / 100
+      );
+      const updatedComm: ServiceCommission = {
+        ...existingComm,
+        paidAmountUSD: nextPaid,
+        status: computeCommissionStatus(existingComm.commissionAmountUSD, nextPaid),
+        compensatedByDirectCollectionPaymentId: undefined,
+        compensatedAmountUSD: undefined,
+        compensatedNote: `Compensación reversada (${params.order.orderNumber})`,
+        updatedAt: new Date().toISOString(),
+      };
+      const nextComms = serviceCommissionsRef.current.map((c) =>
+        c.id === existingComm.id ? updatedComm : c
+      );
+      serviceCommissionsRef.current = nextComms;
+      setServiceCommissions(nextComms);
+      syncServiceCommissionToFirestore(updatedComm).catch(() => {});
+      return existingComm.id;
+    }
+
+    const nowISO = new Date().toISOString();
+    const effectiveRate =
+      params.commissionMode === 'PERCENT'
+        ? params.commissionRatePct
+        : params.commissionBaseUSD > 0
+        ? Math.min(100, Math.round((params.commissionAmountUSD / params.commissionBaseUSD) * 10000) / 100)
+        : 0;
+
+    if (existingComm) {
+      const otherPaid = Math.max(0, existingComm.paidAmountUSD - prevComp);
+      const nextAmount = Math.max(0, Math.round(params.commissionAmountUSD * 100) / 100);
+      const nextPaid = Math.min(
+        nextAmount,
+        Math.round((otherPaid + params.commissionCompensatedUSD) * 100) / 100
+      );
+      const updatedComm: ServiceCommission = {
+        ...existingComm,
+        baseAmountUSD: params.commissionBaseUSD,
+        commissionRate: effectiveRate,
+        commissionAmountUSD: nextAmount,
+        paidAmountUSD: nextPaid,
+        status: computeCommissionStatus(nextAmount, nextPaid),
+        compensatedByDirectCollectionPaymentId: params.paymentId,
+        compensatedAmountUSD: params.commissionCompensatedUSD,
+        compensatedNote: `Compensada en cobro directo del técnico (${params.order.orderNumber}) · $${params.commissionCompensatedUSD.toFixed(2)}`,
+        updatedAt: nowISO,
+      };
+      const nextComms = serviceCommissionsRef.current.map((c) =>
+        c.id === existingComm.id ? updatedComm : c
+      );
+      serviceCommissionsRef.current = nextComms;
+      setServiceCommissions(nextComms);
+      syncServiceCommissionToFirestore(updatedComm).catch(() => {});
+      return existingComm.id;
+    }
+
+    if (params.commissionAmountUSD <= 0) return undefined;
+
+    const motoLabel = [
+      params.order.motorcycle?.brand,
+      params.order.motorcycle?.model,
+      params.order.motorcycle?.plate && params.order.motorcycle.plate !== 'ASIENTO'
+        ? `(${params.order.motorcycle.plate})`
+        : '',
+    ]
+      .filter(Boolean)
+      .join(' ')
+      .trim();
+
+    const newComm: ServiceCommission = {
+      id: `comm-dc-${params.paymentId}`,
+      serviceOrderId: params.order.id,
+      roleTag: 'GENERAL',
+      orderNumber: params.order.orderNumber,
+      technicianId: params.technician.id,
+      technicianName: params.technician.name,
+      technicianPhone: params.technician.phone,
+      motorcycleLabel: motoLabel || params.order.serviceType || 'Taller',
+      customerName: params.order.customerName,
+      serviceDescription: params.order.reportedIssue || params.order.serviceType || 'Servicio de taller',
+      baseAmountUSD: params.commissionBaseUSD,
+      commissionRate: effectiveRate,
+      commissionAmountUSD: params.commissionAmountUSD,
+      paidAmountUSD: Math.min(params.commissionAmountUSD, params.commissionCompensatedUSD),
+      status: computeCommissionStatus(
+        params.commissionAmountUSD,
+        Math.min(params.commissionAmountUSD, params.commissionCompensatedUSD)
+      ),
+      compensatedByDirectCollectionPaymentId: params.paymentId,
+      compensatedAmountUSD: params.commissionCompensatedUSD,
+      compensatedNote: `Compensada en cobro directo del técnico (${params.order.orderNumber}) · $${params.commissionCompensatedUSD.toFixed(2)}`,
+      workDate: `${params.collectionDate}T12:00:00.000Z`,
+      createdAt: nowISO,
+    };
+    const nextComms = [newComm, ...serviceCommissionsRef.current];
+    serviceCommissionsRef.current = nextComms;
+    setServiceCommissions(nextComms);
+    syncServiceCommissionToFirestore(newComm).catch(() => {});
+    return newComm.id;
+  };
+
+  const recordTechnicianDirectCollection: AppContextType['recordTechnicianDirectCollection'] = (
+    orderId,
+    data
+  ) => {
+    const existing = serviceOrdersRef.current.find((o) => o.id === orderId);
+    const technician = techniciansRef.current.find((t) => t.id === data.technicianId);
+    if (!existing || !technician) return null;
+
+    const safeRate = data.rateApplied > 0 ? data.rateApplied : settingsRef.current.bcvRate || 1;
+    const calc = computeDirectCollectionMath({
+      collectedCurrency: data.collectedCurrency,
+      collectedAmountNative: data.collectedAmountNative,
+      rateApplied: safeRate,
+      commissionBaseUSD: data.commissionBaseUSD,
+      commissionMode: data.commissionMode,
+      commissionRatePct: data.commissionRatePct,
+      commissionFixedUSD: data.commissionFixedUSD,
+    });
+    if (calc.collectedAmountUSD <= 0) return null;
+
+    const nowISO = new Date().toISOString();
+    const paymentId = `orddc-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    const amountBs =
+      data.collectedCurrency === 'BS'
+        ? Math.round(data.collectedAmountNative * 100) / 100
+        : Math.round(calc.collectedAmountUSD * safeRate * 100) / 100;
+
+    const linkedCommissionId = reconcileDirectCollectionCommission({
+      order: existing,
+      paymentId,
+      technician,
+      commissionBaseUSD: data.commissionBaseUSD,
+      commissionMode: data.commissionMode,
+      commissionRatePct: data.commissionRatePct,
+      commissionAmountUSD: calc.commissionAmountUSD,
+      commissionCompensatedUSD: calc.commissionCompensatedUSD,
+      collectionDate: data.collectionDate,
+    });
+
+    const initialStatus = deriveDirectCollectionStatus({
+      netDebtUSD: calc.netDebtUSD,
+      paidToBusinessUSD: 0,
+      weeklyDeductedUSD: 0,
+    });
+
+    const directCollection: TechnicianDirectCollectionData = {
+      technicianId: technician.id,
+      technicianName: technician.name,
+      technicianPhone: technician.phone,
+      collectedCurrency: data.collectedCurrency,
+      collectedAmountNative: Math.round(data.collectedAmountNative * 100) / 100,
+      rateType: data.rateType,
+      rateApplied: safeRate,
+      collectedAmountUSD: calc.collectedAmountUSD,
+      commissionBaseUSD: Math.round(data.commissionBaseUSD * 100) / 100,
+      commissionMode: data.commissionMode,
+      commissionRatePct: data.commissionRatePct,
+      commissionFixedUSD:
+        data.commissionMode === 'FIXED' ? Math.round((data.commissionFixedUSD || 0) * 100) / 100 : undefined,
+      commissionAmountUSD: calc.commissionAmountUSD,
+      netDebtUSD: calc.netDebtUSD,
+      technicianCreditUSD: calc.technicianCreditUSD,
+      commissionCompensatedUSD: calc.commissionCompensatedUSD,
+      paidToBusinessUSD: 0,
+      weeklyDeductedUSD: 0,
+      remainingDebtUSD: initialStatus.remainingDebtUSD,
+      status: initialStatus.status,
+      linkedCommissionId,
+      collectionDate: data.collectionDate,
+      reference: data.reference?.trim() || existing.orderNumber,
+      notes: data.notes?.trim() || undefined,
+      repayments: [],
+      createdAt: nowISO,
+      updatedAt: nowISO,
+    };
+
+    // IMPORTANT: Do NOT record Treasury cash/bank income here!
+    const paymentRecord: ServiceOrderPaymentRecord = {
+      id: paymentId,
+      date: `${data.collectionDate}T12:00:00.000Z`,
+      amountUSD: calc.collectedAmountUSD,
+      amountBs,
+      currencyMode: data.collectedCurrency,
+      bcvRate: safeRate,
+      paymentMethod:
+        data.collectedCurrency === 'BS' ? 'Efectivo Bs' : 'Dólares Efectivo (USD)',
+      destination: 'TECNICO_DEUDA_USD',
+      directCollection,
+      reference: data.reference?.trim() || existing.orderNumber,
+      notes:
+        data.notes?.trim() ||
+        `Cobrado directo por ${technician.name} · Deuda neta USD: $${calc.netDebtUSD.toFixed(2)}`,
+    };
+
+    const existingPayments = Array.isArray(existing.payments) ? existing.payments : [];
+    const nextPayments = [...existingPayments, paymentRecord];
+    const activePayments = nextPayments.filter(
+      (p) => !(p.destination === 'TECNICO_DEUDA_USD' && p.directCollection?.reversedAt)
+    );
+    const nextPaidUSD =
+      Math.round(activePayments.reduce((s, p) => s + (Number(p.amountUSD) || 0), 0) * 100) / 100;
+    const nextPaidBs =
+      Math.round(activePayments.reduce((s, p) => s + (Number(p.amountBs) || 0), 0) * 100) / 100;
+    const isPaidFull =
+      Boolean(data.markAsFullPayment) ||
+      (existing.totalCost > 0 && nextPaidUSD >= existing.totalCost - 0.02);
+
+    const updatedOrder: ServiceOrder = {
+      ...existing,
+      paymentStatus: isPaidFull ? 'PAGADO' : nextPaidUSD > 0.009 ? 'ABONO' : 'PENDIENTE',
+      paidAmountUSD: nextPaidUSD,
+      paidAmountBs: nextPaidBs,
+      payments: nextPayments,
+      updatedAt: nowISO,
+    };
+
+    persistUpdatedServiceOrder(updatedOrder);
+    return { updatedOrder, paymentRecord };
+  };
+
+  const updateTechnicianDirectCollection: AppContextType['updateTechnicianDirectCollection'] = (
+    orderId,
+    paymentId,
+    updates
+  ) => {
+    const existing = serviceOrdersRef.current.find((o) => o.id === orderId);
+    if (!existing) return null;
+    const payments = Array.isArray(existing.payments) ? existing.payments : [];
+    const target = payments.find((p) => p.id === paymentId);
+    if (!target || target.destination !== 'TECNICO_DEUDA_USD' || !target.directCollection) {
+      return null;
+    }
+    const prevDc = target.directCollection;
+    if (prevDc.reversedAt) return null;
+
+    const nextTech =
+      (updates.technicianId
+        ? techniciansRef.current.find((t) => t.id === updates.technicianId)
+        : undefined) ||
+      techniciansRef.current.find((t) => t.id === prevDc.technicianId) || {
+        id: prevDc.technicianId,
+        name: prevDc.technicianName,
+        phone: prevDc.technicianPhone || '',
+        commissionRate: prevDc.commissionRatePct,
+        active: true,
+        createdAt: prevDc.createdAt,
+      };
+
+    const collectedCurrency = updates.collectedCurrency ?? prevDc.collectedCurrency;
+    const collectedAmountNative =
+      updates.collectedAmountNative ?? prevDc.collectedAmountNative;
+    const rateType = updates.rateType ?? prevDc.rateType;
+    const rateApplied = updates.rateApplied ?? prevDc.rateApplied;
+    const commissionBaseUSD = updates.commissionBaseUSD ?? prevDc.commissionBaseUSD;
+    const commissionMode = updates.commissionMode ?? prevDc.commissionMode;
+    const commissionRatePct = updates.commissionRatePct ?? prevDc.commissionRatePct;
+    const commissionFixedUSD =
+      updates.commissionFixedUSD !== undefined
+        ? updates.commissionFixedUSD
+        : prevDc.commissionFixedUSD;
+    const collectionDate = updates.collectionDate ?? prevDc.collectionDate;
+
+    const calc = computeDirectCollectionMath({
+      collectedCurrency,
+      collectedAmountNative,
+      rateApplied,
+      commissionBaseUSD,
+      commissionMode,
+      commissionRatePct,
+      commissionFixedUSD,
+    });
+    const amountBs =
+      collectedCurrency === 'BS'
+        ? Math.round(collectedAmountNative * 100) / 100
+        : Math.round(calc.collectedAmountUSD * rateApplied * 100) / 100;
+
+    const linkedCommissionId = reconcileDirectCollectionCommission({
+      order: existing,
+      paymentId,
+      technician: nextTech,
+      commissionBaseUSD,
+      commissionMode,
+      commissionRatePct,
+      commissionAmountUSD: calc.commissionAmountUSD,
+      commissionCompensatedUSD: calc.commissionCompensatedUSD,
+      previousCompensatedUSD: prevDc.commissionCompensatedUSD,
+      existingCommissionId: prevDc.linkedCommissionId,
+      collectionDate,
+    });
+
+    const derived = deriveDirectCollectionStatus({
+      ...prevDc,
+      netDebtUSD: calc.netDebtUSD,
+    });
+
+    const nextDc: TechnicianDirectCollectionData = {
+      ...prevDc,
+      technicianId: nextTech.id,
+      technicianName: nextTech.name,
+      technicianPhone: nextTech.phone,
+      collectedCurrency,
+      collectedAmountNative: Math.round(collectedAmountNative * 100) / 100,
+      rateType,
+      rateApplied,
+      collectedAmountUSD: calc.collectedAmountUSD,
+      commissionBaseUSD: Math.round(commissionBaseUSD * 100) / 100,
+      commissionMode,
+      commissionRatePct,
+      commissionFixedUSD: commissionMode === 'FIXED' ? commissionFixedUSD : undefined,
+      commissionAmountUSD: calc.commissionAmountUSD,
+      netDebtUSD: calc.netDebtUSD,
+      technicianCreditUSD: calc.technicianCreditUSD,
+      commissionCompensatedUSD: calc.commissionCompensatedUSD,
+      remainingDebtUSD: derived.remainingDebtUSD,
+      status: derived.status,
+      linkedCommissionId,
+      collectionDate,
+      reference: updates.reference !== undefined ? updates.reference.trim() || undefined : prevDc.reference,
+      notes: updates.notes !== undefined ? updates.notes.trim() || undefined : prevDc.notes,
+      updatedAt: new Date().toISOString(),
+    };
+
+    const nextPayments = payments.map((p) =>
+      p.id === paymentId
+        ? {
+            ...p,
+            date: `${collectionDate}T12:00:00.000Z`,
+            amountUSD: calc.collectedAmountUSD,
+            amountBs,
+            currencyMode: collectedCurrency,
+            bcvRate: rateApplied,
+            directCollection: nextDc,
+            reference: nextDc.reference,
+            notes: nextDc.notes || `Cobrado directo por ${nextTech.name} · Deuda neta USD: $${calc.netDebtUSD.toFixed(2)}`,
+          }
+        : p
+    );
+    const activePayments = nextPayments.filter(
+      (p) => !(p.destination === 'TECNICO_DEUDA_USD' && p.directCollection?.reversedAt)
+    );
+    const nextPaidUSD =
+      Math.round(activePayments.reduce((s, p) => s + (Number(p.amountUSD) || 0), 0) * 100) / 100;
+    const nextPaidBs =
+      Math.round(activePayments.reduce((s, p) => s + (Number(p.amountBs) || 0), 0) * 100) / 100;
+
+    const updatedOrder: ServiceOrder = {
+      ...existing,
+      paymentStatus:
+        existing.totalCost > 0 && nextPaidUSD >= existing.totalCost - 0.02
+          ? 'PAGADO'
+          : nextPaidUSD > 0.009
+          ? 'ABONO'
+          : 'PENDIENTE',
+      paidAmountUSD: nextPaidUSD,
+      paidAmountBs: nextPaidBs,
+      payments: nextPayments,
+      updatedAt: new Date().toISOString(),
+    };
+    persistUpdatedServiceOrder(updatedOrder);
+    return updatedOrder;
+  };
+
+  const reverseTechnicianDirectCollection: AppContextType['reverseTechnicianDirectCollection'] = (
+    orderId,
+    paymentId,
+    reason
+  ) => {
+    const cleanReason = reason.trim();
+    if (!cleanReason) {
+      return { success: false, error: 'Indica el motivo del reverso.' };
+    }
+    const existing = serviceOrdersRef.current.find((o) => o.id === orderId);
+    if (!existing) return { success: false, error: 'Orden no encontrada.' };
+    const payments = Array.isArray(existing.payments) ? existing.payments : [];
+    const target = payments.find((p) => p.id === paymentId);
+    if (!target || target.destination !== 'TECNICO_DEUDA_USD' || !target.directCollection) {
+      return { success: false, error: 'Registro no encontrado.' };
+    }
+    const dc = target.directCollection;
+    if (dc.reversedAt) return { success: false, error: 'Este registro ya fue reversado.' };
+    if ((dc.paidToBusinessUSD || 0) > 0.009) {
+      return {
+        success: false,
+        error: 'Este cobro ya tiene abonos entregados en Tesorería. Registra el ajuste correspondiente antes de reversar.',
+      };
+    }
+    if ((dc.weeklyDeductedUSD || 0) > 0.009) {
+      return {
+        success: false,
+        error: 'Esta deuda ya fue descontada en Pago Semanal y no puede reversarse directamente.',
+      };
+    }
+
+    const tech = techniciansRef.current.find((t) => t.id === dc.technicianId) || {
+      id: dc.technicianId,
+      name: dc.technicianName,
+      phone: dc.technicianPhone || '',
+      commissionRate: dc.commissionRatePct,
+      active: true,
+      createdAt: dc.createdAt,
+    };
+
+    reconcileDirectCollectionCommission({
+      order: existing,
+      paymentId,
+      technician: tech,
+      commissionBaseUSD: dc.commissionBaseUSD,
+      commissionMode: dc.commissionMode,
+      commissionRatePct: dc.commissionRatePct,
+      commissionAmountUSD: dc.commissionAmountUSD,
+      commissionCompensatedUSD: 0,
+      previousCompensatedUSD: dc.commissionCompensatedUSD,
+      existingCommissionId: dc.linkedCommissionId,
+      collectionDate: dc.collectionDate,
+      reverseOnly: true,
+    });
+
+    const nowISO = new Date().toISOString();
+    const nextPayments = payments.map((p) =>
+      p.id === paymentId
+        ? {
+            ...p,
+            directCollection: {
+              ...dc,
+              status: 'REVERSADO' as const,
+              remainingDebtUSD: 0,
+              reversedAt: nowISO,
+              reversedReason: cleanReason,
+              updatedAt: nowISO,
+            },
+          }
+        : p
+    );
+    const activePayments = nextPayments.filter(
+      (p) => !(p.destination === 'TECNICO_DEUDA_USD' && p.directCollection?.reversedAt)
+    );
+    const nextPaidUSD =
+      Math.round(activePayments.reduce((s, p) => s + (Number(p.amountUSD) || 0), 0) * 100) / 100;
+    const nextPaidBs =
+      Math.round(activePayments.reduce((s, p) => s + (Number(p.amountBs) || 0), 0) * 100) / 100;
+
+    const updatedOrder: ServiceOrder = {
+      ...existing,
+      paymentStatus:
+        existing.totalCost > 0 && nextPaidUSD >= existing.totalCost - 0.02
+          ? 'PAGADO'
+          : nextPaidUSD > 0.009
+          ? 'ABONO'
+          : 'PENDIENTE',
+      paidAmountUSD: nextPaidUSD,
+      paidAmountBs: nextPaidBs,
+      payments: nextPayments,
+      updatedAt: nowISO,
+    };
+    persistUpdatedServiceOrder(updatedOrder);
+    return { success: true, updatedOrder };
+  };
+
+  const recordTechnicianDebtRepayment: AppContextType['recordTechnicianDebtRepayment'] = (
+    orderId,
+    paymentId,
+    repayment
+  ) => {
+    const existing = serviceOrdersRef.current.find((o) => o.id === orderId);
+    if (!existing) return { success: false, error: 'Orden no encontrada.' };
+    const payments = Array.isArray(existing.payments) ? existing.payments : [];
+    const target = payments.find((p) => p.id === paymentId);
+    if (!target || target.destination !== 'TECNICO_DEUDA_USD' || !target.directCollection) {
+      return { success: false, error: 'Cobro directo no encontrado.' };
+    }
+    const dc = target.directCollection;
+    if (dc.reversedAt) return { success: false, error: 'El registro está reversado.' };
+
+    const safeRate = repayment.rateUsed > 0 ? repayment.rateUsed : settingsRef.current.bcvRate || 1;
+    const native = Math.max(0, Number(repayment.amountNative) || 0);
+    if (native <= 0) return { success: false, error: 'Ingresa un monto mayor a 0.' };
+
+    const appliedUSD =
+      repayment.currency === 'BS'
+        ? Math.round((native / safeRate) * 100) / 100
+        : Math.round(native * 100) / 100;
+    const appliedBs =
+      repayment.currency === 'BS'
+        ? Math.round(native * 100) / 100
+        : Math.round(appliedUSD * safeRate * 100) / 100;
+
+    const currentRemaining = deriveDirectCollectionStatus(dc).remainingDebtUSD;
+    if (currentRemaining <= 0.009) {
+      return { success: false, error: 'Esta deuda ya está saldada.' };
+    }
+
+    const creditedUSD = Math.min(currentRemaining, appliedUSD);
+    const treasuryIncome = recordAutomaticSaleIncomeInTreasury({
+      saleId: existing.id,
+      invoiceNumber: existing.orderNumber,
+      customerName: `${dc.technicianName} (Entrega taller)`,
+      amountUSD: creditedUSD,
+      amountBs: repayment.currency === 'BS' ? appliedBs : Math.round(creditedUSD * safeRate * 100) / 100,
+      bcvRate: safeRate,
+      paymentMethod: repayment.paymentMethod,
+      pagoMovilAccount: repayment.pagoMovilAccount,
+      explicitAccountId: repayment.explicitAccountId,
+      date: repayment.date,
+      category: 'Cobros de Taller / Deuda Técnico',
+      reference: repayment.reference?.trim() || existing.orderNumber,
+      notes:
+        repayment.notes?.trim() ||
+        `Entrega de ${dc.technicianName} por orden #${existing.orderNumber} (${existing.customerName})`,
+    });
+
+    const nowISO = new Date().toISOString();
+    const repRecord: TechnicianDebtPaymentRecord = {
+      id: `techrep-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      date: repayment.date,
+      createdAt: nowISO,
+      amountUSD: creditedUSD,
+      amountBs: repayment.currency === 'BS' ? appliedBs : Math.round(creditedUSD * safeRate * 100) / 100,
+      currency: repayment.currency,
+      rateType: repayment.rateType,
+      rateUsed: safeRate,
+      paymentMethod: repayment.paymentMethod,
+      pagoMovilAccount: repayment.pagoMovilAccount,
+      treasuryAccountId: treasuryIncome?.account.id,
+      treasuryAccountName: treasuryIncome?.account.name,
+      treasuryMovementId: treasuryIncome?.movement.id,
+      reference: repayment.reference?.trim() || undefined,
+      notes: repayment.notes?.trim() || undefined,
+    };
+
+    const nextPaidToBusinessUSD = Math.round(((dc.paidToBusinessUSD || 0) + creditedUSD) * 100) / 100;
+    const derived = deriveDirectCollectionStatus({
+      ...dc,
+      paidToBusinessUSD: nextPaidToBusinessUSD,
+    });
+
+    const nextDc: TechnicianDirectCollectionData = {
+      ...dc,
+      paidToBusinessUSD: nextPaidToBusinessUSD,
+      remainingDebtUSD: derived.remainingDebtUSD,
+      status: derived.status,
+      repayments: [...(dc.repayments || []), repRecord],
+      updatedAt: nowISO,
+    };
+
+    const nextPayments = payments.map((p) =>
+      p.id === paymentId ? { ...p, directCollection: nextDc } : p
+    );
+    const updatedOrder: ServiceOrder = { ...existing, payments: nextPayments, updatedAt: nowISO };
+    persistUpdatedServiceOrder(updatedOrder);
+    return { success: true, updatedOrder };
+  };
+
+  const sendTechnicianDebtToWeeklyPayroll: AppContextType['sendTechnicianDebtToWeeklyPayroll'] = (
+    orderId,
+    paymentId,
+    weekStart
+  ) => {
+    const existing = serviceOrdersRef.current.find((o) => o.id === orderId);
+    if (!existing) return { success: false, error: 'Orden no encontrada.' };
+    const payments = Array.isArray(existing.payments) ? existing.payments : [];
+    const target = payments.find((p) => p.id === paymentId);
+    if (!target || target.destination !== 'TECNICO_DEUDA_USD' || !target.directCollection) {
+      return { success: false, error: 'Cobro directo no encontrado.' };
+    }
+    const dc = target.directCollection;
+    const derived = deriveDirectCollectionStatus(dc);
+    if (dc.reversedAt) return { success: false, error: 'El registro está reversado.' };
+    if (derived.remainingDebtUSD <= 0.009) {
+      return { success: false, error: 'Esta deuda ya fue liquidada.' };
+    }
+    const nowISO = new Date().toISOString();
+    const nextDc: TechnicianDirectCollectionData = {
+      ...dc,
+      sentToWeeklyPayrollWeekStart: weekStart,
+      weeklyPayrollSettledAt: undefined,
+      status: 'EN_DESCUENTO_SEMANAL',
+      remainingDebtUSD: derived.remainingDebtUSD,
+      updatedAt: nowISO,
+    };
+    const nextPayments = payments.map((p) =>
+      p.id === paymentId ? { ...p, directCollection: nextDc } : p
+    );
+    const updatedOrder: ServiceOrder = { ...existing, payments: nextPayments, updatedAt: nowISO };
+    persistUpdatedServiceOrder(updatedOrder);
+    return { success: true, updatedOrder };
+  };
+
+  const settleTechnicianDebtsInWeeklyPayroll: AppContextType['settleTechnicianDebtsInWeeklyPayroll'] = (
+    items,
+    weekStart,
+    payrollTag
+  ) => {
+    if (!items || items.length === 0) return 0;
+    const nowISO = new Date().toISOString();
+    const touchedOrderIds = new Set<string>();
+    const mapByOrder = new Map<string, Array<{ paymentId: string; amountUSD: number }>>();
+    for (const item of items) {
+      const list = mapByOrder.get(item.orderId) || [];
+      list.push({ paymentId: item.paymentId, amountUSD: item.amountUSD });
+      mapByOrder.set(item.orderId, list);
+    }
+
+    const nextOrders = serviceOrdersRef.current.map((order) => {
+      const orderItems = mapByOrder.get(order.id);
+      if (!orderItems) return order;
+      const payments = Array.isArray(order.payments) ? order.payments : [];
+      let changed = false;
+      const nextPayments = payments.map((p) => {
+        const match = orderItems.find((it) => it.paymentId === p.id);
+        if (!match || p.destination !== 'TECNICO_DEUDA_USD' || !p.directCollection) return p;
+        const dc = p.directCollection;
+        if (dc.reversedAt || dc.weeklyPayrollSettledAt) return p;
+        const currentRemaining = deriveDirectCollectionStatus(dc).remainingDebtUSD;
+        if (currentRemaining <= 0.009) return p;
+        const applyUSD = Math.min(currentRemaining, Math.max(0, Math.round(match.amountUSD * 100) / 100));
+        const nextDeducted = Math.round(((dc.weeklyDeductedUSD || 0) + applyUSD) * 100) / 100;
+        const nextDcBase: TechnicianDirectCollectionData = {
+          ...dc,
+          weeklyDeductedUSD: nextDeducted,
+          sentToWeeklyPayrollWeekStart: weekStart,
+          weeklyPayrollSettledAt: nowISO,
+          weeklyPayrollTag: payrollTag,
+          updatedAt: nowISO,
+        };
+        const derived = deriveDirectCollectionStatus(nextDcBase);
+        changed = true;
+        return {
+          ...p,
+          directCollection: {
+            ...nextDcBase,
+            remainingDebtUSD: derived.remainingDebtUSD,
+            status: derived.status,
+          },
+        };
+      });
+      if (!changed) return order;
+      touchedOrderIds.add(order.id);
+      return { ...order, payments: nextPayments, updatedAt: nowISO };
+    });
+
+    if (touchedOrderIds.size > 0) {
+      serviceOrdersRef.current = nextOrders;
+      setServiceOrders(nextOrders);
+      try {
+        idbSet(IDB_CACHE_KEYS.SERVICE_ORDERS, nextOrders).catch(() => {});
+      } catch {}
+      for (const orderId of touchedOrderIds) {
+        const o = nextOrders.find((x) => x.id === orderId);
+        if (o) {
+          syncServiceOrderToFirestore(o).catch(() => {});
+        }
+      }
+    }
+    return touchedOrderIds.size;
   };
 
   const deleteServiceOrder = (id: string, restoreStock: boolean = true) => {
@@ -23382,6 +24162,12 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
         updateServiceOrderStatus,
         updateServiceOrder,
         recordServiceOrderPayment,
+        recordTechnicianDirectCollection,
+        updateTechnicianDirectCollection,
+        reverseTechnicianDirectCollection,
+        recordTechnicianDebtRepayment,
+        sendTechnicianDebtToWeeklyPayroll,
+        settleTechnicianDebtsInWeeklyPayroll,
         deleteServiceOrderPayment,
         deleteServiceOrder,
         technicians,

@@ -908,6 +908,70 @@ export function buildSeatCoverFabricationLabor(input: {
 
 export type ServiceOrderPaymentStatus = 'PENDIENTE' | 'ABONO' | 'PAGADO';
 
+export type ServiceOrderPaymentDestination = 'NEGOCIO' | 'TECNICO_DEUDA_USD';
+
+export type TechnicianDirectCollectionStatus =
+  | 'PENDIENTE'
+  | 'PARCIAL'
+  | 'EN_DESCUENTO_SEMANAL'
+  | 'ABONADO'
+  | 'DESCONTADO'
+  | 'COMPENSADO'
+  | 'REVERSADO';
+
+export interface TechnicianDebtPaymentRecord {
+  id: string;
+  date: string; // YYYY-MM-DD
+  createdAt: string; // ISO
+  amountUSD: number; // Abono aplicado a la deuda en USD
+  amountBs?: number; // Monto recibido en Bs si pagó en Bs
+  currency: 'USD' | 'BS';
+  rateType: 'BCV' | 'USDT' | 'MANUAL';
+  rateUsed: number; // Tasa del día aplicada
+  paymentMethod: PaymentMethod;
+  pagoMovilAccount?: PagoMovilAccountOption;
+  treasuryAccountId?: string;
+  treasuryAccountName?: string;
+  treasuryMovementId?: string;
+  reference?: string;
+  notes?: string;
+}
+
+export interface TechnicianDirectCollectionData {
+  technicianId: string;
+  technicianName: string;
+  technicianPhone?: string;
+  collectedCurrency: 'USD' | 'BS';
+  collectedAmountNative: number; // Monto cobrado en moneda original
+  rateType: 'BCV' | 'USDT' | 'MANUAL';
+  rateApplied: number; // Tasa aplicada al convertir a USD de referencia
+  collectedAmountUSD: number; // Monto cobrado convertido a USD
+  commissionBaseUSD: number; // Base comisionable (mano de obra / orden)
+  commissionMode: 'PERCENT' | 'FIXED';
+  commissionRatePct: number; // % si aplica modo porcentaje
+  commissionFixedUSD?: number; // Monto fijo si aplica modo fijo
+  commissionAmountUSD: number; // Comisión calculada en USD
+  netDebtUSD: number; // max(0, cobradoUSD - comisiónUSD)
+  technicianCreditUSD: number; // max(0, comisiónUSD - cobradoUSD)
+  commissionCompensatedUSD: number; // min(cobradoUSD, comisiónUSD) compensada en el cruce
+  paidToBusinessUSD: number; // Acumulado abonado/entregado a Tesorería
+  weeklyDeductedUSD: number; // Acumulado descontado en nómina semanal
+  remainingDebtUSD: number; // Saldo pendiente de deuda hacia el negocio
+  status: TechnicianDirectCollectionStatus;
+  linkedCommissionId?: string;
+  collectionDate: string; // YYYY-MM-DD
+  reference?: string;
+  notes?: string;
+  repayments?: TechnicianDebtPaymentRecord[];
+  sentToWeeklyPayrollWeekStart?: string; // Lunes YYYY-MM-DD si fue enviado a descuento semanal
+  weeklyPayrollSettledAt?: string; // ISO cuando se descontó en pago semanal
+  weeklyPayrollTag?: string; // Etiqueta [NOMINA:userId:weekStart]
+  reversedAt?: string;
+  reversedReason?: string;
+  createdAt: string;
+  updatedAt?: string;
+}
+
 export interface ServiceOrderPaymentRecord {
   id: string;
   date: string; // ISO string
@@ -916,6 +980,8 @@ export interface ServiceOrderPaymentRecord {
   currencyMode?: PaymentCurrencyMode; // 'BS' | 'USD'
   bcvRate: number;
   paymentMethod: PaymentMethod;
+  destination?: ServiceOrderPaymentDestination; // 'NEGOCIO' (default) | 'TECNICO_DEUDA_USD'
+  directCollection?: TechnicianDirectCollectionData;
   pagoMovilAccount?: PagoMovilAccountOption;
   treasuryAccountId?: string;
   treasuryAccountName?: string;
@@ -1038,7 +1104,10 @@ export function getServiceOrderPaymentSummary(
   const rate = order.bcvRate && order.bcvRate > 0 ? order.bcvRate : fallbackRate > 0 ? fallbackRate : 1;
   const totalUSD = Math.max(0, Math.round((Number(order.totalCost) || 0) * 100) / 100);
   const totalBs = Math.round(((order.totalCostBs !== undefined && order.totalCostBs > 0 ? order.totalCostBs : totalUSD * rate)) * 100) / 100;
-  const records = Array.isArray(order.payments) ? order.payments : [];
+  const rawRecords = Array.isArray(order.payments) ? order.payments : [];
+  const records = rawRecords.filter(
+    (p) => !(p.destination === 'TECNICO_DEUDA_USD' && p.directCollection?.reversedAt)
+  );
   const sumRecordsUSD = records.reduce((s, p) => s + (Number(p.amountUSD) || 0), 0);
   const sumRecordsBs = records.reduce((s, p) => s + (Number(p.amountBs) || 0), 0);
 
@@ -1365,6 +1434,9 @@ export interface ServiceCommission {
   commissionAmountUSD: number; // Monto total de comisión generada en USD
   paidAmountUSD: number; // Monto abonado / pagado acumulado en USD
   status: ServiceCommissionStatus;
+  compensatedByDirectCollectionPaymentId?: string; // ID del pago cobrado directo por el técnico
+  compensatedAmountUSD?: number; // Monto compensado en el cruce directo (evita doble pago)
+  compensatedNote?: string;
   workDate: string; // Fecha de la orden/reparación ISO
   createdAt: string;
   updatedAt?: string;

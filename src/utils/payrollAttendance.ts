@@ -2,11 +2,18 @@ import {
   AppUser,
   AttendancePunctualityStatus,
   BusinessExpense,
+  ServiceOrder,
   StaffAttendanceRecord,
+  Technician,
   TreasuryCommitment,
 } from '../types';
 import { formatTime12h } from './staffAnalytics';
 import { getLocalTodayISO } from './taskNotifications';
+import {
+  doesDebtMatchUser,
+  extractWorkshopTechnicianDebts,
+  WorkshopTechnicianDebtRow,
+} from './technicianDirectCollection';
 import { formatBs, formatUSD } from './whatsapp';
 
 export const DEFAULT_WORK_HOURS_PER_MONTH = 240; // 30 días x 8h estándar comercial ($200 / 240 = $0.8333 -> $0.83/h)
@@ -156,6 +163,13 @@ export interface WeeklyAdvanceEntry {
   amountBs: number;
 }
 
+export interface WeeklyWorkshopDebtEntry {
+  row: WorkshopTechnicianDebtRow;
+  deductAmountUSD: number;
+  deductAmountBs: number;
+  alreadySettledThisWeek: boolean;
+}
+
 export interface WeeklyWorkerPayrollSummary {
   user: AppUser;
   weekStart: string;
@@ -176,6 +190,10 @@ export interface WeeklyWorkerPayrollSummary {
   advances: WeeklyAdvanceEntry[];
   advancesTotalUSD: number;
   advancesTotalBs: number;
+  workshopDebts: WeeklyWorkshopDebtEntry[];
+  unsettledWorkshopDebts: WeeklyWorkshopDebtEntry[];
+  workshopDebtTotalUSD: number;
+  workshopDebtTotalBs: number;
   totalDeductionsUSD: number;
   totalDeductionsBs: number;
   netPayUSD: number;
@@ -192,6 +210,8 @@ export function buildWeeklyWorkerPayrollSummary(params: {
   attendanceRecords: StaffAttendanceRecord[];
   expenses: BusinessExpense[];
   treasuryCommitments: TreasuryCommitment[];
+  serviceOrders?: ServiceOrder[];
+  technicians?: Technician[];
   weekStart: string;
   weekEnd: string;
   bcvRate: number;
@@ -202,6 +222,8 @@ export function buildWeeklyWorkerPayrollSummary(params: {
     attendanceRecords,
     expenses,
     treasuryCommitments,
+    serviceOrders = [],
+    technicians = [],
     weekStart,
     weekEnd,
     bcvRate,
@@ -331,7 +353,48 @@ export function buildWeeklyWorkerPayrollSummary(params: {
   const advancesTotalUSD = round2(advances.reduce((sum, a) => sum + a.amountUSD, 0));
   const advancesTotalBs = round2(advancesTotalUSD * safeBcv);
 
-  const totalDeductionsUSD = round2(advancesTotalUSD + lateDeductionUSD);
+  // 3. Deuda por cobros de taller (USD) enviados a descuento semanal o ya descontados en esta semana
+  const allDebtRows = extractWorkshopTechnicianDebts(serviceOrders, { includeReversed: false });
+  const workshopDebts: WeeklyWorkshopDebtEntry[] = [];
+  for (const row of allDebtRows) {
+    const { dc } = row;
+    if (!doesDebtMatchUser(dc, user, technicians)) continue;
+    const isSettledThisWeek = Boolean(
+      dc.weeklyPayrollSettledAt &&
+        (dc.weeklyPayrollTag === payrollTag || dc.sentToWeeklyPayrollWeekStart === weekStart)
+    );
+    const isQueuedThisWeek =
+      !dc.weeklyPayrollSettledAt &&
+      dc.status === 'EN_DESCUENTO_SEMANAL' &&
+      dc.sentToWeeklyPayrollWeekStart === weekStart &&
+      dc.remainingDebtUSD > 0.009;
+
+    if (isSettledThisWeek) {
+      const amount = round2(dc.weeklyDeductedUSD > 0 ? dc.weeklyDeductedUSD : dc.netDebtUSD);
+      workshopDebts.push({
+        row,
+        deductAmountUSD: amount,
+        deductAmountBs: round2(amount * safeBcv),
+        alreadySettledThisWeek: true,
+      });
+    } else if (isQueuedThisWeek) {
+      const amount = round2(dc.remainingDebtUSD);
+      workshopDebts.push({
+        row,
+        deductAmountUSD: amount,
+        deductAmountBs: round2(amount * safeBcv),
+        alreadySettledThisWeek: false,
+      });
+    }
+  }
+
+  const unsettledWorkshopDebts = workshopDebts.filter((d) => !d.alreadySettledThisWeek);
+  const workshopDebtTotalUSD = round2(
+    workshopDebts.reduce((sum, d) => sum + d.deductAmountUSD, 0)
+  );
+  const workshopDebtTotalBs = round2(workshopDebtTotalUSD * safeBcv);
+
+  const totalDeductionsUSD = round2(advancesTotalUSD + lateDeductionUSD + workshopDebtTotalUSD);
   const totalDeductionsBs = round2(totalDeductionsUSD * safeBcv);
   const rawNetUSD = round2(weeklyBaseUSD - totalDeductionsUSD);
   const netPayUSD = rawNetUSD > 0 ? rawNetUSD : 0;
@@ -358,6 +421,10 @@ export function buildWeeklyWorkerPayrollSummary(params: {
     advances,
     advancesTotalUSD,
     advancesTotalBs,
+    workshopDebts,
+    unsettledWorkshopDebts,
+    workshopDebtTotalUSD,
+    workshopDebtTotalBs,
     totalDeductionsUSD,
     totalDeductionsBs,
     netPayUSD,
@@ -417,6 +484,20 @@ export function formatWeeklyPayrollReportText(
   const excusedLate = summary.lateEntries.filter((l) => l.excused);
   if (excusedLate.length > 0) {
     lines.push(`• (${excusedLate.length} llegada(s) tarde exonerada(s) sin descuento)`);
+  }
+
+  lines.push('');
+  lines.push(`*DEUDA POR COBROS DE TALLER (USD) (${summary.workshopDebts.length}):*`);
+  if (summary.workshopDebts.length === 0) {
+    lines.push(`• Sin deudas por cobros de taller esta semana: $0.00`);
+  } else {
+    for (const d of summary.workshopDebts) {
+      const { order, dc } = d.row;
+      lines.push(
+        `• Orden #${order.orderNumber} (${order.customerName}) — Cobrado ${formatUSD(dc.collectedAmountUSD)} − Com. ${formatUSD(dc.commissionAmountUSD)} (compensada): -${formatUSD(d.deductAmountUSD)}`
+      );
+    }
+    lines.push(`Subtotal cobros taller: *-${formatUSD(summary.workshopDebtTotalUSD)}*`);
   }
 
   lines.push('');

@@ -111,7 +111,13 @@ import {
   Package,
   ShieldCheck,
   Layers,
+  RotateCcw,
 } from 'lucide-react';
+import { TechnicianDirectCollectionForm } from './TechnicianDirectCollectionForm';
+import {
+  deriveDirectCollectionStatus,
+  getDebtStatusLabel,
+} from '../../utils/technicianDirectCollection';
 
 const SERVICE_PAYMENT_METHODS: PaymentMethod[] = [
   'Pago Móvil',
@@ -2446,6 +2452,7 @@ export const ServiceOrdersView: React.FC<ServiceOrdersViewProps> = ({ mode = 'AL
     updateServiceOrderStatus,
     updateServiceOrder,
     recordServiceOrderPayment,
+    reverseTechnicianDirectCollection,
     deleteServiceOrderPayment,
     deleteServiceOrder,
     products,
@@ -2504,7 +2511,7 @@ export const ServiceOrdersView: React.FC<ServiceOrdersViewProps> = ({ mode = 'AL
 
   // Payment / Abono Modal State
   const [paymentModalOrderId, setPaymentModalOrderId] = useState<string | null>(null);
-  const [paymentModalMode, setPaymentModalMode] = useState<'ABONO' | 'PAGADO'>('ABONO');
+  const [paymentModalMode, setPaymentModalMode] = useState<'ABONO' | 'PAGADO' | 'TECNICO'>('ABONO');
   const [paymentCurrencyMode, setPaymentCurrencyMode] = useState<PaymentCurrencyMode>('USD');
   const [paymentAmountInput, setPaymentAmountInput] = useState<string>('');
   const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>('Dólares Efectivo (USD)');
@@ -2515,6 +2522,10 @@ export const ServiceOrdersView: React.FC<ServiceOrdersViewProps> = ({ mode = 'AL
   const [paymentSyncTreasury, setPaymentSyncTreasury] = useState<boolean>(true);
   const [paymentModalError, setPaymentModalError] = useState<string | null>(null);
   const [confirmDeletePaymentId, setConfirmDeletePaymentId] = useState<string | null>(null);
+  const [editingDirectPaymentId, setEditingDirectPaymentId] = useState<string | null>(null);
+  const [reversingDirectPaymentId, setReversingDirectPaymentId] = useState<string | null>(null);
+  const [reverseDirectReason, setReverseDirectReason] = useState<string>('');
+  const [reverseDirectError, setReverseDirectError] = useState<string | null>(null);
 
   const rate = settings.bcvRate;
 
@@ -2983,6 +2994,10 @@ export const ServiceOrdersView: React.FC<ServiceOrdersViewProps> = ({ mode = 'AL
     setPaymentSyncTreasury(true);
     setPaymentModalError(null);
     setConfirmDeletePaymentId(null);
+    setEditingDirectPaymentId(null);
+    setReversingDirectPaymentId(null);
+    setReverseDirectReason('');
+    setReverseDirectError(null);
   };
 
   const handleSubmitOrderPayment = (e: React.FormEvent) => {
@@ -8639,16 +8654,14 @@ export const ServiceOrdersView: React.FC<ServiceOrdersViewProps> = ({ mode = 'AL
                     )}
                   </div>
                 ) : (
-                  <form
-                    onSubmit={handleSubmitOrderPayment}
-                    className="p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-3.5"
-                  >
-                    {/* Action mode switch */}
-                    <div className="grid grid-cols-2 gap-2">
+                  <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-3.5">
+                    {/* Action mode / destination switch */}
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
                       <button
                         type="button"
                         onClick={() => {
                           setPaymentModalMode('ABONO');
+                          setEditingDirectPaymentId(null);
                           setPaymentModalError(null);
                         }}
                         className={`py-2 px-3 rounded-xl border text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer transition-colors ${
@@ -8658,12 +8671,13 @@ export const ServiceOrdersView: React.FC<ServiceOrdersViewProps> = ({ mode = 'AL
                         }`}
                       >
                         <Wallet className="w-3.5 h-3.5" />
-                        <span>Registrar Abono Parcial</span>
+                        <span>Abono Parcial</span>
                       </button>
                       <button
                         type="button"
                         onClick={() => {
                           setPaymentModalMode('PAGADO');
+                          setEditingDirectPaymentId(null);
                           setPaymentModalError(null);
                           setPaymentAmountInput(
                             paymentCurrencyMode === 'BS'
@@ -8682,9 +8696,38 @@ export const ServiceOrdersView: React.FC<ServiceOrdersViewProps> = ({ mode = 'AL
                         }`}
                       >
                         <CheckCircle2 className="w-3.5 h-3.5" />
-                        <span>Marcar Pagado Total</span>
+                        <span>Pagado Total</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setPaymentModalMode('TECNICO');
+                          setEditingDirectPaymentId(null);
+                          setPaymentModalError(null);
+                        }}
+                        className={`py-2 px-3 rounded-xl border text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer transition-colors ${
+                          paymentModalMode === 'TECNICO'
+                            ? 'bg-slate-900 text-white border-slate-900 shadow-xs'
+                            : 'bg-white text-slate-800 border-slate-300 hover:bg-amber-50'
+                        }`}
+                      >
+                        <User className="w-3.5 h-3.5 text-amber-500" />
+                        <span>Cobrado por técnico</span>
                       </button>
                     </div>
+
+                    {paymentModalMode === 'TECNICO' ? (
+                      <TechnicianDirectCollectionForm
+                        order={paymentModalOrder}
+                        defaultAmountUSD={paySummary.remainingUSD}
+                        onSuccess={(msg) => {
+                          setEditSuccessMessage(msg);
+                          setTimeout(() => setEditSuccessMessage(null), 5000);
+                          setPaymentModalMode('ABONO');
+                        }}
+                      />
+                    ) : (
+                    <form onSubmit={handleSubmitOrderPayment} className="space-y-3.5">
 
                     {paymentModalError && (
                       <div className="p-2.5 rounded-lg bg-rose-50 border border-rose-200 text-rose-800 text-[11px] font-medium flex items-center gap-2">
@@ -8886,8 +8929,42 @@ export const ServiceOrdersView: React.FC<ServiceOrdersViewProps> = ({ mode = 'AL
                         )}
                       </button>
                     </div>
-                  </form>
+                    </form>
+                    )}
+                  </div>
                 )}
+
+                {/* Inline Edit Modal for Direct Technician Collection */}
+                {editingDirectPaymentId && paymentModalOrder && (() => {
+                  const targetPay = paymentsHistory.find((p) => p.id === editingDirectPaymentId);
+                  if (!targetPay) return null;
+                  return (
+                    <div className="p-4 rounded-xl bg-amber-50/60 border border-amber-200 space-y-2">
+                      <div className="flex items-center justify-between">
+                        <h4 className="text-xs font-bold text-slate-900">
+                          Editar Cobro por Técnico
+                        </h4>
+                        <button
+                          type="button"
+                          onClick={() => setEditingDirectPaymentId(null)}
+                          className="text-slate-400 hover:text-slate-700 cursor-pointer"
+                        >
+                          <X className="w-4 h-4" />
+                        </button>
+                      </div>
+                      <TechnicianDirectCollectionForm
+                        order={paymentModalOrder}
+                        editingPayment={targetPay}
+                        onCancel={() => setEditingDirectPaymentId(null)}
+                        onSuccess={(msg) => {
+                          setEditingDirectPaymentId(null);
+                          setEditSuccessMessage(msg);
+                          setTimeout(() => setEditSuccessMessage(null), 4500);
+                        }}
+                      />
+                    </div>
+                  );
+                })()}
 
                 {/* Payment History */}
                 <div className="space-y-2">
@@ -8902,27 +8979,60 @@ export const ServiceOrdersView: React.FC<ServiceOrdersViewProps> = ({ mode = 'AL
                     </div>
                   ) : (
                     <div className="border border-slate-200 rounded-xl overflow-hidden divide-y divide-slate-100">
-                      {paymentsHistory.map((pay) => (
+                      {paymentsHistory.map((pay) => {
+                        const isDirect = pay.destination === 'TECNICO_DEUDA_USD' && pay.directCollection;
+                        const dc = pay.directCollection;
+                        const dcDerived = dc ? deriveDirectCollectionStatus(dc) : null;
+                        const isReversed = Boolean(dc?.reversedAt);
+                        return (
                         <div
                           key={pay.id}
-                          className="p-3 bg-white hover:bg-slate-50 flex flex-col sm:flex-row sm:items-center justify-between gap-2"
+                          className={`p-3 flex flex-col gap-2 ${
+                            isReversed ? 'bg-slate-50 opacity-70' : 'bg-white hover:bg-slate-50'
+                          }`}
                         >
+                          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                           <div className="space-y-0.5 min-w-0">
                             <div className="flex flex-wrap items-center gap-2">
-                              <span className="font-mono font-bold text-emerald-800 text-xs">
+                              <span
+                                className={`font-mono font-bold text-xs ${
+                                  isReversed ? 'text-slate-400 line-through' : 'text-emerald-800'
+                                }`}
+                              >
                                 {pay.currencyMode === 'BS'
                                   ? `${formatBs(pay.amountBs)} (${formatUSD(pay.amountUSD)})`
                                   : `${formatUSD(pay.amountUSD)} (${formatBs(pay.amountBs)})`}
                               </span>
-                              <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-700 font-semibold text-[10px]">
-                                {pay.paymentMethod}
-                              </span>
-                              {pay.treasuryAccountName && (
+                              {isDirect && dc ? (
+                                <>
+                                  <span className="px-1.5 py-0.5 rounded bg-amber-100 text-amber-900 border border-amber-200 font-bold text-[10px]">
+                                    Cobrado por {dc.technicianName} (Deuda USD)
+                                  </span>
+                                  {dcDerived && (
+                                    <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-700 font-bold text-[10px]">
+                                      {getDebtStatusLabel(dcDerived.status)}
+                                    </span>
+                                  )}
+                                </>
+                              ) : (
+                                <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-700 font-semibold text-[10px]">
+                                  {pay.paymentMethod}
+                                </span>
+                              )}
+                              {!isDirect && pay.treasuryAccountName && (
                                 <span className="px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-700 border border-emerald-200 font-semibold text-[10px]">
                                   Tesorería: {pay.treasuryAccountName}
                                 </span>
                               )}
                             </div>
+                            {isDirect && dc && (
+                              <p className="text-[11px] text-slate-600 font-mono tabular-nums">
+                                Cobrado {formatUSD(dc.collectedAmountUSD)} − Com. {formatUSD(dc.commissionAmountUSD)} ={' '}
+                                <strong className="text-slate-900">Deuda neta {formatUSD(dc.netDebtUSD)}</strong>
+                                {dc.technicianCreditUSD > 0 ? ` · Saldo favor com. ${formatUSD(dc.technicianCreditUSD)}` : ''}
+                                {isReversed && dc.reversedReason ? ` · Reverso: ${dc.reversedReason}` : ''}
+                              </p>
+                            )}
                             <div className="flex flex-wrap items-center gap-2 text-[11px] text-slate-500">
                               <span>
                                 {new Date(pay.date).toLocaleString('es-VE', {
@@ -8945,8 +9055,36 @@ export const ServiceOrdersView: React.FC<ServiceOrdersViewProps> = ({ mode = 'AL
                             </div>
                           </div>
 
-                          <div className="shrink-0">
-                            {confirmDeletePaymentId === pay.id ? (
+                          <div className="shrink-0 flex items-center gap-1">
+                            {isDirect && dc ? (
+                              !isReversed && (
+                                <>
+                                  <button
+                                    type="button"
+                                    onClick={() => setEditingDirectPaymentId(pay.id)}
+                                    className="p-1.5 text-slate-500 hover:text-slate-900 hover:bg-slate-100 rounded-lg cursor-pointer"
+                                    title="Editar cobro o comisión"
+                                  >
+                                    <Edit3 className="w-3.5 h-3.5" />
+                                  </button>
+                                  {(dc.paidToBusinessUSD || 0) <= 0.009 &&
+                                    (dc.weeklyDeductedUSD || 0) <= 0.009 && (
+                                      <button
+                                        type="button"
+                                        onClick={() => {
+                                          setReversingDirectPaymentId(pay.id);
+                                          setReverseDirectReason('');
+                                          setReverseDirectError(null);
+                                        }}
+                                        className="p-1.5 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-lg cursor-pointer"
+                                        title="Reversar cobro por técnico (con motivo)"
+                                      >
+                                        <RotateCcw className="w-3.5 h-3.5" />
+                                      </button>
+                                    )}
+                                </>
+                              )
+                            ) : confirmDeletePaymentId === pay.id ? (
                               <div className="inline-flex items-center gap-1 bg-rose-50 border border-rose-200 p-1 rounded-lg">
                                 <span className="text-[10px] text-rose-700 font-semibold px-1">
                                   ¿Eliminar?
@@ -8977,8 +9115,60 @@ export const ServiceOrdersView: React.FC<ServiceOrdersViewProps> = ({ mode = 'AL
                               </button>
                             )}
                           </div>
+                          </div>
+
+                          {reversingDirectPaymentId === pay.id && (
+                            <div className="p-2.5 bg-rose-50 border border-rose-200 rounded-lg flex flex-col sm:flex-row items-stretch sm:items-center gap-2 text-xs">
+                              <input
+                                type="text"
+                                value={reverseDirectReason}
+                                onChange={(e) => setReverseDirectReason(e.target.value)}
+                                placeholder="Motivo del reverso *"
+                                className="flex-1 px-2.5 py-1.5 rounded border border-rose-300 bg-white text-xs"
+                              />
+                              <div className="flex items-center gap-1 shrink-0">
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    const res = reverseTechnicianDirectCollection(
+                                      paymentModalOrder.id,
+                                      pay.id,
+                                      reverseDirectReason
+                                    );
+                                    if (!res.success) {
+                                      setReverseDirectError(res.error || 'No se pudo reversar.');
+                                      return;
+                                    }
+                                    setReversingDirectPaymentId(null);
+                                    setReverseDirectReason('');
+                                    setReverseDirectError(null);
+                                    setEditSuccessMessage(
+                                      `Cobro directo de orden #${paymentModalOrder.orderNumber} reversado.`
+                                    );
+                                    setTimeout(() => setEditSuccessMessage(null), 4000);
+                                  }}
+                                  className="px-2.5 py-1.5 bg-rose-600 hover:bg-rose-700 text-white rounded font-bold text-[11px] cursor-pointer"
+                                >
+                                  Confirmar reverso
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setReversingDirectPaymentId(null);
+                                    setReverseDirectError(null);
+                                  }}
+                                  className="px-2 py-1.5 text-slate-600 text-[11px] cursor-pointer"
+                                >
+                                  Cancelar
+                                </button>
+                              </div>
+                              {reverseDirectError && (
+                                <p className="text-[11px] text-rose-700 sm:w-full">{reverseDirectError}</p>
+                              )}
+                            </div>
+                          )}
                         </div>
-                      ))}
+                      );})}
                     </div>
                   )}
                 </div>

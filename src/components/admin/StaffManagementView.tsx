@@ -26,6 +26,8 @@ import {
   DEFAULT_WORK_HOURS_PER_MONTH,
 } from '../../utils/payrollAttendance';
 import { WeeklyPayrollPanel } from './WeeklyPayrollPanel';
+import { TechnicianDebtsPanel } from './TechnicianDebtsPanel';
+import { extractWorkshopTechnicianDebts } from '../../utils/technicianDirectCollection';
 import { getLocalTimeHHMM, getLocalTodayISO } from '../../utils/taskNotifications';
 import { buildWhatsAppSendUrl, formatBs, formatUSD } from '../../utils/whatsapp';
 import {
@@ -58,7 +60,13 @@ import {
   Wallet,
 } from 'lucide-react';
 
-type StaffWorkspaceTab = 'USUARIOS' | 'ASISTENCIA' | 'NOMINA' | 'REPORTES' | 'NOTIFICACIONES';
+type StaffWorkspaceTab =
+  | 'USUARIOS'
+  | 'ASISTENCIA'
+  | 'DEUDAS_TALLER'
+  | 'NOMINA'
+  | 'REPORTES'
+  | 'NOTIFICACIONES';
 
 interface StaffFormState {
   name: string;
@@ -750,6 +758,14 @@ export const StaffManagementView: React.FC = () => {
         {[
           { id: 'USUARIOS' as const, label: 'Usuarios y Permisos', count: employeeAccounts.length, icon: Users },
           { id: 'ASISTENCIA' as const, label: 'Asistencia y Puntualidad', count: attendanceTodaySummary.present, icon: Clock },
+          {
+            id: 'DEUDAS_TALLER' as const,
+            label: 'Deudas Taller (USD)',
+            count: extractWorkshopTechnicianDebts(serviceOrders, { includeReversed: false }).filter(
+              (r) => r.dc.remainingDebtUSD > 0.009
+            ).length,
+            icon: Wrench,
+          },
           { id: 'NOMINA' as const, label: 'Pago Semanal', icon: Wallet },
           { id: 'REPORTES' as const, label: 'Reportes y Evaluación', icon: BarChart3 },
           { id: 'NOTIFICACIONES' as const, label: 'Notificaciones al Equipo', count: staffNotifications.length, icon: Bell },
@@ -1572,7 +1588,14 @@ export const StaffManagementView: React.FC = () => {
       )}
 
       {/* =================================================================== */}
-      {/* TAB 2B: PAGO SEMANAL (VALES + DESCUENTOS POR HORA TARDE)            */}
+      {/* TAB 2B: DEUDAS POR COBROS DE TALLER (USD)                           */}
+      {/* =================================================================== */}
+      {activeTab === 'DEUDAS_TALLER' && (
+        <TechnicianDebtsPanel onToast={showToast} />
+      )}
+
+      {/* =================================================================== */}
+      {/* TAB 2C: PAGO SEMANAL (VALES + DESCUENTOS POR HORA TARDE + TALLER)   */}
       {/* =================================================================== */}
       {activeTab === 'NOMINA' && (
         <WeeklyPayrollPanel

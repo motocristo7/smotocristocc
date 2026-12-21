@@ -243,6 +243,11 @@ import {
   verifyPasswordClient,
 } from '../utils/authCrypto';
 import { computePunctuality, calculateWorkedMinutes } from '../utils/staffAnalytics';
+import {
+  computeHourlyRateUSD,
+  computeTardinessDeduction,
+  DEFAULT_WORK_HOURS_PER_MONTH,
+} from '../utils/payrollAttendance';
 import { getLocalTodayISO, getLocalTimeHHMM } from '../utils/taskNotifications';
 import { safeSetStorageItem } from '../utils/safeStorage';
 import {
@@ -1400,6 +1405,9 @@ interface AppContextType {
     scheduledStartTime: string;
     scheduledEndTime?: string;
     lateToleranceMinutes?: number;
+    monthlySalaryUSD?: number;
+    weeklySalaryUSD?: number;
+    workHoursPerMonth?: number;
     monthlySalesGoalUSD?: number;
     linkedTechnicianId?: string;
     notes?: string;
@@ -1428,9 +1436,12 @@ interface AppContextType {
     checkInTime?: string;
     checkOutTime?: string;
     punctualityStatus?: AttendancePunctualityStatus;
+    deductionExcused?: boolean;
     notes?: string;
     checkInSource?: 'AUTO_LOGIN' | 'MANUAL_STAFF' | 'ADMIN';
   }) => StaffAttendanceRecord | null;
+  toggleAttendanceDeductionExcused: (attendanceId: string) => StaffAttendanceRecord | null;
+  settleStaffAttendanceWeek: (attendanceIds: string[], weekStart: string) => number;
   deleteStaffAttendance: (attendanceId: string) => boolean;
 
   staffNotifications: StaffNotification[];
@@ -21650,6 +21661,9 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
     scheduledStartTime: string;
     scheduledEndTime?: string;
     lateToleranceMinutes?: number;
+    monthlySalaryUSD?: number;
+    weeklySalaryUSD?: number;
+    workHoursPerMonth?: number;
     monthlySalesGoalUSD?: number;
     linkedTechnicianId?: string;
     notes?: string;
@@ -21702,6 +21716,12 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
       scheduledStartTime: data.scheduledStartTime || '08:00',
       scheduledEndTime: data.scheduledEndTime || '18:00',
       lateToleranceMinutes: Math.max(0, Number(data.lateToleranceMinutes ?? 10)),
+      monthlySalaryUSD: Math.max(0, Number(data.monthlySalaryUSD || 0)) || undefined,
+      weeklySalaryUSD: Math.max(0, Number(data.weeklySalaryUSD || 0)) || undefined,
+      workHoursPerMonth:
+        Number(data.workHoursPerMonth || 0) > 0
+          ? Number(data.workHoursPerMonth)
+          : DEFAULT_WORK_HOURS_PER_MONTH,
       monthlySalesGoalUSD: Math.max(0, Number(data.monthlySalesGoalUSD || 0)),
       linkedTechnicianId: data.linkedTechnicianId || undefined,
       notes: data.notes?.trim() || undefined,
@@ -21786,6 +21806,20 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
         updates.lateToleranceMinutes !== undefined
           ? Math.max(0, Number(updates.lateToleranceMinutes))
           : existing.lateToleranceMinutes,
+      monthlySalaryUSD:
+        updates.monthlySalaryUSD !== undefined
+          ? Math.max(0, Number(updates.monthlySalaryUSD)) || undefined
+          : existing.monthlySalaryUSD,
+      weeklySalaryUSD:
+        updates.weeklySalaryUSD !== undefined
+          ? Math.max(0, Number(updates.weeklySalaryUSD)) || undefined
+          : existing.weeklySalaryUSD,
+      workHoursPerMonth:
+        updates.workHoursPerMonth !== undefined
+          ? Number(updates.workHoursPerMonth) > 0
+            ? Number(updates.workHoursPerMonth)
+            : DEFAULT_WORK_HOURS_PER_MONTH
+          : existing.workHoursPerMonth,
       monthlySalesGoalUSD:
         updates.monthlySalesGoalUSD !== undefined
           ? Math.max(0, Number(updates.monthlySalesGoalUSD))
@@ -21841,6 +21875,19 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
     const scheduledStart = targetUser.scheduledStartTime || '08:00';
     const tolerance = targetUser.lateToleranceMinutes ?? 10;
     const { status, minutesLate } = computePunctuality(checkInTime, scheduledStart, tolerance);
+    const hourlyRateUSD = computeHourlyRateUSD(
+      targetUser.monthlySalaryUSD,
+      targetUser.workHoursPerMonth
+    );
+    const bcvRate = settingsRef.current.bcvRate || 1;
+    const excused = Boolean(existingToday?.deductionExcused);
+    const deductionCalc = computeTardinessDeduction({
+      minutesLate,
+      hourlyRateUSD,
+      bcvRate,
+      excused,
+      status,
+    });
 
     const record: StaffAttendanceRecord = existingToday
       ? {
@@ -21851,6 +21898,10 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
           scheduledEndTime: targetUser.scheduledEndTime || existingToday.scheduledEndTime || '18:00',
           punctualityStatus: status,
           minutesLate,
+          lateHours: deductionCalc.lateHours,
+          hourlyRateUSD: hourlyRateUSD > 0 ? hourlyRateUSD : existingToday.hourlyRateUSD,
+          deductionUSD: deductionCalc.deductionUSD,
+          deductionBs: deductionCalc.deductionBs,
           workedMinutes: calculateWorkedMinutes(checkInTime, existingToday.checkOutTime),
           checkInSource: source,
           notes: notes !== undefined ? notes.trim() || undefined : existingToday.notes,
@@ -21868,6 +21919,10 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
           checkInTime,
           punctualityStatus: status,
           minutesLate,
+          lateHours: deductionCalc.lateHours,
+          hourlyRateUSD: hourlyRateUSD > 0 ? hourlyRateUSD : undefined,
+          deductionUSD: deductionCalc.deductionUSD,
+          deductionBs: deductionCalc.deductionBs,
           checkInSource: source,
           notes: notes?.trim() || undefined,
           createdAt: nowISO,
@@ -21937,6 +21992,7 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
     checkInTime?: string;
     checkOutTime?: string;
     punctualityStatus?: AttendancePunctualityStatus;
+    deductionExcused?: boolean;
     notes?: string;
     checkInSource?: 'AUTO_LOGIN' | 'MANUAL_STAFF' | 'ADMIN';
   }): StaffAttendanceRecord | null => {
@@ -21961,6 +22017,23 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
       minutesLate = calc.minutesLate;
     }
 
+    const hourlyRateUSD = computeHourlyRateUSD(
+      targetUser.monthlySalaryUSD,
+      targetUser.workHoursPerMonth
+    );
+    const bcvRate = settingsRef.current.bcvRate || 1;
+    const deductionExcused =
+      data.deductionExcused !== undefined
+        ? Boolean(data.deductionExcused)
+        : Boolean(existing?.deductionExcused);
+    const deductionCalc = computeTardinessDeduction({
+      minutesLate,
+      hourlyRateUSD,
+      bcvRate,
+      excused: deductionExcused,
+      status: finalStatus,
+    });
+
     const record: StaffAttendanceRecord = {
       id: recordId,
       userId: targetUser.id,
@@ -21975,6 +22048,14 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
       checkOutTime: isAbsentOrPerm ? undefined : data.checkOutTime || undefined,
       punctualityStatus: finalStatus,
       minutesLate,
+      lateHours: isAbsentOrPerm ? 0 : deductionCalc.lateHours,
+      hourlyRateUSD: hourlyRateUSD > 0 ? hourlyRateUSD : existing?.hourlyRateUSD,
+      deductionUSD: isAbsentOrPerm ? 0 : deductionCalc.deductionUSD,
+      deductionBs: isAbsentOrPerm ? 0 : deductionCalc.deductionBs,
+      deductionExcused: deductionExcused || undefined,
+      payrollSettled: existing?.payrollSettled,
+      payrollSettledAt: existing?.payrollSettledAt,
+      payrollWeekStart: existing?.payrollWeekStart,
       workedMinutes: isAbsentOrPerm
         ? undefined
         : calculateWorkedMinutes(data.checkInTime, data.checkOutTime),
@@ -21997,6 +22078,92 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
       .catch(() => {});
 
     return record;
+  };
+
+  const toggleAttendanceDeductionExcused = (attendanceId: string): StaffAttendanceRecord | null => {
+    if (!isAdmin) return null;
+    const existing = staffAttendanceRef.current.find((r) => r.id === attendanceId);
+    if (!existing) return null;
+    const targetUser = staffUsersRef.current.find((u) => u.id === existing.userId);
+    const nextExcused = !existing.deductionExcused;
+    const hourlyRateUSD =
+      targetUser && computeHourlyRateUSD(targetUser.monthlySalaryUSD, targetUser.workHoursPerMonth) > 0
+        ? computeHourlyRateUSD(targetUser.monthlySalaryUSD, targetUser.workHoursPerMonth)
+        : Number(existing.hourlyRateUSD || 0);
+    const bcvRate = settingsRef.current.bcvRate || 1;
+    const calc = computeTardinessDeduction({
+      minutesLate: existing.minutesLate || 0,
+      hourlyRateUSD,
+      bcvRate,
+      excused: nextExcused,
+      status: existing.punctualityStatus,
+    });
+    const nowISO = new Date().toISOString();
+    const updated: StaffAttendanceRecord = {
+      ...existing,
+      deductionExcused: nextExcused || undefined,
+      lateHours: calc.lateHours,
+      hourlyRateUSD: hourlyRateUSD > 0 ? hourlyRateUSD : existing.hourlyRateUSD,
+      deductionUSD: calc.deductionUSD,
+      deductionBs: calc.deductionBs,
+      updatedAt: nowISO,
+    };
+    const nextList = staffAttendanceRef.current.map((r) => (r.id === attendanceId ? updated : r));
+    staffAttendanceRef.current = nextList;
+    setStaffAttendance(nextList);
+    pendingSyncStaffAttendanceIdsRef.current.add(updated.id);
+    syncStaffAttendanceToFirestore(updated)
+      .then(() => pendingSyncStaffAttendanceIdsRef.current.delete(updated.id))
+      .catch(() => {});
+    return updated;
+  };
+
+  const settleStaffAttendanceWeek = (attendanceIds: string[], weekStart: string): number => {
+    if (!isAdmin || attendanceIds.length === 0) return 0;
+    const idSet = new Set(attendanceIds);
+    const nowISO = new Date().toISOString();
+    let updatedCount = 0;
+    const changed: StaffAttendanceRecord[] = [];
+    const nextList = staffAttendanceRef.current.map((rec) => {
+      if (!idSet.has(rec.id)) return rec;
+      const targetUser = staffUsersRef.current.find((u) => u.id === rec.userId);
+      const hourlyRateUSD =
+        targetUser && computeHourlyRateUSD(targetUser.monthlySalaryUSD, targetUser.workHoursPerMonth) > 0
+          ? computeHourlyRateUSD(targetUser.monthlySalaryUSD, targetUser.workHoursPerMonth)
+          : Number(rec.hourlyRateUSD || 0);
+      const calc = computeTardinessDeduction({
+        minutesLate: rec.minutesLate || 0,
+        hourlyRateUSD,
+        bcvRate: settingsRef.current.bcvRate || 1,
+        excused: Boolean(rec.deductionExcused),
+        status: rec.punctualityStatus,
+      });
+      updatedCount += 1;
+      const updatedRec: StaffAttendanceRecord = {
+        ...rec,
+        hourlyRateUSD: hourlyRateUSD > 0 ? hourlyRateUSD : rec.hourlyRateUSD,
+        lateHours: calc.lateHours,
+        deductionUSD: calc.deductionUSD,
+        deductionBs: calc.deductionBs,
+        payrollSettled: true,
+        payrollSettledAt: nowISO,
+        payrollWeekStart: weekStart,
+        updatedAt: nowISO,
+      };
+      changed.push(updatedRec);
+      return updatedRec;
+    });
+    if (updatedCount > 0) {
+      staffAttendanceRef.current = nextList;
+      setStaffAttendance(nextList);
+      for (const rec of changed) {
+        pendingSyncStaffAttendanceIdsRef.current.add(rec.id);
+        syncStaffAttendanceToFirestore(rec)
+          .then(() => pendingSyncStaffAttendanceIdsRef.current.delete(rec.id))
+          .catch(() => {});
+      }
+    }
+    return updatedCount;
   };
 
   const deleteStaffAttendance = (attendanceId: string): boolean => {
@@ -23384,6 +23551,8 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
         recordStaffCheckIn,
         recordStaffCheckOut,
         upsertStaffAttendance,
+        toggleAttendanceDeductionExcused,
+        settleStaffAttendanceWeek,
         deleteStaffAttendance,
         staffNotifications,
         myStaffNotifications,

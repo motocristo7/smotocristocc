@@ -117,6 +117,9 @@ export interface AppUser {
   scheduledStartTime?: string; // Hora de entrada esperada HH:mm (ej. "08:00")
   scheduledEndTime?: string; // Hora de salida esperada HH:mm (ej. "18:00")
   lateToleranceMinutes?: number; // Minutos de tolerancia antes de marcar tardanza (default 10)
+  monthlySalaryUSD?: number; // Sueldo mensual acordado en USD (ej. 200)
+  weeklySalaryUSD?: number; // Sueldo semanal base opcional en USD (default: monthlySalaryUSD / 4)
+  workHoursPerMonth?: number; // Horas mensuales base para valor/hora (default: 240 -> 200/240 = $0.83/h)
   monthlySalesGoalUSD?: number; // Meta mensual de ventas en USD (opcional para evaluación)
   linkedTechnicianId?: string; // Enlace opcional con ficha de técnico de taller
   notes?: string; // Observaciones internas de RRHH / evaluación
@@ -1896,6 +1899,14 @@ export interface StaffAttendanceRecord {
   checkOutTime?: string; // HH:mm (24h)
   punctualityStatus: AttendancePunctualityStatus;
   minutesLate: number; // 0 si puntual, >0 si llegó tarde
+  lateHours?: number; // Horas tarde decimales (minutesLate / 60)
+  hourlyRateUSD?: number; // Tarifa por hora en USD aplicada al calcular el descuento
+  deductionUSD?: number; // Descuento en USD por llegada tarde
+  deductionBs?: number; // Descuento equivalente en Bs. a tasa BCV
+  deductionExcused?: boolean; // Si true, el admin exoneró el descuento (llegada justificada)
+  payrollSettled?: boolean; // Si true, ya se descontó en un pago semanal
+  payrollSettledAt?: string; // ISO cuando se liquidó en nómina semanal
+  payrollWeekStart?: string; // YYYY-MM-DD (lunes) de la semana en que se liquidó
   workedMinutes?: number; // Minutos laborados entre llegada y salida
   checkInSource: 'AUTO_LOGIN' | 'MANUAL_STAFF' | 'ADMIN';
   notes?: string;
@@ -1908,6 +1919,7 @@ export type StaffNotificationType =
   | 'RECORDATORIO_TAREA'
   | 'MENSAJE_ADMIN'
   | 'META_VENTA'
+  | 'PAGO_SEMANAL'
   | 'SISTEMA';
 
 export type StaffNotificationPriority = 'INFO' | 'IMPORTANTE' | 'URGENTE';

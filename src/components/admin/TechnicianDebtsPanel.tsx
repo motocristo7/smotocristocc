@@ -8,6 +8,7 @@ import {
 import {
   extractWorkshopTechnicianDebts,
   getDebtStatusLabel,
+  getPaymentConceptLabel,
   summarizeDebtsByTechnician,
   WorkshopTechnicianDebtRow,
 } from '../../utils/technicianDirectCollection';
@@ -392,6 +393,17 @@ export const TechnicianDebtsPanel: React.FC<TechnicianDebtsPanelProps> = ({ onTo
                       <td className="py-3 px-4">
                         <p className="font-bold text-slate-900 font-mono">#{order.orderNumber}</p>
                         <p className="text-[11px] text-slate-500">{dc.technicianName}</p>
+                        {dc.paymentConcept && (
+                          <span
+                            className={`inline-block mt-0.5 px-1.5 py-0.5 rounded text-[9px] font-bold border ${
+                              dc.paymentConcept === 'REPUESTOS'
+                                ? 'bg-blue-50 text-blue-800 border-blue-200'
+                                : 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                            }`}
+                          >
+                            {getPaymentConceptLabel(dc.paymentConcept)}
+                          </span>
+                        )}
                       </td>
                       <td className="py-3 px-4 text-slate-700">
                         <p className="font-semibold truncate max-w-[160px]">{order.customerName}</p>

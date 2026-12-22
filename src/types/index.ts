@@ -910,6 +910,8 @@ export type ServiceOrderPaymentStatus = 'PENDIENTE' | 'ABONO' | 'PAGADO';
 
 export type ServiceOrderPaymentDestination = 'NEGOCIO' | 'TECNICO_DEUDA_USD';
 
+export type ServiceOrderPaymentConcept = 'MANO_DE_OBRA' | 'REPUESTOS' | 'GENERAL';
+
 export type TechnicianDirectCollectionStatus =
   | 'PENDIENTE'
   | 'PARCIAL'
@@ -959,6 +961,7 @@ export interface TechnicianDirectCollectionData {
   remainingDebtUSD: number; // Saldo pendiente de deuda hacia el negocio
   status: TechnicianDirectCollectionStatus;
   linkedCommissionId?: string;
+  paymentConcept?: ServiceOrderPaymentConcept; // 'MANO_DE_OBRA' | 'REPUESTOS' | 'GENERAL'
   collectionDate: string; // YYYY-MM-DD
   reference?: string;
   notes?: string;
@@ -981,6 +984,7 @@ export interface ServiceOrderPaymentRecord {
   bcvRate: number;
   paymentMethod: PaymentMethod;
   destination?: ServiceOrderPaymentDestination; // 'NEGOCIO' (default) | 'TECNICO_DEUDA_USD'
+  paymentConcept?: ServiceOrderPaymentConcept; // 'MANO_DE_OBRA' | 'REPUESTOS' | 'GENERAL'
   directCollection?: TechnicianDirectCollectionData;
   pagoMovilAccount?: PagoMovilAccountOption;
   treasuryAccountId?: string;

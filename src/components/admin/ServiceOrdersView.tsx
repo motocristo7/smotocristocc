@@ -117,6 +117,7 @@ import { TechnicianDirectCollectionForm } from './TechnicianDirectCollectionForm
 import {
   deriveDirectCollectionStatus,
   getDebtStatusLabel,
+  getPaymentConceptLabel,
 } from '../../utils/technicianDirectCollection';
 
 const SERVICE_PAYMENT_METHODS: PaymentMethod[] = [
@@ -8942,7 +8943,9 @@ export const ServiceOrdersView: React.FC<ServiceOrdersViewProps> = ({ mode = 'AL
                     <div className="p-4 rounded-xl bg-amber-50/60 border border-amber-200 space-y-2">
                       <div className="flex items-center justify-between">
                         <h4 className="text-xs font-bold text-slate-900">
-                          Editar Cobro por Técnico
+                          {targetPay.destination === 'TECNICO_DEUDA_USD' && targetPay.directCollection
+                            ? 'Editar Cobro por Técnico'
+                            : 'Editar Abono · Marcar como Cobrado por Técnico'}
                         </h4>
                         <button
                           type="button"
@@ -9017,6 +9020,17 @@ export const ServiceOrdersView: React.FC<ServiceOrdersViewProps> = ({ mode = 'AL
                               ) : (
                                 <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-700 font-semibold text-[10px]">
                                   {pay.paymentMethod}
+                                </span>
+                              )}
+                              {(dc?.paymentConcept || pay.paymentConcept) && (
+                                <span
+                                  className={`px-1.5 py-0.5 rounded font-bold text-[10px] border ${
+                                    (dc?.paymentConcept || pay.paymentConcept) === 'REPUESTOS'
+                                      ? 'bg-blue-50 text-blue-800 border-blue-200'
+                                      : 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                                  }`}
+                                >
+                                  {getPaymentConceptLabel(dc?.paymentConcept || pay.paymentConcept)}
                                 </span>
                               )}
                               {!isDirect && pay.treasuryAccountName && (
@@ -9105,14 +9119,24 @@ export const ServiceOrdersView: React.FC<ServiceOrdersViewProps> = ({ mode = 'AL
                                 </button>
                               </div>
                             ) : (
-                              <button
-                                type="button"
-                                onClick={() => setConfirmDeletePaymentId(pay.id)}
-                                className="p-1.5 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-lg cursor-pointer transition-colors"
-                                title="Eliminar pago y revertir movimiento de tesorería"
-                              >
-                                <Trash2 className="w-3.5 h-3.5" />
-                              </button>
+                              <>
+                                <button
+                                  type="button"
+                                  onClick={() => setEditingDirectPaymentId(pay.id)}
+                                  className="p-1.5 text-slate-500 hover:text-amber-700 hover:bg-amber-50 rounded-lg cursor-pointer transition-colors"
+                                  title="Editar abono / marcar como cobrado por técnico (Mano de obra o Repuestos)"
+                                >
+                                  <Edit3 className="w-3.5 h-3.5" />
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setConfirmDeletePaymentId(pay.id)}
+                                  className="p-1.5 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-lg cursor-pointer transition-colors"
+                                  title="Eliminar pago y revertir movimiento de tesorería"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                </button>
+                              </>
                             )}
                           </div>
                           </div>

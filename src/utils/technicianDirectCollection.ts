@@ -1,6 +1,7 @@
 import {
   AppUser,
   ServiceOrder,
+  ServiceOrderPaymentConcept,
   ServiceOrderPaymentRecord,
   Technician,
   TechnicianDirectCollectionData,
@@ -16,6 +17,7 @@ export interface DirectCollectionCalcInput {
   commissionMode: 'PERCENT' | 'FIXED';
   commissionRatePct: number;
   commissionFixedUSD?: number;
+  paymentConcept?: ServiceOrderPaymentConcept;
 }
 
 export interface DirectCollectionCalcResult {
@@ -35,6 +37,16 @@ export function computeDirectCollectionMath(
   const collectedAmountUSD = round2(
     input.collectedCurrency === 'BS' ? native / safeRate : native
   );
+
+  if (input.paymentConcept === 'REPUESTOS') {
+    return {
+      collectedAmountUSD,
+      commissionAmountUSD: 0,
+      netDebtUSD: collectedAmountUSD,
+      technicianCreditUSD: 0,
+      commissionCompensatedUSD: 0,
+    };
+  }
 
   const baseUSD = Math.max(0, Number(input.commissionBaseUSD) || 0);
   const pct = Math.min(100, Math.max(0, Number(input.commissionRatePct) || 0));
@@ -236,5 +248,17 @@ export function getDebtStatusLabel(status: TechnicianDirectCollectionStatus): st
       return 'Reversado';
     default:
       return status;
+  }
+}
+
+export function getPaymentConceptLabel(concept?: ServiceOrderPaymentConcept): string {
+  switch (concept) {
+    case 'MANO_DE_OBRA':
+      return 'Mano de obra';
+    case 'REPUESTOS':
+      return 'Repuestos';
+    case 'GENERAL':
+    default:
+      return 'General';
   }
 }

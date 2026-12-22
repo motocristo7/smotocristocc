@@ -1,10 +1,14 @@
 import React, { useMemo, useState } from 'react';
 import { useApp } from '../../context/AppContext';
-import { ServiceOrder, ServiceOrderPaymentRecord } from '../../types';
+import {
+  ServiceOrder,
+  ServiceOrderPaymentConcept,
+  ServiceOrderPaymentRecord,
+} from '../../types';
 import { computeDirectCollectionMath } from '../../utils/technicianDirectCollection';
 import { getLocalTodayISO } from '../../utils/taskNotifications';
 import { formatBs, formatUSD } from '../../utils/whatsapp';
-import { AlertCircle, CheckCircle2, UserCheck, Info } from 'lucide-react';
+import { AlertCircle, CheckCircle2, UserCheck, Info, Wrench, Package } from 'lucide-react';
 
 interface TechnicianDirectCollectionFormProps {
   order: ServiceOrder;
@@ -31,6 +35,7 @@ export const TechnicianDirectCollectionForm: React.FC<TechnicianDirectCollection
   const bcvRate = settings.bcvRate || 1;
   const usdtRate = settings.usdtRate || bcvRate;
   const prevDc = editingPayment?.directCollection;
+  const isConvertingRegularPayment = Boolean(editingPayment && !prevDc);
 
   const initialTechId =
     prevDc?.technicianId ||
@@ -39,27 +44,42 @@ export const TechnicianDirectCollectionForm: React.FC<TechnicianDirectCollection
     technicians[0]?.id ||
     '';
   const initialTech = technicians.find((t) => t.id === initialTechId);
+
+  const initialCurrency: 'USD' | 'BS' =
+    prevDc?.collectedCurrency ||
+    (editingPayment?.currencyMode === 'BS' ? 'BS' : 'USD');
+
+  const initialAmount = prevDc
+    ? String(prevDc.collectedAmountNative)
+    : editingPayment
+      ? String(initialCurrency === 'BS' ? editingPayment.amountBs : editingPayment.amountUSD)
+      : defaultAmountUSD && defaultAmountUSD > 0
+        ? defaultAmountUSD.toFixed(2)
+        : '';
+
+  const initialRate = prevDc
+    ? String(prevDc.rateApplied)
+    : editingPayment?.bcvRate && editingPayment.bcvRate > 0
+      ? editingPayment.bcvRate.toFixed(2)
+      : bcvRate.toFixed(2);
+
+  const initialConcept: ServiceOrderPaymentConcept =
+    prevDc?.paymentConcept || editingPayment?.paymentConcept || 'MANO_DE_OBRA';
+
   const defaultBase =
     prevDc?.commissionBaseUSD ??
-    (order.laborCost > 0 ? order.laborCost : order.totalCost || 0);
+    (editingPayment && editingPayment.amountUSD > 0
+      ? editingPayment.amountUSD
+      : order.laborCost > 0
+        ? order.laborCost
+        : order.totalCost || 0);
 
+  const [paymentConcept, setPaymentConcept] = useState<ServiceOrderPaymentConcept>(initialConcept);
   const [technicianId, setTechnicianId] = useState(initialTechId);
-  const [collectedCurrency, setCollectedCurrency] = useState<'USD' | 'BS'>(
-    prevDc?.collectedCurrency || 'USD'
-  );
-  const [amountInput, setAmountInput] = useState(
-    prevDc
-      ? String(prevDc.collectedAmountNative)
-      : defaultAmountUSD && defaultAmountUSD > 0
-      ? defaultAmountUSD.toFixed(2)
-      : ''
-  );
-  const [rateType, setRateType] = useState<'BCV' | 'USDT' | 'MANUAL'>(
-    prevDc?.rateType || 'BCV'
-  );
-  const [rateInput, setRateInput] = useState(
-    prevDc ? String(prevDc.rateApplied) : bcvRate.toFixed(2)
-  );
+  const [collectedCurrency, setCollectedCurrency] = useState<'USD' | 'BS'>(initialCurrency);
+  const [amountInput, setAmountInput] = useState(initialAmount);
+  const [rateType, setRateType] = useState<'BCV' | 'USDT' | 'MANUAL'>(prevDc?.rateType || 'BCV');
+  const [rateInput, setRateInput] = useState(initialRate);
   const [commissionMode, setCommissionMode] = useState<'PERCENT' | 'FIXED'>(
     prevDc?.commissionMode || 'PERCENT'
   );
@@ -73,10 +93,13 @@ export const TechnicianDirectCollectionForm: React.FC<TechnicianDirectCollection
     prevDc?.commissionFixedUSD !== undefined ? String(prevDc.commissionFixedUSD) : ''
   );
   const [collectionDate, setCollectionDate] = useState(
-    prevDc?.collectionDate || getLocalTodayISO()
+    prevDc?.collectionDate ||
+      (editingPayment?.date ? editingPayment.date.slice(0, 10) : getLocalTodayISO())
   );
-  const [reference, setReference] = useState(prevDc?.reference || order.orderNumber);
-  const [notes, setNotes] = useState(prevDc?.notes || '');
+  const [reference, setReference] = useState(
+    prevDc?.reference || editingPayment?.reference || order.orderNumber
+  );
+  const [notes, setNotes] = useState(prevDc?.notes || editingPayment?.notes || '');
   const [markAsFullPayment, setMarkAsFullPayment] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
@@ -104,6 +127,7 @@ export const TechnicianDirectCollectionForm: React.FC<TechnicianDirectCollection
       commissionMode,
       commissionRatePct: parseFloat(commissionRateInput) || 0,
       commissionFixedUSD: parseFloat(commissionFixedInput) || 0,
+      paymentConcept,
     });
   }, [
     collectedCurrency,
@@ -114,6 +138,7 @@ export const TechnicianDirectCollectionForm: React.FC<TechnicianDirectCollection
     commissionMode,
     commissionRateInput,
     commissionFixedInput,
+    paymentConcept,
   ]);
 
   const handleSubmit = (e: React.FormEvent) => {
@@ -145,6 +170,7 @@ export const TechnicianDirectCollectionForm: React.FC<TechnicianDirectCollection
       commissionRatePct: Math.min(100, Math.max(0, parseFloat(commissionRateInput) || 0)),
       commissionFixedUSD:
         commissionMode === 'FIXED' ? Math.max(0, parseFloat(commissionFixedInput) || 0) : undefined,
+      paymentConcept,
       collectionDate,
       reference: reference.trim() || order.orderNumber,
       notes: notes.trim() || undefined,
@@ -156,7 +182,24 @@ export const TechnicianDirectCollectionForm: React.FC<TechnicianDirectCollection
         setError('No se pudo actualizar el registro.');
         return;
       }
-      onSuccess(`Cobro directo de orden #${order.orderNumber} actualizado.`);
+      const conceptText = paymentConcept === 'REPUESTOS' ? 'Repuestos' : 'Mano de obra';
+      if (isConvertingRegularPayment) {
+        onSuccess(
+          `Abono convertido a "Cobrado por técnico" (${conceptText}).${
+            paymentConcept === 'MANO_DE_OBRA' && preview.commissionCompensatedUSD > 0
+              ? ` Comisión pagada automáticamente: ${formatUSD(preview.commissionCompensatedUSD)}.`
+              : ''
+          } Deuda neta USD: ${formatUSD(preview.netDebtUSD)}.`
+        );
+      } else {
+        onSuccess(
+          `Cobro directo de orden #${order.orderNumber} actualizado (${conceptText}).${
+            paymentConcept === 'MANO_DE_OBRA' && preview.commissionCompensatedUSD > 0
+              ? ` Comisión pagada: ${formatUSD(preview.commissionCompensatedUSD)}.`
+              : ''
+          }`
+        );
+      }
       return;
     }
 
@@ -170,7 +213,13 @@ export const TechnicianDirectCollectionForm: React.FC<TechnicianDirectCollection
     }
     const dc = res.paymentRecord.directCollection;
     onSuccess(
-      `Orden #${order.orderNumber} marcada como cobrada por ${dc?.technicianName}. Deuda neta USD: ${formatUSD(dc?.netDebtUSD || 0)}.`
+      `Orden #${order.orderNumber} marcada como cobrada por ${dc?.technicianName} (${
+        paymentConcept === 'REPUESTOS' ? 'Repuestos' : 'Mano de obra'
+      }).${
+        paymentConcept === 'MANO_DE_OBRA' && (dc?.commissionCompensatedUSD || 0) > 0
+          ? ` Comisión pagada automáticamente: ${formatUSD(dc?.commissionCompensatedUSD || 0)}.`
+          : ''
+      } Deuda neta USD: ${formatUSD(dc?.netDebtUSD || 0)}.`
     );
   };
 
@@ -187,7 +236,15 @@ export const TechnicianDirectCollectionForm: React.FC<TechnicianDirectCollection
       <div className="p-3 rounded-lg bg-amber-50 border border-amber-200 text-amber-900 flex items-start gap-2 text-[11px]">
         <Info className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
         <span>
-          <strong>No suma saldo disponible en caja/banco.</strong> La orden queda conciliada y la deuda neta fijada en USD se carga al técnico en <em>Equipo y Reportes → Deudas Taller</em>.
+          {isConvertingRegularPayment && editingPayment?.treasuryMovementId ? (
+            <>
+              <strong>Al convertir este abono a "Cobrado por técnico"</strong>, se revertirá su ingreso previo en Tesorería para no duplicar dinero en caja/banco. La deuda neta en USD se cargará al técnico en <em>Equipo y Reportes → Deudas Taller</em>.
+            </>
+          ) : (
+            <>
+              <strong>No suma saldo disponible en caja/banco.</strong> La orden queda conciliada y la deuda neta fijada en USD se carga al técnico en <em>Equipo y Reportes → Deudas Taller</em>.
+            </>
+          )}
         </span>
       </div>
 
@@ -197,6 +254,71 @@ export const TechnicianDirectCollectionForm: React.FC<TechnicianDirectCollection
           <span>{error}</span>
         </div>
       )}
+
+      {/* Concepto del abono: Mano de obra vs Repuestos */}
+      <div className="space-y-1.5">
+        <label className="block font-bold text-slate-800">
+          ¿Qué pagó el cliente con este abono? *
+        </label>
+        <div className="grid grid-cols-2 gap-2">
+          <button
+            type="button"
+            onClick={() => {
+              setPaymentConcept('MANO_DE_OBRA');
+              if (preview.collectedAmountUSD > 0 && (parseFloat(commissionBaseInput) || 0) <= 0) {
+                setCommissionBaseInput(preview.collectedAmountUSD.toFixed(2));
+              }
+            }}
+            className={`p-2.5 rounded-xl border text-left transition-all cursor-pointer flex items-start gap-2 ${
+              paymentConcept === 'MANO_DE_OBRA'
+                ? 'bg-emerald-600 text-white border-emerald-700 shadow-xs'
+                : 'bg-white text-slate-700 border-slate-300 hover:bg-emerald-50'
+            }`}
+          >
+            <Wrench
+              className={`w-4 h-4 shrink-0 mt-0.5 ${
+                paymentConcept === 'MANO_DE_OBRA' ? 'text-emerald-100' : 'text-emerald-600'
+              }`}
+            />
+            <div>
+              <span className="font-bold block text-xs">Mano de obra</span>
+              <span
+                className={`text-[10px] block ${
+                  paymentConcept === 'MANO_DE_OBRA' ? 'text-emerald-100' : 'text-slate-500'
+                }`}
+              >
+                Paga la comisión automáticamente
+              </span>
+            </div>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setPaymentConcept('REPUESTOS')}
+            className={`p-2.5 rounded-xl border text-left transition-all cursor-pointer flex items-start gap-2 ${
+              paymentConcept === 'REPUESTOS'
+                ? 'bg-blue-600 text-white border-blue-700 shadow-xs'
+                : 'bg-white text-slate-700 border-slate-300 hover:bg-blue-50'
+            }`}
+          >
+            <Package
+              className={`w-4 h-4 shrink-0 mt-0.5 ${
+                paymentConcept === 'REPUESTOS' ? 'text-blue-100' : 'text-blue-600'
+              }`}
+            />
+            <div>
+              <span className="font-bold block text-xs">Repuestos</span>
+              <span
+                className={`text-[10px] block ${
+                  paymentConcept === 'REPUESTOS' ? 'text-blue-100' : 'text-slate-500'
+                }`}
+              >
+                Sin comisión · 100% deuda al negocio
+              </span>
+            </div>
+          </button>
+        </div>
+      </div>
 
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
         <div>
@@ -295,79 +417,102 @@ export const TechnicianDirectCollectionForm: React.FC<TechnicianDirectCollection
         </div>
       </div>
 
-      {/* Commission rule */}
-      <div className="p-3 bg-white border border-slate-200 rounded-lg space-y-2.5">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <span className="font-bold text-slate-800">Comisión del técnico en esta orden</span>
-          <div className="inline-flex bg-slate-100 rounded-md p-0.5 text-[11px]">
-            <button
-              type="button"
-              onClick={() => setCommissionMode('PERCENT')}
-              className={`px-2.5 py-1 rounded font-bold cursor-pointer ${
-                commissionMode === 'PERCENT' ? 'bg-slate-900 text-white' : 'text-slate-600'
-              }`}
-            >
-              Porcentaje %
-            </button>
-            <button
-              type="button"
-              onClick={() => setCommissionMode('FIXED')}
-              className={`px-2.5 py-1 rounded font-bold cursor-pointer ${
-                commissionMode === 'FIXED' ? 'bg-slate-900 text-white' : 'text-slate-600'
-              }`}
-            >
-              Monto fijo $
-            </button>
-          </div>
+      {/* Commission rule (only for Mano de obra) */}
+      {paymentConcept === 'REPUESTOS' ? (
+        <div className="p-3 bg-blue-50 border border-blue-200 rounded-lg text-[11px] text-blue-900 flex items-start gap-2">
+          <Package className="w-4 h-4 text-blue-600 shrink-0 mt-0.5" />
+          <span>
+            Este abono corresponde a <strong>repuestos</strong>: no se descuenta ni se paga comisión de mano de obra. El <strong>100% ({formatUSD(preview.collectedAmountUSD)})</strong> queda registrado como deuda neta del técnico hacia el negocio.
+          </span>
         </div>
+      ) : (
+        <div className="p-3 bg-white border border-slate-200 rounded-lg space-y-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="font-bold text-slate-800">
+              Comisión de mano de obra (se paga automáticamente)
+            </span>
+            <div className="inline-flex bg-slate-100 rounded-md p-0.5 text-[11px]">
+              <button
+                type="button"
+                onClick={() => setCommissionMode('PERCENT')}
+                className={`px-2.5 py-1 rounded font-bold cursor-pointer ${
+                  commissionMode === 'PERCENT' ? 'bg-slate-900 text-white' : 'text-slate-600'
+                }`}
+              >
+                Porcentaje %
+              </button>
+              <button
+                type="button"
+                onClick={() => setCommissionMode('FIXED')}
+                className={`px-2.5 py-1 rounded font-bold cursor-pointer ${
+                  commissionMode === 'FIXED' ? 'bg-slate-900 text-white' : 'text-slate-600'
+                }`}
+              >
+                Monto fijo $
+              </button>
+            </div>
+          </div>
 
-        {commissionMode === 'PERCENT' ? (
-          <div className="grid grid-cols-2 gap-3">
+          {commissionMode === 'PERCENT' ? (
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <div className="flex items-center justify-between mb-1">
+                  <label className="text-[11px] font-semibold text-slate-600">
+                    Base mano de obra USD
+                  </label>
+                  {preview.collectedAmountUSD > 0 &&
+                    Math.abs((parseFloat(commissionBaseInput) || 0) - preview.collectedAmountUSD) > 0.01 && (
+                      <button
+                        type="button"
+                        onClick={() => setCommissionBaseInput(preview.collectedAmountUSD.toFixed(2))}
+                        className="text-[10px] font-bold text-emerald-700 hover:underline cursor-pointer"
+                      >
+                        Usar monto del pago ({formatUSD(preview.collectedAmountUSD)})
+                      </button>
+                    )}
+                </div>
+                <input
+                  type="number"
+                  step="any"
+                  min="0"
+                  value={commissionBaseInput}
+                  onChange={(e) => setCommissionBaseInput(e.target.value)}
+                  className="w-full p-2 rounded-lg border border-slate-300 bg-white font-mono text-xs"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+                  % Comisión del técnico
+                </label>
+                <input
+                  type="number"
+                  step="any"
+                  min="0"
+                  max="100"
+                  value={commissionRateInput}
+                  onChange={(e) => setCommissionRateInput(e.target.value)}
+                  className="w-full p-2 rounded-lg border border-slate-300 bg-white font-mono text-xs"
+                />
+              </div>
+            </div>
+          ) : (
             <div>
               <label className="block text-[11px] font-semibold text-slate-600 mb-1">
-                Base comisionable USD (mano de obra / orden)
+                Monto fijo de comisión en USD
               </label>
               <input
                 type="number"
                 step="any"
                 min="0"
-                value={commissionBaseInput}
-                onChange={(e) => setCommissionBaseInput(e.target.value)}
+                value={commissionFixedInput}
+                onChange={(e) => setCommissionFixedInput(e.target.value)}
+                placeholder="Ej. 10.00"
                 className="w-full p-2 rounded-lg border border-slate-300 bg-white font-mono text-xs"
               />
             </div>
-            <div>
-              <label className="block text-[11px] font-semibold text-slate-600 mb-1">
-                % Comisión del técnico
-              </label>
-              <input
-                type="number"
-                step="any"
-                min="0"
-                max="100"
-                value={commissionRateInput}
-                onChange={(e) => setCommissionRateInput(e.target.value)}
-                className="w-full p-2 rounded-lg border border-slate-300 bg-white font-mono text-xs"
-              />
-            </div>
-          </div>
-        ) : (
-          <div>
-            <label className="block text-[11px] font-semibold text-slate-600 mb-1">
-              Monto fijo de comisión en USD
-            </label>
-            <input
-              type="number"
-              step="any"
-              min="0"
-              value={commissionFixedInput}
-              onChange={(e) => setCommissionFixedInput(e.target.value)}
-              placeholder="Ej. 10.00"
-              className="w-full p-2 rounded-lg border border-slate-300 bg-white font-mono text-xs"
-            />
-          </div>
-        )}
-      </div>
+          )}
+        </div>
+      )}
 
       {/* Live Calculation Preview */}
       <div className="bg-slate-900 text-white rounded-xl p-3.5 space-y-1.5">
@@ -381,7 +526,11 @@ export const TechnicianDirectCollectionForm: React.FC<TechnicianDirectCollection
           </span>
         </div>
         <div className="flex items-center justify-between text-[11px] text-slate-300">
-          <span>Comisión del técnico (compensada en cruce):</span>
+          <span>
+            {paymentConcept === 'REPUESTOS'
+              ? 'Comisión del técnico (no aplica a repuestos):'
+              : 'Comisión pagada automáticamente en cruce:'}
+          </span>
           <span className="font-mono font-bold text-amber-300">
             -{formatUSD(preview.commissionAmountUSD)}
           </span>
@@ -416,7 +565,11 @@ export const TechnicianDirectCollectionForm: React.FC<TechnicianDirectCollection
             type="text"
             value={notes}
             onChange={(e) => setNotes(e.target.value)}
-            placeholder="Ej. Cliente le pagó en efectivo al mecánico"
+            placeholder={
+              paymentConcept === 'REPUESTOS'
+                ? 'Ej. Cliente pagó repuestos al mecánico'
+                : 'Ej. Cliente pagó mano de obra al mecánico'
+            }
             className="w-full p-2 rounded-lg border border-slate-300 bg-white text-xs"
           />
         </div>
@@ -451,7 +604,11 @@ export const TechnicianDirectCollectionForm: React.FC<TechnicianDirectCollection
           {editingPayment ? (
             <>
               <CheckCircle2 className="w-4 h-4 text-emerald-400" />
-              <span>Guardar Cambios</span>
+              <span>
+                {isConvertingRegularPayment
+                  ? 'Convertir a Cobrado por Técnico'
+                  : 'Guardar Cambios'}
+              </span>
             </>
           ) : (
             <>

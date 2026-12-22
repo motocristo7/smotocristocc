@@ -40,6 +40,11 @@ import { RecordCreditPaymentModal } from '../modals/RecordCreditPaymentModal';
 import { SeatCoverLaborSummaryBadge } from './SeatCoverLaborSection';
 import { MercadoLibreDeliveryManager } from '../shared/MercadoLibreTrackingCard';
 import {
+  fetchBcvRateForDate,
+  formatYmdToVeDisplay,
+  getVenezuelaTodayYmd,
+} from '../../services/bcvService';
+import {
   FileText,
   Search,
   Filter,
@@ -79,6 +84,7 @@ import {
   Truck,
   Building2,
   PieChart,
+  Loader2,
 } from 'lucide-react';
 
 function getVenezuelaYmd(input?: string | Date): string {
@@ -320,6 +326,25 @@ export const SalesDatabaseView: React.FC = () => {
   const [editMlDeliveryStatus, setEditMlDeliveryStatus] =
     useState<MercadoLibreDeliveryStatus>('EN_ESPERA_AGENCIA');
   const [editMlSendWhatsAppAfterSave, setEditMlSendWhatsAppAfterSave] = useState<boolean>(false);
+  const [editSaleDate, setEditSaleDate] = useState<string>('');
+  const [editSaleRateInput, setEditSaleRateInput] = useState<string>('');
+  const [editSaleDateTouched, setEditSaleDateTouched] = useState<boolean>(false);
+  const [editSaleRateTouched, setEditSaleRateTouched] = useState<boolean>(false);
+  const [isLoadingEditSaleRate, setIsLoadingEditSaleRate] = useState<boolean>(false);
+  const [editSaleRateMeta, setEditSaleRateMeta] = useState<{
+    effectiveDate: string;
+    isExactDate: boolean;
+    source: string;
+    isManual: boolean;
+    autoRate: number;
+    error?: string;
+  }>({
+    effectiveDate: '',
+    isExactDate: true,
+    source: 'Tasa registrada en la venta',
+    isManual: false,
+    autoRate: 0,
+  });
 
   // Modales de confirmación (reemplazan window.prompt / window.confirm bloqueados en iframes)
   const [voidModalSale, setVoidModalSale] = useState<Sale | null>(null);
@@ -1397,6 +1422,86 @@ export const SalesDatabaseView: React.FC = () => {
     setEditMlTrackingNumber(sale.mercadolibreTrackingNumber || '');
     setEditMlDeliveryStatus(sale.mercadolibreDeliveryStatus || 'EN_ESPERA_AGENCIA');
     setEditMlSendWhatsAppAfterSave(false);
+    const initialSaleYmd = sale.createdAt ? getVenezuelaYmd(sale.createdAt) : getVenezuelaTodayYmd();
+    const initialSaleRate = sale.bcvRate && sale.bcvRate > 0 ? sale.bcvRate : rate;
+    setEditSaleDate(initialSaleYmd);
+    setEditSaleRateInput(initialSaleRate > 0 ? initialSaleRate.toFixed(2) : '');
+    setEditSaleDateTouched(false);
+    setEditSaleRateTouched(false);
+    setIsLoadingEditSaleRate(false);
+    setEditSaleRateMeta({
+      effectiveDate: initialSaleYmd,
+      isExactDate: true,
+      source: 'Tasa registrada en la venta',
+      isManual: false,
+      autoRate: initialSaleRate,
+    });
+  };
+
+  const applyEditSaleRateToDrafts = (nextRate: number) => {
+    if (!Number.isFinite(nextRate) || nextRate <= 0) return;
+    const baseTotalUSD = editItemsTouched ? liveEditTotal : editSaleModal?.total || 0;
+    if (baseTotalUSD > 0 && !editIsMixto) {
+      setEditPaidAmountBs((Math.round(baseTotalUSD * nextRate * 100) / 100).toFixed(2));
+      setEditPaidBsTouched(false);
+    }
+    if (editIsMixto) {
+      setEditSplits((prev) =>
+        prev.map((sp) => {
+          const usd = parseFloat(sp.amountUSD);
+          if (!Number.isNaN(usd) && usd > 0) {
+            return { ...sp, amountBs: (Math.round(usd * nextRate * 100) / 100).toFixed(2) };
+          }
+          const bs = parseFloat(sp.amountBs);
+          if (!Number.isNaN(bs) && bs > 0 && nextRate > 0) {
+            return { ...sp, amountUSD: (Math.round((bs / nextRate) * 100) / 100).toFixed(2) };
+          }
+          return sp;
+        })
+      );
+    }
+  };
+
+  const handleChangeEditSaleDate = async (nextYmd: string) => {
+    if (!nextYmd || !editSaleModal) return;
+    setEditSaleDate(nextYmd);
+    setEditSaleDateTouched(true);
+    setIsLoadingEditSaleRate(true);
+    try {
+      const res = await fetchBcvRateForDate(nextYmd, {
+        currentLiveRate: rate,
+        localSales: sales,
+      });
+      const resolvedRate = res.success && res.rate > 0 ? res.rate : rate;
+      setEditSaleRateInput(resolvedRate > 0 ? resolvedRate.toFixed(2) : '');
+      setEditSaleRateTouched(true);
+      setEditSaleRateMeta({
+        effectiveDate: res.effectiveDate || nextYmd,
+        isExactDate: Boolean(res.isExactDate),
+        source: res.source || 'Histórico Oficial BCV',
+        isManual: false,
+        autoRate: resolvedRate,
+        error: res.error,
+      });
+      applyEditSaleRateToDrafts(resolvedRate);
+    } finally {
+      setIsLoadingEditSaleRate(false);
+    }
+  };
+
+  const handleManualEditSaleRateChange = (rawVal: string) => {
+    setEditSaleRateInput(rawVal);
+    setEditSaleRateTouched(true);
+    setEditSaleRateMeta((prev) => ({ ...prev, isManual: true, error: undefined }));
+    const parsed = parseFloat(rawVal);
+    if (Number.isFinite(parsed) && parsed > 0) {
+      applyEditSaleRateToDrafts(Math.round(parsed * 100) / 100);
+    }
+  };
+
+  const handleLookupRateForCurrentEditDate = () => {
+    if (!editSaleDate) return;
+    handleChangeEditSaleDate(editSaleDate);
   };
 
   // Helpers para edición de repuestos y cálculo de reposición / descuento en inventario
@@ -1673,13 +1778,29 @@ export const SalesDatabaseView: React.FC = () => {
       return;
     }
 
-    const saleRate = editSaleModal.bcvRate || rate;
+    const parsedEditSaleRate = parseFloat(editSaleRateInput);
+    const saleRate =
+      (editSaleRateTouched || editSaleDateTouched) &&
+      Number.isFinite(parsedEditSaleRate) &&
+      parsedEditSaleRate > 0
+        ? Math.round(parsedEditSaleRate * 100) / 100
+        : editSaleModal.bcvRate || rate;
+    const originalSaleYmd = editSaleModal.createdAt ? getVenezuelaYmd(editSaleModal.createdAt) : '';
+    const dateActuallyChanged = Boolean(
+      editSaleDateTouched && editSaleDate && editSaleDate !== originalSaleYmd
+    );
+    const rateActuallyChanged = Math.abs(saleRate - (editSaleModal.bcvRate || 0)) > 0.001;
+    const resolvedCreatedAtForEdit = dateActuallyChanged
+      ? editSaleDate === getVenezuelaTodayYmd()
+        ? new Date().toISOString()
+        : `${editSaleDate}T16:00:00.000Z`
+      : undefined;
     const targetTotalUSD = editItemsTouched ? liveEditTotal : editSaleModal.total;
     const totalActuallyChanged = Math.abs(targetTotalUSD - editSaleModal.total) > 0.005;
     let resolvedSplitsPayload: SalePaymentSplit[] | undefined;
     let resolvedExplicitTotalBs: number | undefined;
 
-    if ((editPaymentTouched || totalActuallyChanged) && editIsMixto) {
+    if ((editPaymentTouched || totalActuallyChanged || rateActuallyChanged) && editIsMixto) {
       const parsedEntries = editSplits
         .map((sp, idx) => {
           const rawUSD = parseFloat(sp.amountUSD);
@@ -1853,7 +1974,17 @@ export const SalesDatabaseView: React.FC = () => {
             syncInventoryOnItemsChange: true,
           }
         : {}),
-      ...(resolvedExplicitTotalBs !== undefined && !isTargetDeferred ? { totalBs: resolvedExplicitTotalBs } : {}),
+      ...(dateActuallyChanged && resolvedCreatedAtForEdit
+        ? { createdAt: resolvedCreatedAtForEdit, syncTreasuryPayment: true }
+        : {}),
+      ...(rateActuallyChanged
+        ? { bcvRate: saleRate, syncTreasuryPayment: true }
+        : {}),
+      ...(resolvedExplicitTotalBs !== undefined && !isTargetDeferred
+        ? { totalBs: resolvedExplicitTotalBs }
+        : rateActuallyChanged && !editIsMixto && !isTargetDeferred
+          ? { totalBs: Math.round(targetTotalUSD * saleRate * 100) / 100 }
+          : {}),
       ...(editPaymentTouched || editPaidBsTouched || conditionChanged || (totalActuallyChanged && editIsMixto)
         ? !isTargetDeferred && editIsMixto && resolvedSplitsPayload
           ? {
@@ -1933,6 +2064,11 @@ export const SalesDatabaseView: React.FC = () => {
           `Factura ${editSaleModal.invoiceNumber} actualizada: ${editPaymentMethod}${resolvedExplicitTotalBs ? ` (${formatBs(resolvedExplicitTotalBs)})` : ''} → ${destAccountLabel} (Tesorería sincronizada)`
         );
       }
+    } else if (dateActuallyChanged || rateActuallyChanged) {
+      const newBsShown = Math.round(targetTotalUSD * saleRate * 100) / 100;
+      showToast(
+        `Factura ${editSaleModal.invoiceNumber} actualizada · Fecha: ${formatYmdToVeDisplay(editSaleDate)} · Tasa: Bs. ${saleRate.toFixed(2)} · Total: ${formatBs(newBsShown)} (Tesorería sincronizada)`
+      );
     } else if (isMlEdit) {
       const mlSummary =
         editMlDeliveryType === 'RETIRO_TIENDA'
@@ -4073,7 +4209,13 @@ export const SalesDatabaseView: React.FC = () => {
 
       {/* Modal: EDITAR Repuestos (con ajuste automático de inventario), Pago, Tesorería y Cliente */}
       {editSaleModal && (() => {
-        const editSaleRate = editSaleModal.bcvRate || rate;
+        const parsedEditSaleRate = parseFloat(editSaleRateInput);
+        const editSaleRate =
+          (editSaleRateTouched || editSaleDateTouched) &&
+          Number.isFinite(parsedEditSaleRate) &&
+          parsedEditSaleRate > 0
+            ? Math.round(parsedEditSaleRate * 100) / 100
+            : editSaleModal.bcvRate || rate;
         const effectiveEditTotal = editItemsTouched ? liveEditTotal : editSaleModal.total;
         const editTotalDiff = Math.round((effectiveEditTotal - editSaleModal.total) * 100) / 100;
         const isEditVoided = Boolean(editSaleModal.isVoided || editSaleModal.creditStatus === 'ANULADO');
@@ -4092,7 +4234,7 @@ export const SalesDatabaseView: React.FC = () => {
             ) / 100
           : editPaidBsTouched && !Number.isNaN(parsedSinglePaidBs) && parsedSinglePaidBs > 0
             ? Math.round(parsedSinglePaidBs * 100) / 100
-            : editItemsTouched
+            : editItemsTouched || editSaleRateTouched || editSaleDateTouched
               ? computedBcvEditTotalBs
               : Number(editSaleModal.totalBs) > 0
                 ? Math.round(Number(editSaleModal.totalBs) * 100) / 100
@@ -4485,8 +4627,84 @@ export const SalesDatabaseView: React.FC = () => {
                     </div>
                   </div>
 
-                  {/* COLUMNA DERECHA (5 cols): Envío ML (si aplica), Tipo de Pago, Tesorería y Datos del Cliente */}
+                  {/* COLUMNA DERECHA (5 cols): Fecha/Tasa BCV, Envío ML (si aplica), Tipo de Pago, Tesorería y Datos del Cliente */}
                   <div className="lg:col-span-5 space-y-4">
+              {/* Sección Fecha de Venta y Tasa de Cambio BCV */}
+              <div
+                className={`p-3.5 rounded-xl border space-y-2.5 shadow-2xs ${
+                  editSaleDateTouched || editSaleRateTouched
+                    ? 'bg-amber-50/90 border-amber-300'
+                    : 'bg-white border-slate-200'
+                }`}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[11px] font-bold uppercase tracking-wider text-slate-800 flex items-center gap-1.5">
+                    <Calendar className="w-3.5 h-3.5 text-amber-600" />
+                    <span>Fecha de Venta y Tasa BCV</span>
+                  </span>
+                  <button
+                    type="button"
+                    onClick={handleLookupRateForCurrentEditDate}
+                    disabled={isLoadingEditSaleRate}
+                    className="inline-flex items-center gap-1 text-[10px] font-bold text-sky-700 hover:text-sky-900 bg-sky-50 hover:bg-sky-100 border border-sky-200 px-2 py-0.5 rounded-md cursor-pointer disabled:opacity-50"
+                    title="Consultar automáticamente la tasa oficial BCV de esta fecha"
+                  >
+                    <RefreshCw className={`w-3 h-3 ${isLoadingEditSaleRate ? 'animate-spin' : ''}`} />
+                    <span>Tasa del día</span>
+                  </button>
+                </div>
+
+                <div className="grid grid-cols-2 gap-2.5">
+                  <div>
+                    <label className="block text-[10px] font-semibold text-slate-600 mb-1">
+                      Fecha real de venta
+                    </label>
+                    <input
+                      type="date"
+                      value={editSaleDate}
+                      max={getVenezuelaTodayYmd()}
+                      onChange={(e) => handleChangeEditSaleDate(e.target.value)}
+                      className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white text-xs font-semibold text-slate-900 focus:outline-hidden focus:border-amber-500"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[10px] font-semibold text-slate-600 mb-1">
+                      Tasa BCV (Bs./$)
+                    </label>
+                    <div className="relative">
+                      <input
+                        type="number"
+                        step="0.01"
+                        min="0.01"
+                        value={editSaleRateInput}
+                        onChange={(e) => handleManualEditSaleRateChange(e.target.value)}
+                        className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white text-xs font-mono font-bold text-slate-900 focus:outline-hidden focus:border-amber-500 pr-7"
+                      />
+                      {isLoadingEditSaleRate && (
+                        <Loader2 className="w-3.5 h-3.5 text-amber-600 animate-spin absolute right-2 top-1/2 -translate-y-1/2" />
+                      )}
+                    </div>
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center justify-between gap-1 text-[10px] pt-1 border-t border-slate-200/70">
+                  <span className={editSaleRateMeta.error ? 'text-rose-700 font-semibold' : 'text-slate-600'}>
+                    {isLoadingEditSaleRate
+                      ? `Consultando tasa BCV del ${formatYmdToVeDisplay(editSaleDate)}...`
+                      : editSaleRateMeta.error
+                        ? editSaleRateMeta.error
+                        : editSaleRateMeta.isManual
+                          ? 'Tasa ajustada manualmente'
+                          : editSaleRateMeta.isExactDate
+                            ? `${editSaleRateMeta.source} (${formatYmdToVeDisplay(editSaleRateMeta.effectiveDate || editSaleDate)})`
+                            : `Sin tasa exacta el ${formatYmdToVeDisplay(editSaleDate)} · día hábil previo ${formatYmdToVeDisplay(editSaleRateMeta.effectiveDate)}`}
+                  </span>
+                  <span className="font-mono font-bold text-emerald-700">
+                    Nuevo Bs.: {formatBs(computedBcvEditTotalBs)}
+                  </span>
+                </div>
+              </div>
+
               {/* Sección 0 (MercadoLibre): Envío, Agencia, Guía y Estado de Seguimiento */}
               {editSaleModal.paymentType === 'MERCADOLIBRE' && (
                 <div className="p-3.5 rounded-xl bg-yellow-50/90 border border-yellow-300 space-y-3 shadow-2xs">

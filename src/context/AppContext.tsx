@@ -489,6 +489,8 @@ interface AppContextType {
     shippingNotes?: string;
     skipInventoryDeduction?: boolean;
     coverFabricationLabor?: SeatCoverFabricationLabor;
+    bcvRate?: number;
+    createdAt?: string;
   }) => Sale;
   updateSale: (
     saleId: string,
@@ -8583,6 +8585,8 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
     shippingNotes?: string;
     skipInventoryDeduction?: boolean;
     coverFabricationLabor?: SeatCoverFabricationLabor;
+    bcvRate?: number;
+    createdAt?: string;
   }): Sale => {
     const prevCustomerIds = new Set(customersRef.current.map((c) => c.id));
     const customer = ensureCustomer(
@@ -8646,7 +8650,19 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
     const nextInvoiceSeq = maxExistingSeq + 1;
     bumpLatestInvoiceSeq(nextInvoiceSeq);
     const invoiceNum = `FACT-${year}-${String(nextInvoiceSeq).padStart(4, '0')}`;
-    const rate = settingsRef.current.bcvRate;
+    const explicitRate = Number(saleData.bcvRate);
+    const rate =
+      Number.isFinite(explicitRate) && explicitRate > 0
+        ? Math.round(explicitRate * 100) / 100
+        : settingsRef.current.bcvRate;
+    const resolvedCreatedAt = (() => {
+      if (typeof saleData.createdAt === 'string' && saleData.createdAt.trim()) {
+        const parsed = new Date(saleData.createdAt);
+        if (!Number.isNaN(parsed.getTime())) return parsed.toISOString();
+      }
+      return new Date().toISOString();
+    })();
+    const resolvedSaleDateYmd = getVenezuelaDateYMD(new Date(resolvedCreatedAt));
 
     const saleId = `sale-${Date.now()}-${Math.floor(Math.random() * 1000).toString().padStart(3, '0')}`;
     const resolvedPaymentType: SalePaymentType = saleData.paymentType || 'CONTADO';
@@ -8723,6 +8739,8 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
               explicitAccountId: leg.treasuryAccountId,
               category: 'Ventas POS (Pago Mixto)',
               reference: leg.reference?.trim() || invoiceNum,
+              date: resolvedSaleDateYmd,
+              saleCreatedAt: resolvedCreatedAt,
               notes: saleData.notes
                 ? `${saleData.notes} · Pago Mixto (${i + 1}/${rawSplits.length})`
                 : `Pago Mixto (${i + 1}/${rawSplits.length})`,
@@ -8806,6 +8824,8 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
               : resolvedPaymentType === 'MERCADOLIBRE'
                 ? 'Venta MercadoLibre'
                 : 'Ventas POS',
+          date: resolvedSaleDateYmd,
+          saleCreatedAt: resolvedCreatedAt,
           notes: saleData.notes,
           deferFirestoreSync: true,
         });
@@ -8878,7 +8898,7 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
       treasuryAccountName: linkedTreasuryAccountName,
       treasuryMovementId: linkedTreasuryMovementId,
       paymentSplits: resolvedPaymentSplits,
-      createdAt: new Date().toISOString(),
+      createdAt: resolvedCreatedAt,
       source: saleData.source || 'POS',
       paymentType: resolvedPaymentType,
       creditDays:
@@ -9115,6 +9135,17 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
     }
 
     const nextRate = saleUpdates.bcvRate ?? existing.bcvRate ?? settingsRef.current.bcvRate;
+    const nextCreatedAt =
+      typeof saleUpdates.createdAt === 'string' &&
+      saleUpdates.createdAt.trim() &&
+      !Number.isNaN(new Date(saleUpdates.createdAt).getTime())
+        ? new Date(saleUpdates.createdAt).toISOString()
+        : existing.createdAt;
+    const nextCreatedAtYmd = nextCreatedAt ? getVenezuelaDateYMD(new Date(nextCreatedAt)) : undefined;
+    const rateChanged = Math.abs(nextRate - (existing.bcvRate || 0)) > 0.001;
+    const createdAtChanged = Boolean(
+      saleUpdates.createdAt && nextCreatedAt && nextCreatedAt !== existing.createdAt
+    );
     const nextDiscount =
       saleUpdates.discount !== undefined
         ? Math.max(0, Math.round((Number(saleUpdates.discount) || 0) * 100) / 100)
@@ -9220,6 +9251,8 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
     const creditPaidExplicitlyProvided = saleUpdates.creditPaidAmount !== undefined;
     const paymentChanged =
       Boolean(syncTreasuryPayment) ||
+      rateChanged ||
+      createdAtChanged ||
       ((totalChanged || totalBsChanged) && !isNextDeferred) ||
       paymentTypeChanged ||
       (isNextDeferred && creditPaidExplicitlyProvided) ||
@@ -9287,7 +9320,7 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
           linkedSaleMovements.forEach((m) => deleteTreasuryMovement(m.id, true));
 
           const recordedSplits: SalePaymentSplit[] = [];
-          const movDate = existing.createdAt ? existing.createdAt.split('T')[0] : undefined;
+          const movDate = nextCreatedAtYmd;
           for (let i = 0; i < validIncomingSplits.length; i += 1) {
             const leg = validIncomingSplits[i];
             const legUSD = Math.round((Number(leg.amountUSD) || 0) * 100) / 100;
@@ -9349,7 +9382,7 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
                 pagoMovilAccount: legPmAccount,
                 explicitAccountId: legExplicitAcc?.id,
                 date: movDate,
-                saleCreatedAt: existing.createdAt,
+                saleCreatedAt: nextCreatedAt,
                 category: 'Ventas POS (Pago Mixto)',
                 reference: leg.reference?.trim() || existing.invoiceNumber,
                 notes:
@@ -9497,8 +9530,8 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
               paymentMethod: nextPaymentMethod,
               pagoMovilAccount: nextPagoMovilAccount,
               explicitAccountId: targetAccount.id,
-              date: existing.createdAt ? existing.createdAt.split('T')[0] : undefined,
-              saleCreatedAt: existing.createdAt,
+              date: nextCreatedAtYmd,
+              saleCreatedAt: nextCreatedAt,
               category: isDeferred
                 ? 'Abono Inicial Venta'
                 : nextPaymentType === 'MERCADOLIBRE'
@@ -9555,22 +9588,26 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
               const desiredMovBs = isDeferredSingle
                 ? hasExplicitTotalBs
                   ? nextTotalBs
-                  : Math.abs(desiredMovUSD - movAmountUSD) < 0.005
-                    ? movAmountBs
-                    : Math.round(desiredMovUSD * movRate * 100) / 100
-                : subsequentPaymentsSum > 0.005
-                  ? Math.round(desiredMovUSD * movRate * 100) / 100
-                  : hasExplicitTotalBs
-                    ? nextTotalBs
+                  : rateChanged
+                    ? Math.round(desiredMovUSD * nextRate * 100) / 100
                     : Math.abs(desiredMovUSD - movAmountUSD) < 0.005
                       ? movAmountBs
-                      : Math.round(desiredMovUSD * movRate * 100) / 100;
+                      : Math.round(desiredMovUSD * movRate * 100) / 100
+                : subsequentPaymentsSum > 0.005
+                  ? Math.round(desiredMovUSD * nextRate * 100) / 100
+                  : hasExplicitTotalBs
+                    ? nextTotalBs
+                    : rateChanged
+                      ? Math.round(desiredMovUSD * nextRate * 100) / 100
+                      : Math.abs(desiredMovUSD - movAmountUSD) < 0.005
+                        ? movAmountBs
+                        : Math.round(desiredMovUSD * movRate * 100) / 100;
 
               const wasPending = isPendingTreasurySettlement(linkedMovement);
               const nextDeferCheck = shouldDeferPosSettlementToNextDay7am(
                 nextPaymentMethod,
                 targetAccount,
-                existing.createdAt
+                nextCreatedAt
               );
 
               // 1. Revert income from previous Treasury account (ONLY if it was already accredited)
@@ -9588,7 +9625,7 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
               const newNativeDelta = freshTarget.currency === 'BS' ? desiredMovBs : desiredMovUSD;
               const updatedTargetAcc =
                 !nextDeferCheck.defer && desiredMovUSD > 0
-                  ? applyAccountDelta(freshTarget, desiredMovUSD, movRate, newNativeDelta)
+                  ? applyAccountDelta(freshTarget, desiredMovUSD, nextRate, newNativeDelta)
                   : freshTarget;
 
               const methodDetail =
@@ -9603,9 +9640,11 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
                 ...linkedMovement,
                 date: nextDeferCheck.defer
                   ? nextDeferCheck.settlementDateYMD || linkedMovement.date
-                  : wasPending
-                    ? getVenezuelaDateYMD()
-                    : linkedMovement.date,
+                  : createdAtChanged && nextCreatedAtYmd
+                    ? nextCreatedAtYmd
+                    : wasPending
+                      ? getVenezuelaDateYMD()
+                      : linkedMovement.date,
                 category: isDeferredSingle
                   ? 'Abono Inicial Venta'
                   : nextPaymentType === 'MERCADOLIBRE'
@@ -9613,6 +9652,7 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
                     : 'Ventas POS',
                 amountUSD: desiredMovUSD,
                 amountBs: desiredMovBs,
+                bcvRate: nextRate,
                 accountId: updatedTargetAcc.id,
                 accountName: updatedTargetAcc.name,
                 accountGroup: updatedTargetAcc.group,
@@ -9684,8 +9724,8 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
                 paymentMethod: nextPaymentMethod,
                 pagoMovilAccount: nextPagoMovilAccount,
                 explicitAccountId: targetAccount.id,
-                date: existing.createdAt ? existing.createdAt.split('T')[0] : undefined,
-                saleCreatedAt: existing.createdAt,
+                date: nextCreatedAtYmd,
+                saleCreatedAt: nextCreatedAt,
                 category: isDeferredSingle
                   ? 'Abono Inicial Venta'
                   : nextPaymentType === 'MERCADOLIBRE'
@@ -9729,6 +9769,7 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
       customerPhone: resolvedCustomerPhone,
       customerDocument: resolvedCustomerDoc || undefined,
       bcvRate: nextRate,
+      createdAt: nextCreatedAt,
       discount: nextDiscount,
       shippingCostUSD: nextShippingUSD > 0 ? nextShippingUSD : existing.shippingCostUSD,
       tax: nextTax,

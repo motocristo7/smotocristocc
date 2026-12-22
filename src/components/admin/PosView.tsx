@@ -54,6 +54,11 @@ import {
 } from './SeatCoverLaborSection';
 import { formatUSD, formatBs, buildInvoiceWhatsAppMessage, buildMercadoLibreDebtWhatsAppMessage } from '../../utils/whatsapp';
 import {
+  fetchBcvRateForDate,
+  formatYmdToVeDisplay,
+  getVenezuelaTodayYmd,
+} from '../../services/bcvService';
+import {
   OpenAccountsPanel,
   OpenAccountDetailModal,
   SettleOpenAccountModal,
@@ -150,6 +155,7 @@ export const PosView: React.FC = () => {
     categories: productCategories,
     addCategory,
     customers,
+    sales,
     technicians,
     createSale,
     createServiceOrder,
@@ -713,7 +719,143 @@ export const PosView: React.FC = () => {
     setEditingProduct(null);
   };
 
-  const rate = settings.bcvRate;
+  const liveRate = settings.bcvRate;
+  const todayVeYmd = getVenezuelaTodayYmd();
+  const [saleDate, setSaleDate] = useState<string>(() => getVenezuelaTodayYmd());
+  const [saleRateInput, setSaleRateInput] = useState<string>(() =>
+    settings.bcvRate > 0 ? settings.bcvRate.toFixed(2) : ''
+  );
+  const [isLoadingSaleRate, setIsLoadingSaleRate] = useState<boolean>(false);
+  const [saleRateMeta, setSaleRateMeta] = useState<{
+    effectiveDate: string;
+    isExactDate: boolean;
+    source: string;
+    isManual: boolean;
+    autoRate: number;
+    error?: string;
+  }>({
+    effectiveDate: todayVeYmd,
+    isExactDate: true,
+    source: 'Tasa BCV oficial vigente hoy',
+    isManual: false,
+    autoRate: settings.bcvRate,
+  });
+
+  const parsedSaleRate = parseFloat(saleRateInput);
+  const rate =
+    Number.isFinite(parsedSaleRate) && parsedSaleRate > 0
+      ? Math.round(parsedSaleRate * 100) / 100
+      : liveRate;
+
+  const isHistoricalSaleDate = saleDate !== todayVeYmd;
+
+  const syncPosBsDraftsForRate = (nextRate: number) => {
+    if (!Number.isFinite(nextRate) || nextRate <= 0) return;
+    setMixtoSplits((prev) =>
+      prev.map((sp) => {
+        if (sp.splitType === 'CREDITO') {
+          const usd = parseFloat(sp.amountUSD);
+          if (!Number.isNaN(usd) && usd > 0) {
+            return { ...sp, amountBs: (Math.round(usd * nextRate * 100) / 100).toFixed(2) };
+          }
+          return sp;
+        }
+        if (sp.currencyMode === 'BS') {
+          const bs = parseFloat(sp.amountBs);
+          if (!Number.isNaN(bs) && bs > 0) {
+            return { ...sp, amountUSD: (Math.round((bs / nextRate) * 100) / 100).toFixed(2) };
+          }
+        } else {
+          const usd = parseFloat(sp.amountUSD);
+          if (!Number.isNaN(usd) && usd > 0) {
+            return { ...sp, amountBs: (Math.round(usd * nextRate * 100) / 100).toFixed(2) };
+          }
+        }
+        return sp;
+      })
+    );
+    if (creditPaidCurrencyMode === 'BS') {
+      const bs = parseFloat(creditPaidAmountBs);
+      if (!Number.isNaN(bs) && bs > 0) {
+        setCreditPaidAmount((Math.round((bs / nextRate) * 100) / 100).toFixed(2));
+      }
+    } else {
+      const usd = parseFloat(creditPaidAmount);
+      if (!Number.isNaN(usd) && usd > 0) {
+        setCreditPaidAmountBs((Math.round(usd * nextRate * 100) / 100).toFixed(2));
+      }
+    }
+    if (shippingCurrencyMode === 'BS') {
+      const bs = parseFloat(shippingCostBsInput);
+      if (!Number.isNaN(bs) && bs > 0) {
+        setShippingCostUSDInput((Math.round((bs / nextRate) * 100) / 100).toFixed(2));
+      }
+    } else {
+      const usd = parseFloat(shippingCostUSDInput);
+      if (!Number.isNaN(usd) && usd > 0) {
+        setShippingCostBsInput((Math.round(usd * nextRate * 100) / 100).toFixed(2));
+      }
+    }
+  };
+
+  useEffect(() => {
+    let cancelled = false;
+    setIsLoadingSaleRate(true);
+    fetchBcvRateForDate(saleDate, {
+      currentLiveRate: liveRate,
+      localSales: sales,
+    })
+      .then((res) => {
+        if (cancelled) return;
+        const resolved = res.success && res.rate > 0 ? res.rate : liveRate;
+        setSaleRateInput(resolved > 0 ? resolved.toFixed(2) : '');
+        setSaleRateMeta({
+          effectiveDate: res.effectiveDate || saleDate,
+          isExactDate: Boolean(res.isExactDate),
+          source: res.source || 'Tasa BCV oficial',
+          isManual: false,
+          autoRate: resolved,
+          error: res.error,
+        });
+        syncPosBsDraftsForRate(resolved);
+      })
+      .finally(() => {
+        if (!cancelled) setIsLoadingSaleRate(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [saleDate, liveRate]);
+
+  const handleChangeSaleDate = (nextYmd: string) => {
+    if (!nextYmd) return;
+    setSaleDate(nextYmd);
+    // Actualizar fecha de vencimiento de crédito relativa a la nueva fecha real de compra
+    const parts = nextYmd.split('-').map(Number);
+    if (parts.length === 3 && parts.every((n) => Number.isFinite(n))) {
+      const base = new Date(parts[0], parts[1] - 1, parts[2], 12, 0, 0);
+      base.setDate(base.getDate() + (creditDays || 15));
+      const pad = (n: number) => String(n).padStart(2, '0');
+      setCreditDueDate(`${base.getFullYear()}-${pad(base.getMonth() + 1)}-${pad(base.getDate())}`);
+    }
+  };
+
+  const handleManualSaleRateChange = (rawVal: string) => {
+    setSaleRateInput(rawVal);
+    setSaleRateMeta((prev) => ({ ...prev, isManual: true, error: undefined }));
+    const parsed = parseFloat(rawVal);
+    if (Number.isFinite(parsed) && parsed > 0) {
+      syncPosBsDraftsForRate(Math.round(parsed * 100) / 100);
+    }
+  };
+
+  const handleResetSaleRateToAuto = () => {
+    const target = saleRateMeta.autoRate > 0 ? saleRateMeta.autoRate : liveRate;
+    setSaleRateInput(target > 0 ? target.toFixed(2) : '');
+    setSaleRateMeta((prev) => ({ ...prev, isManual: false }));
+    syncPosBsDraftsForRate(target);
+  };
 
   // Filter products for POS (sorted alphabetically A-Z)
   const filteredProducts = useMemo(() => {
@@ -1517,6 +1659,11 @@ export const PosView: React.FC = () => {
         shippingAgency: hasShipping && shippingCostUSD > 0 ? shippingAgency : undefined,
         shippingNotes: hasShipping && shippingCostUSD > 0 && shippingNotes.trim() ? shippingNotes.trim() : undefined,
         coverFabricationLabor: builtPosCoverLabor,
+        bcvRate: rate,
+        createdAt:
+          saleDate === getVenezuelaTodayYmd()
+            ? new Date().toISOString()
+            : `${saleDate}T16:00:00.000Z`,
       });
 
       // Enviar a Tapicería de Asientos → Fabricación Solo Forro
@@ -1716,6 +1863,8 @@ export const PosView: React.FC = () => {
       setCreditPaidAmount('');
       setCreditPaidAmountBs('');
       setCreditPaidCurrencyMode('BS');
+      setSaleDate(getVenezuelaTodayYmd());
+      setSaleRateMeta((prev) => ({ ...prev, isManual: false, error: undefined }));
       setPosFormError(null);
 
       // Open Invoice Preview Modal (PDF downloads only when user clicks Descargar PDF / Enviar a WhatsApp)
@@ -5310,6 +5459,96 @@ export const PosView: React.FC = () => {
                   className="w-full p-2 text-xs border border-slate-200 rounded-lg bg-slate-50"
                 />
               </div>
+
+              {/* Fecha real de la compra y Tasa BCV correspondiente */}
+              {!isOpenAccountMode && (
+                <div
+                  className={`p-3 rounded-xl border space-y-2 transition-colors ${
+                    isHistoricalSaleDate
+                      ? 'bg-amber-50/90 border-amber-300'
+                      : 'bg-slate-50 border-slate-200'
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[11px] font-bold text-slate-800 flex items-center gap-1.5">
+                      <Calendar className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+                      <span>Fecha real de la venta y tasa BCV</span>
+                    </span>
+                    {isHistoricalSaleDate && (
+                      <button
+                        type="button"
+                        onClick={() => handleChangeSaleDate(todayVeYmd)}
+                        className="text-[10px] font-bold text-amber-800 hover:text-amber-950 bg-amber-100 hover:bg-amber-200 px-2 py-0.5 rounded-md cursor-pointer"
+                      >
+                        Volver a hoy
+                      </button>
+                    )}
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-2">
+                    <div>
+                      <label className="block text-[10px] font-semibold text-slate-500 mb-0.5">
+                        Fecha de compra
+                      </label>
+                      <input
+                        type="date"
+                        value={saleDate}
+                        max={todayVeYmd}
+                        onChange={(e) => handleChangeSaleDate(e.target.value)}
+                        className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white text-xs font-semibold text-slate-900 focus:outline-hidden focus:border-amber-500"
+                      />
+                    </div>
+                    <div>
+                      <div className="flex items-center justify-between mb-0.5">
+                        <label className="block text-[10px] font-semibold text-slate-500">
+                          Tasa BCV (Bs./$)
+                        </label>
+                        {saleRateMeta.isManual && (
+                          <button
+                            type="button"
+                            onClick={handleResetSaleRateToAuto}
+                            className="text-[9px] font-bold text-sky-700 hover:underline cursor-pointer"
+                          >
+                            Auto
+                          </button>
+                        )}
+                      </div>
+                      <div className="relative">
+                        <input
+                          type="number"
+                          step="0.01"
+                          min="0.01"
+                          value={saleRateInput}
+                          onChange={(e) => handleManualSaleRateChange(e.target.value)}
+                          className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white text-xs font-mono font-bold text-slate-900 focus:outline-hidden focus:border-amber-500 pr-7"
+                        />
+                        {isLoadingSaleRate && (
+                          <Loader2 className="w-3.5 h-3.5 text-amber-600 animate-spin absolute right-2 top-1/2 -translate-y-1/2" />
+                        )}
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="flex flex-wrap items-center justify-between gap-1 text-[10px]">
+                    <span className={saleRateMeta.error ? 'text-rose-700 font-semibold' : 'text-slate-600'}>
+                      {isLoadingSaleRate
+                        ? `Consultando tasa BCV del ${formatYmdToVeDisplay(saleDate)}...`
+                        : saleRateMeta.error
+                          ? saleRateMeta.error
+                          : saleRateMeta.isManual
+                            ? 'Tasa ajustada manualmente'
+                            : saleRateMeta.isExactDate
+                              ? `${saleRateMeta.source} (${formatYmdToVeDisplay(saleRateMeta.effectiveDate)})`
+                              : `Sin tasa exacta el ${formatYmdToVeDisplay(saleDate)} · usando día hábil previo ${formatYmdToVeDisplay(saleRateMeta.effectiveDate)}`}
+                    </span>
+                    {isHistoricalSaleDate && (
+                      <span className="font-bold text-amber-800">
+                        Fecha anterior ({formatYmdToVeDisplay(saleDate)})
+                      </span>
+                    )}
+                  </div>
+                </div>
+              )}
 
               {/* Total Calculation (Dual USD and Bs) */}
               <div className="bg-slate-950 text-white p-4 rounded-xl space-y-2">

@@ -8797,7 +8797,7 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
       if (creditPartUSD > 0.01) {
         saleData = {
           ...saleData,
-          creditDays: saleData.creditDays || 15,
+          creditDays: saleData.creditDays || 7,
           creditDueDate: saleData.creditDueDate,
           creditPaidAmount: cashPartUSD,
           creditStatus: 'PENDIENTE',
@@ -9283,7 +9283,7 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
       nextCreditPaidAmount = Math.min(nextTotal, Math.round(paidNow * 100) / 100);
       nextCreditStatus =
         nextCreditPaidAmount >= nextTotal - 0.01 && nextTotal > 0 ? 'PAGADO' : 'PENDIENTE';
-      nextCreditDays = nextCreditDays || 15;
+      nextCreditDays = nextCreditDays || 7;
       if (!nextCreditDueDate) {
         const base = existing.createdAt ? new Date(existing.createdAt) : new Date();
         const localBase = Number.isNaN(base.getTime())
@@ -9434,7 +9434,7 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
             );
             nextCreditPaidAmount = totalPaidNow;
             nextCreditStatus = totalPaidNow >= nextTotal - 0.01 ? 'PAGADO' : 'PENDIENTE';
-            nextCreditDays = nextCreditDays || 15;
+            nextCreditDays = nextCreditDays || 7;
           } else {
             nextCreditPaidAmount = undefined;
             nextCreditStatus = undefined;
@@ -22441,7 +22441,7 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
       notes: metaBits.join(' · '),
       source: 'POS',
       paymentType: settlement.paymentType,
-      creditDays: hasCreditComponent ? settlement.creditDays || 15 : undefined,
+      creditDays: hasCreditComponent ? settlement.creditDays || 7 : undefined,
       creditDueDate: hasCreditComponent ? settlement.creditDueDate : undefined,
       creditPaidAmount: hasCreditComponent ? paidAmount : undefined,
       creditPaidAmountBs: isDeferred ? settlement.creditPaidAmountBs : undefined,

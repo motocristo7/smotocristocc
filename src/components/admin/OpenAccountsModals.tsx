@@ -945,10 +945,12 @@ export const SettleOpenAccountModal: React.FC<SettleOpenAccountModalProps> = ({
 
   // Crédito
   const [creditDays, setCreditDays] = useState<number>(7);
+  const [creditDaysInput, setCreditDaysInput] = useState<string>('7');
   const [creditDueDate, setCreditDueDate] = useState<string>(() => {
     const d = new Date();
     d.setDate(d.getDate() + 7);
-    return d.toISOString().split('T')[0];
+    const pad = (n: number) => String(n).padStart(2, '0');
+    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
   });
   const [creditPaidCurrencyMode, setCreditPaidCurrencyMode] = useState<PaymentCurrencyMode>('BS');
   const [creditPaidUSDInput, setCreditPaidUSDInput] = useState('');
@@ -964,10 +966,38 @@ export const SettleOpenAccountModal: React.FC<SettleOpenAccountModalProps> = ({
   const finalTotalBs = Math.round(finalTotalUSD * rate * 100) / 100;
 
   const handleCreditDaysChange = (days: number) => {
-    setCreditDays(days);
+    const safeDays = Math.max(1, Math.min(365, Math.floor(days) || 7));
+    setCreditDays(safeDays);
+    setCreditDaysInput(String(safeDays));
     const d = new Date();
-    d.setDate(d.getDate() + days);
-    setCreditDueDate(d.toISOString().split('T')[0]);
+    d.setDate(d.getDate() + safeDays);
+    const pad = (n: number) => String(n).padStart(2, '0');
+    setCreditDueDate(`${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`);
+  };
+
+  const handleCustomCreditDaysChange = (rawVal: string) => {
+    setCreditDaysInput(rawVal);
+    const parsed = parseInt(rawVal, 10);
+    if (!Number.isNaN(parsed) && parsed >= 1 && parsed <= 365) {
+      setCreditDays(parsed);
+      const d = new Date();
+      d.setDate(d.getDate() + parsed);
+      const pad = (n: number) => String(n).padStart(2, '0');
+      setCreditDueDate(`${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`);
+    }
+  };
+
+  const handleCreditDueDateChange = (nextDate: string) => {
+    setCreditDueDate(nextDate);
+    const m = nextDate.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+    if (m) {
+      const now = new Date();
+      const base = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 12, 0, 0);
+      const due = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]), 12, 0, 0);
+      const diff = Math.max(1, Math.min(365, Math.round((due.getTime() - base.getTime()) / (1000 * 60 * 60 * 24))));
+      setCreditDays(diff);
+      setCreditDaysInput(String(diff));
+    }
   };
 
   const handleCreditPaidUSD = (raw: string) => {
@@ -1515,21 +1545,21 @@ export const SettleOpenAccountModal: React.FC<SettleOpenAccountModalProps> = ({
           {/* CREDITO Options */}
           {paymentType === 'CREDITO' && (
             <div className="p-3 rounded-xl bg-amber-50 border border-amber-300 space-y-2.5">
-              <div className="grid grid-cols-2 gap-2">
+              <div className="space-y-2">
                 <div>
                   <label className="block text-[10px] font-bold text-amber-900 mb-1">
                     Plazo (días):
                   </label>
-                  <div className="flex gap-1">
-                    {[3, 7, 15, 30].map((d) => (
+                  <div className="flex gap-1 flex-wrap">
+                    {[7, 15, 30, 45, 60].map((d) => (
                       <button
                         key={d}
                         type="button"
                         onClick={() => handleCreditDaysChange(d)}
-                        className={`flex-1 py-1 rounded-lg text-xs font-bold border cursor-pointer ${
+                        className={`flex-1 min-w-[42px] py-1 rounded-lg text-xs font-bold border cursor-pointer ${
                           creditDays === d
                             ? 'bg-amber-600 text-white border-amber-600'
-                            : 'bg-white text-amber-900 border-amber-200'
+                            : 'bg-white text-amber-900 border-amber-200 hover:bg-amber-100/60'
                         }`}
                       >
                         {d}d
@@ -1537,16 +1567,33 @@ export const SettleOpenAccountModal: React.FC<SettleOpenAccountModalProps> = ({
                     ))}
                   </div>
                 </div>
-                <div>
-                  <label className="block text-[10px] font-bold text-amber-900 mb-1">
-                    Fecha límite:
-                  </label>
-                  <input
-                    type="date"
-                    value={creditDueDate}
-                    onChange={(e) => setCreditDueDate(e.target.value)}
-                    className="w-full p-1.5 rounded-lg border border-amber-300 bg-white text-xs font-bold"
-                  />
+                <div className="grid grid-cols-2 gap-2">
+                  <div>
+                    <label className="block text-[10px] font-bold text-amber-900 mb-1">
+                      Otro plazo (días):
+                    </label>
+                    <input
+                      type="number"
+                      min={1}
+                      max={365}
+                      value={creditDaysInput}
+                      onChange={(e) => handleCustomCreditDaysChange(e.target.value)}
+                      onBlur={() => setCreditDaysInput(String(creditDays || 7))}
+                      placeholder="Ej. 21"
+                      className="w-full p-1.5 rounded-lg border border-amber-300 bg-white text-xs font-bold font-mono"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[10px] font-bold text-amber-900 mb-1">
+                      Fecha límite:
+                    </label>
+                    <input
+                      type="date"
+                      value={creditDueDate}
+                      onChange={(e) => handleCreditDueDateChange(e.target.value)}
+                      className="w-full p-1.5 rounded-lg border border-amber-300 bg-white text-xs font-bold font-mono"
+                    />
+                  </div>
                 </div>
               </div>
 

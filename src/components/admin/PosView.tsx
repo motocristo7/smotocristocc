@@ -255,11 +255,23 @@ export const PosView: React.FC = () => {
     );
   };
 
-  // Helper for credit due date
-  const getDefaultDueDate = (days: number = 15) => {
-    const d = new Date();
-    d.setDate(d.getDate() + days);
-    return d.toISOString().split('T')[0];
+  // Helper for credit due date (local YYYY-MM-DD, optionally relative to sale date)
+  const getDefaultDueDate = (days: number = 7, baseYmd?: string) => {
+    const safeDays = Math.max(1, Math.floor(days) || 7);
+    const pad = (n: number) => String(n).padStart(2, '0');
+    let d: Date;
+    if (baseYmd) {
+      const m = baseYmd.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+      if (m) {
+        d = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]), 12, 0, 0);
+      } else {
+        d = new Date();
+      }
+    } else {
+      d = new Date();
+    }
+    d.setDate(d.getDate() + safeDays);
+    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
   };
 
   // Sale metadata
@@ -305,12 +317,9 @@ export const PosView: React.FC = () => {
     () => activeOpenAccounts.find((a) => a.id === settlingAccountId) || null,
     [activeOpenAccounts, settlingAccountId]
   );
-  const [creditDays, setCreditDays] = useState<number>(15);
-  const [creditDueDate, setCreditDueDate] = useState<string>(() => {
-    const d = new Date();
-    d.setDate(d.getDate() + 15);
-    return d.toISOString().split('T')[0];
-  });
+  const [creditDays, setCreditDays] = useState<number>(7);
+  const [creditDaysInput, setCreditDaysInput] = useState<string>('7');
+  const [creditDueDate, setCreditDueDate] = useState<string>(() => getDefaultDueDate(7));
   const [creditPaidAmount, setCreditPaidAmount] = useState<string>('');
   const [creditPaidAmountBs, setCreditPaidAmountBs] = useState<string>('');
   const [creditPaidCurrencyMode, setCreditPaidCurrencyMode] = useState<PaymentCurrencyMode>('BS');
@@ -832,13 +841,7 @@ export const PosView: React.FC = () => {
     if (!nextYmd) return;
     setSaleDate(nextYmd);
     // Actualizar fecha de vencimiento de crédito relativa a la nueva fecha real de compra
-    const parts = nextYmd.split('-').map(Number);
-    if (parts.length === 3 && parts.every((n) => Number.isFinite(n))) {
-      const base = new Date(parts[0], parts[1] - 1, parts[2], 12, 0, 0);
-      base.setDate(base.getDate() + (creditDays || 15));
-      const pad = (n: number) => String(n).padStart(2, '0');
-      setCreditDueDate(`${base.getFullYear()}-${pad(base.getMonth() + 1)}-${pad(base.getDate())}`);
-    }
+    setCreditDueDate(getDefaultDueDate(creditDays || 7, nextYmd));
   };
 
   const handleManualSaleRateChange = (rawVal: string) => {
@@ -1336,8 +1339,34 @@ export const PosView: React.FC = () => {
   }, [paymentType, mixtoSplits]);
 
   const handleSelectCreditDays = (days: number) => {
-    setCreditDays(days);
-    setCreditDueDate(getDefaultDueDate(days));
+    const safeDays = Math.max(1, Math.min(365, Math.floor(days) || 7));
+    setCreditDays(safeDays);
+    setCreditDaysInput(String(safeDays));
+    setCreditDueDate(getDefaultDueDate(safeDays, saleDate));
+  };
+
+  const handleCustomCreditDaysChange = (rawVal: string) => {
+    setCreditDaysInput(rawVal);
+    const parsed = parseInt(rawVal, 10);
+    if (!Number.isNaN(parsed) && parsed >= 1 && parsed <= 365) {
+      setCreditDays(parsed);
+      setCreditDueDate(getDefaultDueDate(parsed, saleDate));
+    }
+  };
+
+  const handleCreditDueDateChange = (nextDate: string) => {
+    setCreditDueDate(nextDate);
+    const dueMatch = nextDate.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+    const baseMatch = saleDate.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+    if (dueMatch) {
+      const base = baseMatch
+        ? new Date(Number(baseMatch[1]), Number(baseMatch[2]) - 1, Number(baseMatch[3]), 12, 0, 0)
+        : new Date();
+      const due = new Date(Number(dueMatch[1]), Number(dueMatch[2]) - 1, Number(dueMatch[3]), 12, 0, 0);
+      const diff = Math.max(1, Math.min(365, Math.round((due.getTime() - base.getTime()) / (1000 * 60 * 60 * 24))));
+      setCreditDays(diff);
+      setCreditDaysInput(String(diff));
+    }
   };
 
   const handleSelectDeferredCurrencyMode = (nextMode: PaymentCurrencyMode) => {
@@ -1858,8 +1887,9 @@ export const PosView: React.FC = () => {
       setMlTrackingNumber('');
       setMlDeliveryStatus('EN_ESPERA_AGENCIA');
       setMixtoSplits(createDefaultMixtoSplits());
-      setCreditDays(15);
-      setCreditDueDate(getDefaultDueDate(15));
+      setCreditDays(7);
+      setCreditDaysInput('7');
+      setCreditDueDate(getDefaultDueDate(7));
       setCreditPaidAmount('');
       setCreditPaidAmountBs('');
       setCreditPaidCurrencyMode('BS');
@@ -4435,32 +4465,49 @@ export const PosView: React.FC = () => {
                             {creditDays} días
                           </span>
                         </div>
-                        <div className="flex items-center gap-1.5">
-                          {[7, 15, 30].map((days) => (
+                        <div className="flex items-center gap-1 flex-wrap">
+                          {[7, 15, 30, 45, 60].map((days) => (
                             <button
                               key={days}
                               type="button"
                               onClick={() => handleSelectCreditDays(days)}
-                              className={`flex-1 py-1 px-2 text-[10px] font-bold rounded-md border transition-colors cursor-pointer ${
+                              className={`flex-1 min-w-[44px] py-1 px-1.5 text-[10px] font-bold rounded-md border transition-colors cursor-pointer ${
                                 creditDays === days
                                   ? 'bg-amber-600 border-amber-600 text-white'
                                   : 'bg-white border-amber-200 text-amber-800 hover:bg-amber-100/60'
                               }`}
                             >
-                              {days} Días
+                              {days}d
                             </button>
                           ))}
                         </div>
-                        <div className="flex items-center justify-between gap-2 text-[11px]">
-                          <label className="font-semibold text-amber-900 shrink-0">
-                            Fecha Vencimiento:
-                          </label>
-                          <input
-                            type="date"
-                            value={creditDueDate}
-                            onChange={(e) => setCreditDueDate(e.target.value)}
-                            className="p-1 border border-amber-300 rounded-md text-xs bg-white text-slate-800 font-mono"
-                          />
+                        <div className="grid grid-cols-2 gap-2 text-[11px]">
+                          <div>
+                            <label className="block text-[10px] font-semibold text-amber-900 mb-0.5">
+                              Otro plazo (días):
+                            </label>
+                            <input
+                              type="number"
+                              min={1}
+                              max={365}
+                              value={creditDaysInput}
+                              onChange={(e) => handleCustomCreditDaysChange(e.target.value)}
+                              onBlur={() => setCreditDaysInput(String(creditDays || 7))}
+                              placeholder="Ej. 21"
+                              className="w-full p-1 border border-amber-300 rounded-md text-xs bg-white text-slate-800 font-mono font-bold"
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-[10px] font-semibold text-amber-900 mb-0.5">
+                              Fecha Vencimiento:
+                            </label>
+                            <input
+                              type="date"
+                              value={creditDueDate}
+                              onChange={(e) => handleCreditDueDateChange(e.target.value)}
+                              className="w-full p-1 border border-amber-300 rounded-md text-xs bg-white text-slate-800 font-mono"
+                            />
+                          </div>
                         </div>
                       </div>
                     )}
@@ -4911,13 +4958,13 @@ export const PosView: React.FC = () => {
                   )}
 
                   {/* Chips de Plazo */}
-                  <div className="flex items-center gap-1.5">
-                    {[7, 15, 30].map((days) => (
+                  <div className="flex items-center gap-1 flex-wrap">
+                    {[7, 15, 30, 45, 60].map((days) => (
                       <button
                         key={days}
                         type="button"
                         onClick={() => handleSelectCreditDays(days)}
-                        className={`flex-1 py-1 px-2 text-[11px] font-bold rounded-md border transition-colors cursor-pointer ${
+                        className={`flex-1 min-w-[46px] py-1 px-1.5 text-[11px] font-bold rounded-md border transition-colors cursor-pointer ${
                           creditDays === days
                             ? paymentType === 'APARTADO'
                               ? 'bg-indigo-600 border-indigo-600 text-white'
@@ -4927,27 +4974,50 @@ export const PosView: React.FC = () => {
                             : 'bg-white border-amber-200 text-amber-800 hover:bg-amber-100/50'
                         }`}
                       >
-                        {days} Días
+                        {days}d
                       </button>
                     ))}
                   </div>
 
-                  <div className="text-xs">
-                    <label
-                      className={`block text-[10px] font-semibold mb-1 ${
-                        paymentType === 'APARTADO' ? 'text-indigo-900' : 'text-amber-900'
-                      }`}
-                    >
-                      {paymentType === 'APARTADO' ? 'Fecha Límite de Retiro:' : 'Fecha Vencimiento:'}
-                    </label>
-                    <input
-                      type="date"
-                      value={creditDueDate}
-                      onChange={(e) => setCreditDueDate(e.target.value)}
-                      className={`w-full p-1.5 border rounded-lg text-xs bg-white text-slate-800 font-mono ${
-                        paymentType === 'APARTADO' ? 'border-indigo-300' : 'border-amber-300'
-                      }`}
-                    />
+                  <div className="grid grid-cols-2 gap-2 text-xs">
+                    <div>
+                      <label
+                        className={`block text-[10px] font-semibold mb-1 ${
+                          paymentType === 'APARTADO' ? 'text-indigo-900' : 'text-amber-900'
+                        }`}
+                      >
+                        Otro plazo (días):
+                      </label>
+                      <input
+                        type="number"
+                        min={1}
+                        max={365}
+                        value={creditDaysInput}
+                        onChange={(e) => handleCustomCreditDaysChange(e.target.value)}
+                        onBlur={() => setCreditDaysInput(String(creditDays || 7))}
+                        placeholder="Ej. 21"
+                        className={`w-full p-1.5 border rounded-lg text-xs bg-white text-slate-800 font-mono font-bold ${
+                          paymentType === 'APARTADO' ? 'border-indigo-300' : 'border-amber-300'
+                        }`}
+                      />
+                    </div>
+                    <div>
+                      <label
+                        className={`block text-[10px] font-semibold mb-1 ${
+                          paymentType === 'APARTADO' ? 'text-indigo-900' : 'text-amber-900'
+                        }`}
+                      >
+                        {paymentType === 'APARTADO' ? 'Fecha Límite:' : 'Fecha Vencimiento:'}
+                      </label>
+                      <input
+                        type="date"
+                        value={creditDueDate}
+                        onChange={(e) => handleCreditDueDateChange(e.target.value)}
+                        className={`w-full p-1.5 border rounded-lg text-xs bg-white text-slate-800 font-mono ${
+                          paymentType === 'APARTADO' ? 'border-indigo-300' : 'border-amber-300'
+                        }`}
+                      />
+                    </div>
                   </div>
 
                   {/* Abono Inicial en Bolívares o Divisas con equivalente BCV en vivo */}

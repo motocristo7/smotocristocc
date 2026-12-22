@@ -283,7 +283,7 @@ export const SalesDatabaseView: React.FC = () => {
   const [editCustomerName, setEditCustomerName] = useState('');
   const [editCustomerPhone, setEditCustomerPhone] = useState('');
   const [editCustomerDocument, setEditCustomerDocument] = useState('');
-  const [editCreditDays, setEditCreditDays] = useState<string>('15');
+  const [editCreditDays, setEditCreditDays] = useState<string>('7');
   const [editCreditDueDate, setEditCreditDueDate] = useState('');
   const [editNotes, setEditNotes] = useState('');
   const [editPaymentType, setEditPaymentType] = useState<SalePaymentType>('CONTADO');
@@ -1372,7 +1372,7 @@ export const SalesDatabaseView: React.FC = () => {
                   (1000 * 60 * 60 * 24)
               )
             )
-          : 15;
+          : 7;
 
     const existingSubsequentSum = (sale.creditPayments || []).reduce(
       (sum, p) => sum + (Number(p.amountUSD) || 0),
@@ -1926,7 +1926,7 @@ export const SalesDatabaseView: React.FC = () => {
       hasCreditTerm && !Number.isNaN(parsedEditCreditDays) && parsedEditCreditDays >= 1
         ? parsedEditCreditDays
         : hasCreditTerm
-          ? 15
+          ? 7
           : undefined;
 
     const isMlEdit = editSaleModal.paymentType === 'MERCADOLIBRE';
@@ -4930,7 +4930,7 @@ export const SalesDatabaseView: React.FC = () => {
                           if (editSaleModal.paymentType !== 'CREDITO' && editSaleModal.paymentType !== 'APARTADO') {
                             setEditInitialPaidUSD('0');
                             if (!editCreditDueDate) {
-                              const days = Math.max(1, parseInt(editCreditDays, 10) || 15);
+                              const days = Math.max(1, parseInt(editCreditDays, 10) || 7);
                               setEditCreditDays(String(days));
                               const base = new Date(editSaleModal.createdAt);
                               const localBase = Number.isNaN(base.getTime())

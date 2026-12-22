@@ -147,7 +147,7 @@ export const AccountsReceivableView: React.FC = () => {
   const [editCustomerName, setEditCustomerName] = useState('');
   const [editCustomerPhone, setEditCustomerPhone] = useState('');
   const [editCustomerDocument, setEditCustomerDocument] = useState('');
-  const [editCreditDays, setEditCreditDays] = useState<string>('15');
+  const [editCreditDays, setEditCreditDays] = useState<string>('7');
   const [editCreditDueDate, setEditCreditDueDate] = useState('');
   const [editNotes, setEditNotes] = useState('');
 
@@ -727,7 +727,7 @@ export const AccountsReceivableView: React.FC = () => {
     const inferredDays =
       sale.creditDays && sale.creditDays > 0
         ? sale.creditDays
-        : (sale.creditDueDate ? computeCreditDaysFromDueDate(sale.createdAt, sale.creditDueDate) : null) || 15;
+        : (sale.creditDueDate ? computeCreditDaysFromDueDate(sale.createdAt, sale.creditDueDate) : null) || 7;
     setEditSaleModal(sale);
     setEditCustomerId('');
     setEditCustomerName(sale.customerName || '');

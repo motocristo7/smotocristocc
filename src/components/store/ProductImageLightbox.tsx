@@ -15,6 +15,8 @@ interface ProductImageLightboxProps {
   product: Product;
   images: string[];
   activeIndex: number;
+  variantLabel?: string;
+  priceLabel?: string;
   onChangeIndex: (nextIndex: number) => void;
   onClose: () => void;
 }
@@ -27,6 +29,8 @@ export const ProductImageLightbox: React.FC<ProductImageLightboxProps> = ({
   product,
   images,
   activeIndex,
+  variantLabel,
+  priceLabel,
   onChangeIndex,
   onClose,
 }) => {
@@ -229,7 +233,23 @@ export const ProductImageLightbox: React.FC<ProductImageLightboxProps> = ({
             </span>
           )}
           <div className="min-w-0">
-            <p className="text-xs sm:text-sm font-bold text-white truncate">{product.name}</p>
+            <div className="flex items-center gap-2 min-w-0 flex-wrap">
+              <p className="text-xs sm:text-sm font-bold text-white truncate">{product.name}</p>
+              {(variantLabel || priceLabel) && (
+                <div className="inline-flex items-center gap-1.5 shrink-0">
+                  {variantLabel && (
+                    <span className="px-2 py-0.5 rounded-md bg-slate-800 border border-slate-600 text-[11px] font-semibold text-slate-100">
+                      {variantLabel}
+                    </span>
+                  )}
+                  {priceLabel && (
+                    <span className="px-2 py-0.5 rounded-md bg-amber-500 text-slate-950 text-[11px] font-extrabold font-mono tabular-nums">
+                      {priceLabel}
+                    </span>
+                  )}
+                </div>
+              )}
+            </div>
             <p className="text-[11px] text-slate-400 hidden sm:block">
               {zoom > 1
                 ? 'Arrastra para moverte por la imagen · Clic para restablecer'

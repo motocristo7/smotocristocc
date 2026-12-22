@@ -693,6 +693,35 @@ export function getProductAllImages(
   return getProductImages(product, includeFallback, onlyInStock);
 }
 
+/**
+ * Finds the variant whose normalized imageUrl matches the given gallery photo URL.
+ * If multiple variants share the exact same image, preserves preferredVariantId when it also matches.
+ */
+export function findVariantForImageUrl(
+  product?: Pick<Product, 'hasVariants' | 'variants' | 'tracksInventory'> | null,
+  imageUrl?: string,
+  onlyInStock = true,
+  preferredVariantId?: string | null
+): ProductVariant | undefined {
+  if (!product || !productHasVariants(product) || !imageUrl) return undefined;
+  const targetNorm = normalizeImageUrl(imageUrl);
+  if (!targetNorm) return undefined;
+
+  const tracksInv = product.tracksInventory !== false;
+  const candidates = onlyInStock
+    ? product.variants!.filter((v) => !tracksInv || (Number(v.stock) || 0) > 0)
+    : product.variants!;
+
+  const matches = candidates.filter((v) => normalizeImageUrl(v.imageUrl) === targetNorm);
+  if (matches.length === 0) return undefined;
+
+  if (preferredVariantId) {
+    const kept = matches.find((v) => v.id === preferredVariantId);
+    if (kept) return kept;
+  }
+  return matches[0];
+}
+
 export function applyVariantItemsStockDelta(
   product: Product,
   itemChanges: Array<{ variantId?: string; delta: number }>

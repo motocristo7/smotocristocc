@@ -27,6 +27,7 @@ import {
   getProductDisplaySkuSummary,
   getProductAllImages,
   getProductVariantPriceRange,
+  findVariantForImageUrl,
 } from '../../utils/productVariants';
 import { formatUSD, formatBs, sanitizePhone } from '../../utils/whatsapp';
 import {
@@ -68,6 +69,7 @@ import {
   handleProductImageError,
   getProductImages,
   getDisplayImageUrl,
+  normalizeImageUrl,
 } from '../../utils/imageUrl';
 import {
   doesProductMatchModelCategory,
@@ -122,6 +124,7 @@ export const Storefront: React.FC<StorefrontProps> = ({ onOpenCart }) => {
   const [modalImageIndex, setModalImageIndex] = useState<number>(0);
   const [isImageLightboxOpen, setIsImageLightboxOpen] = useState<boolean>(false);
   const [cardImageIndices, setCardImageIndices] = useState<Record<string, number>>({});
+  const [cardSelectedVariantIds, setCardSelectedVariantIds] = useState<Record<string, string>>({});
   const [copiedBank, setCopiedBank] = useState<string | null>(null);
   const [copiedStoreLink, setCopiedStoreLink] = useState(false);
   const [copiedProductLinkId, setCopiedProductLinkId] = useState<string | null>(null);
@@ -170,22 +173,89 @@ export const Storefront: React.FC<StorefrontProps> = ({ onOpenCart }) => {
     }
   };
 
+  const selectCardImageIndex = (product: Product, nextIdxRaw: number) => {
+    const imgs = getProductImages(product, true, true);
+    if (imgs.length === 0) return;
+    const safeIdx = ((nextIdxRaw % imgs.length) + imgs.length) % imgs.length;
+    setCardImageIndices((prev) => ({ ...prev, [product.id]: safeIdx }));
+    if (productHasVariants(product)) {
+      const matched = findVariantForImageUrl(
+        product,
+        imgs[safeIdx],
+        true,
+        cardSelectedVariantIds[product.id]
+      );
+      if (matched) {
+        setCardSelectedVariantIds((prev) => ({ ...prev, [product.id]: matched.id }));
+      }
+    }
+  };
+
+  const selectModalImageIndex = (
+    product: Product,
+    nextIdxRaw: number,
+    preferredVariantId?: string | null
+  ) => {
+    const imgs = getProductAllImages(product, true, true);
+    if (imgs.length === 0) return;
+    const safeIdx = ((nextIdxRaw % imgs.length) + imgs.length) % imgs.length;
+    setModalImageIndex(safeIdx);
+    if (productHasVariants(product)) {
+      const matched = findVariantForImageUrl(
+        product,
+        imgs[safeIdx],
+        true,
+        preferredVariantId ?? modalSelectedVariantId
+      );
+      if (matched) {
+        setModalSelectedVariantId(matched.id);
+      }
+    }
+  };
+
   const openProductDetailModal = (
     product: Product,
     startIndex = 0,
     initialQty = 1,
-    syncUrl = true
+    syncUrl = true,
+    preferredVariantId?: string | null
   ) => {
-    const defaultVariantId = pickDefaultVariantId(product);
-    const defaultVariant = defaultVariantId ? getVariantById(product, defaultVariantId) : undefined;
-    let resolvedStartIdx = startIndex;
-    if (defaultVariant?.imageUrl) {
-      const imgs = getProductAllImages(product, true, true);
-      const matchIdx = imgs.indexOf(defaultVariant.imageUrl);
-      if (matchIdx >= 0) resolvedStartIdx = matchIdx;
+    const imgs = getProductAllImages(product, true, true);
+    const hasCustomStartIndex = startIndex > 0 && startIndex < imgs.length;
+    const fallbackDefaultId = pickDefaultVariantId(product);
+    let resolvedVariantId: string | null = preferredVariantId || fallbackDefaultId;
+    let resolvedStartIdx = hasCustomStartIndex ? startIndex : 0;
+
+    if (productHasVariants(product)) {
+      if (hasCustomStartIndex || preferredVariantId) {
+        const targetImg = imgs[resolvedStartIdx];
+        const matchedFromImg = targetImg
+          ? findVariantForImageUrl(product, targetImg, true, preferredVariantId || undefined)
+          : undefined;
+        if (matchedFromImg) {
+          resolvedVariantId = matchedFromImg.id;
+        } else if (preferredVariantId) {
+          const prefVar = getVariantById(product, preferredVariantId);
+          if (prefVar?.imageUrl) {
+            const prefNorm = normalizeImageUrl(prefVar.imageUrl);
+            const matchIdx = imgs.findIndex((u) => normalizeImageUrl(u) === prefNorm);
+            if (matchIdx >= 0) resolvedStartIdx = matchIdx;
+          }
+        }
+      } else {
+        const defaultVariant = resolvedVariantId
+          ? getVariantById(product, resolvedVariantId)
+          : undefined;
+        if (defaultVariant?.imageUrl) {
+          const defNorm = normalizeImageUrl(defaultVariant.imageUrl);
+          const matchIdx = imgs.findIndex((u) => normalizeImageUrl(u) === defNorm);
+          if (matchIdx >= 0) resolvedStartIdx = matchIdx;
+        }
+      }
     }
+
     setSelectedProduct(product);
-    setModalSelectedVariantId(defaultVariantId);
+    setModalSelectedVariantId(resolvedVariantId);
     setModalImageIndex(resolvedStartIdx);
     setIsImageLightboxOpen(false);
     setModalOrderQty(Math.max(1, initialQty));
@@ -218,11 +288,11 @@ export const Storefront: React.FC<StorefrontProps> = ({ onOpenCart }) => {
         const imgs = getProductAllImages(selectedProduct, true, true);
         if (imgs.length <= 1) return;
         e.preventDefault();
-        setModalImageIndex((prev) =>
+        const nextIdx =
           e.key === 'ArrowLeft'
-            ? (prev - 1 + imgs.length) % imgs.length
-            : (prev + 1) % imgs.length
-        );
+            ? (modalImageIndex - 1 + imgs.length) % imgs.length
+            : (modalImageIndex + 1) % imgs.length;
+        selectModalImageIndex(selectedProduct, nextIdx, modalSelectedVariantId);
       }
     };
 
@@ -231,7 +301,7 @@ export const Storefront: React.FC<StorefrontProps> = ({ onOpenCart }) => {
       document.body.style.overflow = prevOverflow;
       window.removeEventListener('keydown', handleModalKeyDown);
     };
-  }, [selectedProduct, isImageLightboxOpen]);
+  }, [selectedProduct, isImageLightboxOpen, modalImageIndex, modalSelectedVariantId]);
 
   const handleCopyProductLink = async (product: Product) => {
     const url = buildProductShareUrl(product, publicStoreUrl);
@@ -1115,8 +1185,35 @@ export const Storefront: React.FC<StorefrontProps> = ({ onOpenCart }) => {
               const hasMultipleVariants = hasVariants && availableVariants.length > 1;
               const variantDims = getProductVariantDimensions(product, true);
               const variantPriceRange = hasVariants ? getProductVariantPriceRange(product, true) : null;
-              const displayMinUSD = variantPriceRange ? variantPriceRange.minSaleUSD : product.salePrice;
+              const explicitCardVariantId = cardSelectedVariantIds[product.id];
+              const activeCardVariant = hasVariants
+                ? findVariantForImageUrl(product, activeSrc, true, explicitCardVariantId) ||
+                  (explicitCardVariantId
+                    ? availableVariants.find((v) => v.id === explicitCardVariantId)
+                    : undefined) ||
+                  availableVariants[0]
+                : undefined;
+              const activeCardVariantLabel = formatProductVariantLabel(activeCardVariant);
+              const cardBaseUnitUSD = activeCardVariant
+                ? getVariantEffectiveUnitPrice(product, activeCardVariant)
+                : variantPriceRange
+                ? variantPriceRange.minSaleUSD
+                : product.salePrice;
+              const cardWholesaleTiers = wholesaleDisplay.tiers.map((tier) => ({
+                ...tier,
+                unitPriceUSD:
+                  Math.round(cardBaseUnitUSD * (1 - tier.discountPct / 100) * 100) / 100,
+              }));
+              const cardFirstWholesaleTier = cardWholesaleTiers[0] || firstWholesaleTier;
+              const cardMaxWholesaleTier =
+                cardWholesaleTiers[cardWholesaleTiers.length - 1] || maxWholesaleTier;
+              const displayMinUSD = cardBaseUnitUSD;
               const cardPriceBs = displayMinUSD * settings.bcvRate;
+              const cardTracksInv = productTracksInventory(product);
+              const cardDisplayStock =
+                activeCardVariant && cardTracksInv
+                  ? getVariantOrProductStock(product, activeCardVariant.id)
+                  : product.stock;
 
               return (
                 <article
@@ -1129,7 +1226,9 @@ export const Storefront: React.FC<StorefrontProps> = ({ onOpenCart }) => {
                 >
                   {/* Product Image / Mini Carousel */}
                   <div
-                    onClick={() => openProductDetailModal(product, activeIdx)}
+                    onClick={() =>
+                      openProductDetailModal(product, activeIdx, 1, true, activeCardVariant?.id)
+                    }
                     className="relative aspect-4/3 bg-slate-100 overflow-hidden cursor-pointer"
                   >
                     <img
@@ -1154,11 +1253,7 @@ export const Storefront: React.FC<StorefrontProps> = ({ onOpenCart }) => {
                           type="button"
                           onClick={(e) => {
                             e.stopPropagation();
-                            setCardImageIndices((prev) => ({
-                              ...prev,
-                              [product.id]:
-                                (activeIdx - 1 + productImages.length) % productImages.length,
-                            }));
+                            selectCardImageIndex(product, activeIdx - 1);
                           }}
                           className="absolute left-1.5 top-1/2 -translate-y-1/2 w-6 h-6 rounded-full bg-slate-950/65 hover:bg-slate-950/90 text-white flex items-center justify-center sm:opacity-0 sm:group-hover:opacity-100 transition-opacity cursor-pointer"
                           aria-label="Foto anterior"
@@ -1169,10 +1264,7 @@ export const Storefront: React.FC<StorefrontProps> = ({ onOpenCart }) => {
                           type="button"
                           onClick={(e) => {
                             e.stopPropagation();
-                            setCardImageIndices((prev) => ({
-                              ...prev,
-                              [product.id]: (activeIdx + 1) % productImages.length,
-                            }));
+                            selectCardImageIndex(product, activeIdx + 1);
                           }}
                           className="absolute right-1.5 top-1/2 -translate-y-1/2 w-6 h-6 rounded-full bg-slate-950/65 hover:bg-slate-950/90 text-white flex items-center justify-center sm:opacity-0 sm:group-hover:opacity-100 transition-opacity cursor-pointer"
                           aria-label="Foto siguiente"
@@ -1186,7 +1278,7 @@ export const Storefront: React.FC<StorefrontProps> = ({ onOpenCart }) => {
                               type="button"
                               onClick={(e) => {
                                 e.stopPropagation();
-                                setCardImageIndices((prev) => ({ ...prev, [product.id]: dotIdx }));
+                                selectCardImageIndex(product, dotIdx);
                               }}
                               aria-label={`Ver foto ${dotIdx + 1}`}
                               className={`h-1.5 rounded-full transition-all cursor-pointer ${
@@ -1200,8 +1292,8 @@ export const Storefront: React.FC<StorefrontProps> = ({ onOpenCart }) => {
                       </>
                     )}
                     <span className="absolute top-2 right-2 bg-slate-950/80 backdrop-blur-xs text-white text-[10px] font-semibold px-1.5 py-0.5 rounded tabular-nums">
-                      {productTracksInventory(product)
-                        ? `${formatPublicStockValue(product.stock)} ${unitInfo.isDefaultUnit ? '' : `${unitInfo.pluralShort} `}disp.`
+                      {cardTracksInv
+                        ? `${formatPublicStockValue(cardDisplayStock)} ${unitInfo.isDefaultUnit ? '' : `${unitInfo.pluralShort} `}disp.`
                         : 'Bajo pedido'}
                     </span>
                     <span className="absolute bottom-2 right-2 bg-slate-950/75 backdrop-blur-xs text-white text-[10px] font-semibold px-1.5 py-0.5 rounded inline-flex items-center gap-1 opacity-0 group-hover:opacity-100 transition-opacity pointer-events-none">
@@ -1214,7 +1306,9 @@ export const Storefront: React.FC<StorefrontProps> = ({ onOpenCart }) => {
                   <div className="p-2.5 sm:p-3 flex-1 flex flex-col gap-1.5">
                     <div>
                       <h3
-                        onClick={() => openProductDetailModal(product, activeIdx)}
+                        onClick={() =>
+                          openProductDetailModal(product, activeIdx, 1, true, activeCardVariant?.id)
+                        }
                         title={product.name}
                         className="font-bold text-slate-900 text-[15px] sm:text-base leading-snug line-clamp-2 hover:text-amber-600 cursor-pointer transition-colors"
                       >
@@ -1245,6 +1339,17 @@ export const Storefront: React.FC<StorefrontProps> = ({ onOpenCart }) => {
                       )}
                       {hasVariants && (
                         <div className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-slate-600 leading-snug">
+                          {activeCardVariantLabel && (
+                            <span className="inline-flex items-center gap-1 text-[11px] font-bold text-slate-900 bg-amber-50 border border-amber-200 px-1.5 py-0.5 rounded">
+                              {activeCardVariant?.colorHex && (
+                                <span
+                                  className="w-2.5 h-2.5 rounded-full border border-slate-300 shrink-0"
+                                  style={{ backgroundColor: activeCardVariant.colorHex }}
+                                />
+                              )}
+                              <span className="truncate max-w-[160px]">{activeCardVariantLabel}</span>
+                            </span>
+                          )}
                           {variantDims.sizes.length > 0 && (
                             <span>
                               <span className="font-semibold text-slate-500">Tallas:</span>{' '}
@@ -1259,14 +1364,24 @@ export const Storefront: React.FC<StorefrontProps> = ({ onOpenCart }) => {
                           {variantDims.colors.length > 0 && (
                             <span className="inline-flex items-center gap-1 flex-wrap">
                               <span className="font-semibold text-slate-500">Colores:</span>
-                              {variantDims.colors.slice(0, 5).map((c) => (
-                                <span
-                                  key={c.name}
-                                  className="w-3 h-3 rounded-full border border-slate-300 shrink-0"
-                                  style={{ backgroundColor: c.hex || '#64748B' }}
-                                  title={c.name}
-                                />
-                              ))}
+                              {variantDims.colors.slice(0, 5).map((c) => {
+                                const isActiveColor =
+                                  Boolean(activeCardVariant?.color) &&
+                                  (activeCardVariant?.color || '').trim().toLowerCase() ===
+                                    c.name.trim().toLowerCase();
+                                return (
+                                  <span
+                                    key={c.name}
+                                    className={`w-3 h-3 rounded-full shrink-0 transition-transform ${
+                                      isActiveColor
+                                        ? 'border border-slate-900 ring-1 ring-amber-400 scale-110'
+                                        : 'border border-slate-300'
+                                    }`}
+                                    style={{ backgroundColor: c.hex || '#64748B' }}
+                                    title={c.name}
+                                  />
+                                );
+                              })}
                               {variantDims.colors.length > 5 && (
                                 <span className="text-[11px] text-slate-500">
                                   +{variantDims.colors.length - 5}
@@ -1276,6 +1391,7 @@ export const Storefront: React.FC<StorefrontProps> = ({ onOpenCart }) => {
                           )}
                           {variantDims.sizes.length === 0 &&
                             variantDims.colors.length === 0 &&
+                            !activeCardVariantLabel &&
                             variantDims.summaryText && (
                               <span className="font-medium text-slate-700">
                                 {variantDims.summaryText}
@@ -1289,13 +1405,13 @@ export const Storefront: React.FC<StorefrontProps> = ({ onOpenCart }) => {
                     <div className="mt-auto pt-1.5 border-t border-slate-100 flex flex-col gap-1.5">
                       <div className="flex items-end justify-between gap-1">
                         <div className="min-w-0">
-                          {shoppingMode === 'wholesale' && wholesaleDisplay.hasWholesale && firstWholesaleTier ? (
+                          {shoppingMode === 'wholesale' && wholesaleDisplay.hasWholesale && cardFirstWholesaleTier ? (
                             <>
                               <div className="flex items-baseline gap-1 flex-wrap">
                                 <span className="text-sm sm:text-base font-extrabold text-emerald-800 font-mono tabular-nums leading-none">
-                                  {variantPriceRange?.hasSalePriceRange
-                                    ? `Desde ${formatUSD(firstWholesaleTier.unitPriceUSD)}`
-                                    : formatUSD(firstWholesaleTier.unitPriceUSD)}
+                                  {!activeCardVariant && variantPriceRange?.hasSalePriceRange
+                                    ? `Desde ${formatUSD(cardFirstWholesaleTier.unitPriceUSD)}`
+                                    : formatUSD(cardFirstWholesaleTier.unitPriceUSD)}
                                 </span>
                                 <span className="text-[10px] sm:text-[11px] font-semibold text-slate-600 leading-none">
                                   {unitInfo.priceSuffix}
@@ -1305,9 +1421,9 @@ export const Storefront: React.FC<StorefrontProps> = ({ onOpenCart }) => {
                                 </span>
                               </div>
                               <span className="text-[10px] sm:text-[11px] font-bold text-emerald-700 font-mono tabular-nums block leading-tight mt-0.5 truncate">
-                                {formatBs(firstWholesaleTier.unitPriceUSD * settings.bcvRate)}{' '}
+                                {formatBs(cardFirstWholesaleTier.unitPriceUSD * settings.bcvRate)}{' '}
                                 <span className="font-normal text-slate-500 text-[9px]">
-                                  ({firstWholesaleTier.minQty}+ {unitInfo.pluralShort})
+                                  ({cardFirstWholesaleTier.minQty}+ {unitInfo.pluralShort})
                                 </span>
                               </span>
                             </>
@@ -1315,7 +1431,7 @@ export const Storefront: React.FC<StorefrontProps> = ({ onOpenCart }) => {
                             <>
                               <div className="flex items-baseline gap-1 flex-wrap">
                                 <span className="text-sm sm:text-base font-extrabold text-slate-950 font-mono tabular-nums leading-none">
-                                  {variantPriceRange?.hasSalePriceRange
+                                  {!activeCardVariant && variantPriceRange?.hasSalePriceRange
                                     ? `Desde ${formatUSD(displayMinUSD)}`
                                     : formatUSD(displayMinUSD)}
                                 </span>
@@ -1361,7 +1477,15 @@ export const Storefront: React.FC<StorefrontProps> = ({ onOpenCart }) => {
 
                           <button
                             type="button"
-                            onClick={() => openProductDetailModal(product, activeIdx)}
+                            onClick={() =>
+                              openProductDetailModal(
+                                product,
+                                activeIdx,
+                                1,
+                                true,
+                                activeCardVariant?.id
+                              )
+                            }
                             className="inline-flex items-center justify-center gap-1 text-[11px] font-medium text-slate-500 hover:text-slate-900 hover:bg-slate-100 p-1 sm:px-1.5 sm:py-1 rounded-md transition-colors cursor-pointer shrink-0 whitespace-nowrap"
                             title="Ver descripción y detalles completos"
                             aria-label={`Ver detalles de ${product.name}`}
@@ -1372,22 +1496,23 @@ export const Storefront: React.FC<StorefrontProps> = ({ onOpenCart }) => {
                         </div>
                       </div>
 
-                      {wholesaleDisplay.hasWholesale && firstWholesaleTier && (
+                      {wholesaleDisplay.hasWholesale && cardFirstWholesaleTier && (
                         <div className="rounded-md bg-emerald-50/90 border border-emerald-200 px-1.5 py-1 space-y-0.5">
                           <div className="flex items-center justify-between gap-1 text-[10px] leading-none pb-0.5 border-b border-emerald-200/70">
                             <span className="font-extrabold text-emerald-950">
                               Descuento al Mayor
                             </span>
                             <span className="font-mono font-extrabold text-emerald-700 tabular-nums whitespace-nowrap">
-                              {maxWholesaleTier && maxWholesaleTier.discountPct > firstWholesaleTier.discountPct
-                                ? `hasta -${maxWholesaleTier.discountPct}%`
-                                : `-${firstWholesaleTier.discountPct}%`}
+                              {cardMaxWholesaleTier &&
+                              cardMaxWholesaleTier.discountPct > cardFirstWholesaleTier.discountPct
+                                ? `hasta -${cardMaxWholesaleTier.discountPct}%`
+                                : `-${cardFirstWholesaleTier.discountPct}%`}
                             </span>
                           </div>
                           <div className="space-y-0.5">
-                            {wholesaleDisplay.tiers.slice(0, 3).map((tier) => {
+                            {cardWholesaleTiers.slice(0, 3).map((tier) => {
                               const hasStockForTier =
-                                !productTracksInventory(product) || product.stock >= tier.minQty;
+                                !cardTracksInv || cardDisplayStock >= tier.minQty;
                               const isWholesaleMode = shoppingMode === 'wholesale';
                               return (
                                 <button
@@ -1397,7 +1522,13 @@ export const Storefront: React.FC<StorefrontProps> = ({ onOpenCart }) => {
                                   onClick={() =>
                                     isWholesaleMode && !hasMultipleVariants
                                       ? handleAddToCart(product, tier.minQty)
-                                      : openProductDetailModal(product, activeIdx, tier.minQty)
+                                      : openProductDetailModal(
+                                          product,
+                                          activeIdx,
+                                          tier.minQty,
+                                          true,
+                                          activeCardVariant?.id
+                                        )
                                   }
                                   className={`group/tier w-full flex items-center justify-between gap-1 px-1 py-0.5 rounded text-[10px] leading-tight transition-colors cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed ${
                                     isWholesaleMode
@@ -1433,7 +1564,15 @@ export const Storefront: React.FC<StorefrontProps> = ({ onOpenCart }) => {
                             {wholesaleDisplay.tiers.length > 3 && (
                               <button
                                 type="button"
-                                onClick={() => openProductDetailModal(product, activeIdx)}
+                                onClick={() =>
+                                  openProductDetailModal(
+                                    product,
+                                    activeIdx,
+                                    1,
+                                    true,
+                                    activeCardVariant?.id
+                                  )
+                                }
                                 className="w-full text-center text-[10px] font-bold text-emerald-700 hover:text-emerald-900 hover:underline pt-0.5 cursor-pointer"
                               >
                                 +{wholesaleDisplay.tiers.length - 3} escala
@@ -1448,10 +1587,9 @@ export const Storefront: React.FC<StorefrontProps> = ({ onOpenCart }) => {
                         {(() => {
                           const defaultBuyQty =
                             shoppingMode === 'wholesale' &&
-                            firstWholesaleTier &&
-                            (!productTracksInventory(product) ||
-                              product.stock >= firstWholesaleTier.minQty)
-                              ? firstWholesaleTier.minQty
+                            cardFirstWholesaleTier &&
+                            (!cardTracksInv || cardDisplayStock >= cardFirstWholesaleTier.minQty)
+                              ? cardFirstWholesaleTier.minQty
                               : 1;
                           return (
                             <>
@@ -1459,7 +1597,13 @@ export const Storefront: React.FC<StorefrontProps> = ({ onOpenCart }) => {
                                 type="button"
                                 onClick={() =>
                                   hasMultipleVariants
-                                    ? openProductDetailModal(product, activeIdx, defaultBuyQty)
+                                    ? openProductDetailModal(
+                                        product,
+                                        activeIdx,
+                                        defaultBuyQty,
+                                        true,
+                                        activeCardVariant?.id
+                                      )
                                     : handleBuyNow(product, defaultBuyQty)
                                 }
                                 className="min-h-[36px] sm:min-h-[38px] w-full inline-flex items-center justify-center gap-1 py-1.5 px-1.5 sm:px-2 bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-[11px] sm:text-xs rounded-lg shadow-2xs transition-colors cursor-pointer font-display whitespace-nowrap shrink-0"
@@ -1485,7 +1629,13 @@ export const Storefront: React.FC<StorefrontProps> = ({ onOpenCart }) => {
                                 type="button"
                                 onClick={() =>
                                   hasMultipleVariants
-                                    ? openProductDetailModal(product, activeIdx, defaultBuyQty)
+                                    ? openProductDetailModal(
+                                        product,
+                                        activeIdx,
+                                        defaultBuyQty,
+                                        true,
+                                        activeCardVariant?.id
+                                      )
                                     : handleAddToCart(product, defaultBuyQty)
                                 }
                                 className={`min-h-[36px] sm:min-h-[38px] w-full inline-flex items-center justify-center gap-1 py-1.5 px-1.5 sm:px-2 border rounded-lg font-semibold text-[11px] sm:text-xs transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
@@ -1837,8 +1987,10 @@ export const Storefront: React.FC<StorefrontProps> = ({ onOpenCart }) => {
                               type="button"
                               onClick={(e) => {
                                 e.stopPropagation();
-                                setModalImageIndex(
-                                  (safeModalIdx - 1 + modalImages.length) % modalImages.length
+                                selectModalImageIndex(
+                                  selectedProduct,
+                                  safeModalIdx - 1,
+                                  modalSelectedVariantId
                                 );
                               }}
                               className="absolute left-3 top-1/2 -translate-y-1/2 w-10 h-10 rounded-full bg-slate-950/75 hover:bg-slate-950 text-white flex items-center justify-center shadow-lg transition-colors cursor-pointer"
@@ -1850,7 +2002,11 @@ export const Storefront: React.FC<StorefrontProps> = ({ onOpenCart }) => {
                               type="button"
                               onClick={(e) => {
                                 e.stopPropagation();
-                                setModalImageIndex((safeModalIdx + 1) % modalImages.length);
+                                selectModalImageIndex(
+                                  selectedProduct,
+                                  safeModalIdx + 1,
+                                  modalSelectedVariantId
+                                );
                               }}
                               className="absolute right-3 top-1/2 -translate-y-1/2 w-10 h-10 rounded-full bg-slate-950/75 hover:bg-slate-950 text-white flex items-center justify-center shadow-lg transition-colors cursor-pointer"
                               aria-label="Foto siguiente"
@@ -1867,7 +2023,9 @@ export const Storefront: React.FC<StorefrontProps> = ({ onOpenCart }) => {
                             <button
                               key={`${idx}-${imgSrc.slice(0, 32)}`}
                               type="button"
-                              onClick={() => setModalImageIndex(idx)}
+                              onClick={() =>
+                                selectModalImageIndex(selectedProduct, idx, modalSelectedVariantId)
+                              }
                               className={`aspect-square rounded-xl overflow-hidden border-2 transition-all cursor-pointer bg-slate-100 ${
                                 idx === safeModalIdx
                                   ? 'border-amber-500 ring-2 ring-amber-200 scale-[1.03]'
@@ -1933,7 +2091,8 @@ export const Storefront: React.FC<StorefrontProps> = ({ onOpenCart }) => {
                     setModalSelectedVariantId(nextVariant.id);
                     if (nextVariant.imageUrl) {
                       const imgs = getProductAllImages(selectedProduct, true, true);
-                      const imgIdx = imgs.indexOf(nextVariant.imageUrl);
+                      const nextNorm = normalizeImageUrl(nextVariant.imageUrl);
+                      const imgIdx = imgs.findIndex((u) => normalizeImageUrl(u) === nextNorm);
                       if (imgIdx >= 0) {
                         setModalImageIndex(imgIdx);
                         return;
@@ -2513,15 +2672,29 @@ export const Storefront: React.FC<StorefrontProps> = ({ onOpenCart }) => {
       )}
 
       {/* Full-Screen Interactive Photo Zoom Lightbox */}
-      {selectedProduct && isImageLightboxOpen && (
-        <ProductImageLightbox
-          product={selectedProduct}
-          images={getProductAllImages(selectedProduct, true, true)}
-          activeIndex={modalImageIndex}
-          onChangeIndex={(nextIdx) => setModalImageIndex(nextIdx)}
-          onClose={() => setIsImageLightboxOpen(false)}
-        />
-      )}
+      {selectedProduct && isImageLightboxOpen && (() => {
+        const lbVariants = productHasVariants(selectedProduct)
+          ? getAvailableProductVariants(selectedProduct)
+          : [];
+        const lbActiveVariant = lbVariants.length > 0
+          ? lbVariants.find((v) => v.id === modalSelectedVariantId) || lbVariants[0]
+          : undefined;
+        const lbVariantLabel = formatProductVariantLabel(lbActiveVariant) || undefined;
+        const lbPriceUSD = getVariantEffectiveUnitPrice(selectedProduct, lbActiveVariant);
+        return (
+          <ProductImageLightbox
+            product={selectedProduct}
+            images={getProductAllImages(selectedProduct, true, true)}
+            activeIndex={modalImageIndex}
+            variantLabel={lbVariantLabel}
+            priceLabel={formatUSD(lbPriceUSD)}
+            onChangeIndex={(nextIdx) =>
+              selectModalImageIndex(selectedProduct, nextIdx, modalSelectedVariantId)
+            }
+            onClose={() => setIsImageLightboxOpen(false)}
+          />
+        );
+      })()}
 
       {/* Floating Toast Notification for Added to Cart */}
       {cartToast && (

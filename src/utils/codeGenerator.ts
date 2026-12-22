@@ -1,5 +1,5 @@
-// Utilidades deterministas para generar códigos SKU cortos y códigos de barra EAN-13
-// compatibles con cualquier lector láser, CCD, 2D o cámara móvil.
+// Utilidades para generar códigos SKU cortos (máx. 5 caracteres alfanuméricos)
+// y códigos de barra EAN-8 / EAN-13 compatibles con cualquier lector láser, CCD, 2D o cámara móvil.
 
 const SPANISH_STOPWORDS = new Set([
   'DE',
@@ -61,33 +61,6 @@ const extractMeaningfulTokens = (raw: string): string[] => {
     .filter((tok) => tok.length >= 2 && !SPANISH_STOPWORDS.has(tok) && !/^\d+$/.test(tok));
 };
 
-const shortenToken = (token: string, maxLen = 3): string => {
-  const clean = token.replace(/[^A-Z0-9]/g, '');
-  if (clean.length <= maxLen) return clean;
-  return clean.slice(0, maxLen);
-};
-
-const shortenVariantSuffix = (variantLabel?: string): string => {
-  const normalized = normalizeTokenText(variantLabel || '');
-  if (!normalized) return '';
-  const parts = normalized.split(' ').filter(Boolean);
-  if (parts.length === 0) return '';
-
-  const formatted = parts.slice(0, 2).map((part) => {
-    // Medidas decimales como 0.25 -> 025, 0.50 -> 050
-    if (/^\d+$/.test(part)) return part.slice(0, 3);
-    if (part.length <= 3) return part;
-    return part.slice(0, 3);
-  });
-
-  // Si hay una parte decimal tipo "0 25" unirlas como "025"
-  if (parts.length >= 2 && /^\d{1,2}$/.test(parts[0]) && /^\d{1,2}$/.test(parts[1])) {
-    return `${parts[0]}${parts[1]}`.slice(0, 4);
-  }
-
-  return formatted.join('').slice(0, 5);
-};
-
 export interface GenerateShortSkuOptions {
   name?: string;
   description?: string;
@@ -97,9 +70,11 @@ export interface GenerateShortSkuOptions {
   existingSkus?: Iterable<string>;
 }
 
+const SKU_LETTERS = 'ABCDEFGHJKLMNPQRSTUVWXYZ';
+
 /**
- * Genera un SKU corto, claro y único (ej: `KIT-EMB-01` o `PIS-BER-025`),
- * basado principalmente en el nombre/descripción del artículo.
+ * Genera un código SKU corto y único compuesto únicamente por letras y números,
+ * estrictamente de máximo 5 caracteres (ej: `KE482`, `BU739`, `KER42`).
  */
 export const generateShortSku = (options: GenerateShortSkuOptions): string => {
   const used = new Set<string>();
@@ -112,48 +87,85 @@ export const generateShortSku = (options: GenerateShortSkuOptions): string => {
 
   const nameTokens = extractMeaningfulTokens(options.name || '');
   const descTokens = extractMeaningfulTokens(options.description || '');
-  const catTokens = extractMeaningfulTokens(options.category || '');
   const brandTokens = extractMeaningfulTokens(options.brand || '');
+  const catTokens = extractMeaningfulTokens(options.category || '');
 
   const combined: string[] = [];
   const pushUnique = (tok: string) => {
     if (tok && !combined.includes(tok)) combined.push(tok);
   };
 
-  // Priorizar nombre y descripción del artículo
   nameTokens.forEach(pushUnique);
   if (combined.length < 2) descTokens.forEach(pushUnique);
   if (combined.length < 2) brandTokens.forEach(pushUnique);
   if (combined.length < 1) catTokens.forEach(pushUnique);
 
-  let basePrefix = 'ART';
+  const lettersOnly = (tok: string) => tok.replace(/[^A-Z]/g, '');
+
+  // Construir prefijo corto de 2 letras a partir del nombre/descripción (ej: "Kit Embrague" -> "KE")
+  let baseLetters = 'AR';
   if (combined.length >= 2) {
-    basePrefix = `${shortenToken(combined[0], 3)}-${shortenToken(combined[1], 3)}`;
+    const l1 = lettersOnly(combined[0])[0];
+    const l2 = lettersOnly(combined[1])[0];
+    baseLetters = `${l1 || 'A'}${l2 || 'R'}`;
   } else if (combined.length === 1) {
-    basePrefix = shortenToken(combined[0], 4);
+    const l = lettersOnly(combined[0]);
+    if (l.length >= 2) baseLetters = l.slice(0, 2);
+    else if (l.length === 1) baseLetters = `${l}X`;
   }
 
-  const varSuffix = shortenVariantSuffix(options.variantLabel);
-  if (varSuffix) {
-    const candidate = `${basePrefix}-${varSuffix}`;
-    if (!used.has(candidate)) return candidate;
-    let seq = 2;
-    while (seq < 1000) {
-      const withSeq = `${candidate}-${seq}`;
-      if (!used.has(withSeq)) return withSeq;
-      seq += 1;
+  // Si es variante, añadir 1 letra/dígito inicial representativo (ej: "Rojo" -> "R")
+  const varClean = normalizeTokenText(options.variantLabel || '').replace(/[^A-Z0-9]/g, '');
+  const varCue = varClean ? varClean[0] : '';
+
+  const pickDigits = (len: number, allowZero = false): string => {
+    let out = '';
+    for (let i = 0; i < len; i += 1) {
+      const min = allowZero ? 0 : 1;
+      const span = allowZero ? 10 : 9;
+      out += String(min + Math.floor(Math.random() * span));
+    }
+    return out;
+  };
+
+  const prefixWithVar = varCue ? `${baseLetters}${varCue}`.slice(0, 3) : baseLetters.slice(0, 2);
+  const digitsNeededPrimary = Math.max(1, 5 - prefixWithVar.length);
+
+  // Intento 1: prefijo significativo (+ cue variante) + números variados, total exactamente 5 chars
+  for (let i = 0; i < 400; i += 1) {
+    const candidate = `${prefixWithVar}${pickDigits(digitsNeededPrimary, i >= 200)}`;
+    if (
+      candidate.length <= 5 &&
+      /[A-Z]/.test(candidate) &&
+      /\d/.test(candidate) &&
+      !used.has(candidate)
+    ) {
+      return candidate;
     }
   }
 
-  let seq = 1;
-  while (seq < 10000) {
-    const suffix = seq < 100 ? String(seq).padStart(2, '0') : String(seq);
-    const candidate = `${basePrefix}-${suffix}`;
+  // Intento 2: solo 2 letras base + 3 dígitos variados (5 chars)
+  for (let i = 0; i < 500; i += 1) {
+    const candidate = `${baseLetters}${pickDigits(3, i >= 250)}`;
     if (!used.has(candidate)) return candidate;
-    seq += 1;
   }
 
-  return `${basePrefix}-${String(Date.now()).slice(-4)}`;
+  // Intento 3: 1 letra base + 4 dígitos variados (5 chars)
+  const firstLetter = baseLetters[0] || 'A';
+  for (let i = 0; i < 800; i += 1) {
+    const candidate = `${firstLetter}${pickDigits(4, i >= 400)}`;
+    if (!used.has(candidate)) return candidate;
+  }
+
+  // Respaldo final: 5 caracteres alfanuméricos garantizando letras y números
+  for (let i = 0; i < 1000; i += 1) {
+    const a = SKU_LETTERS[Math.floor(Math.random() * SKU_LETTERS.length)];
+    const b = SKU_LETTERS[Math.floor(Math.random() * SKU_LETTERS.length)];
+    const candidate = `${a}${b}${pickDigits(3, true)}`;
+    if (!used.has(candidate)) return candidate;
+  }
+
+  return `${firstLetter}${String(Date.now()).slice(-4)}`;
 };
 
 /**

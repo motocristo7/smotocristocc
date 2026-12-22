@@ -2085,7 +2085,7 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
                         type="button"
                         onClick={handleGenerateMainSku}
                         className="inline-flex items-center gap-1 text-[10px] font-bold text-amber-800 hover:text-amber-950 bg-amber-50 hover:bg-amber-100 border border-amber-200 px-2 py-0.5 rounded-md cursor-pointer transition-colors"
-                        title="Generar SKU corto basado en el nombre/descripción"
+                        title="Generar SKU corto (máx. 5 letras y números)"
                       >
                         <Sparkles className="w-3 h-3 shrink-0" />
                         <span>Generar SKU</span>
@@ -2100,7 +2100,7 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
                           setFormData({ ...formData, sku: e.target.value });
                           if (formError) setFormError(null);
                         }}
-                        placeholder="Ej. KIT-EMB-01"
+                        placeholder="Ej. KE482"
                         className={`w-full p-2.5 ${formData.sku.trim() ? 'pr-9' : ''} rounded-lg border font-mono ${
                           duplicateSkuProduct
                             ? 'border-rose-400 bg-rose-50 text-rose-900 focus:outline-hidden focus:border-rose-500'
@@ -2209,7 +2209,7 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <span className="text-[11px] text-slate-500">
                       {formData.name.trim() || formData.description.trim()
-                        ? 'Puedes generar un SKU corto según la descripción y un código corto EAN-8.'
+                        ? 'Puedes generar un SKU de hasta 5 letras y números y un código corto EAN-8.'
                         : 'Escribe primero el nombre o descripción del artículo para un SKU más preciso.'}
                     </span>
                     <button

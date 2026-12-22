@@ -1,6 +1,14 @@
 import React, { useState, useMemo } from 'react';
 import { useApp } from '../../context/AppContext';
-import { Sale, Customer, CreditPaymentRecord, CustomerGeneralPaymentResult, isSaleWithCredit } from '../../types';
+import {
+  Sale,
+  Customer,
+  CreditPaymentRecord,
+  CustomerGeneralPaymentResult,
+  PaymentMethod,
+  PagoMovilAccountOption,
+  isSaleWithCredit,
+} from '../../types';
 import {
   formatUSD,
   formatBs,
@@ -12,6 +20,14 @@ import {
 import { downloadInvoicePDF } from '../../utils/pdfInvoice';
 import { RecordCreditPaymentModal } from '../modals/RecordCreditPaymentModal';
 import { RecordCustomerGeneralPaymentModal } from '../modals/RecordCustomerGeneralPaymentModal';
+import {
+  extractWorkshopTechnicianDebts,
+  getDebtStatusLabel,
+  getPaymentConceptLabel,
+  WorkshopTechnicianDebtRow,
+} from '../../utils/technicianDirectCollection';
+import { matchesWorkerName, round2 } from '../../utils/payrollAttendance';
+import { getLocalTodayISO } from '../../utils/taskNotifications';
 import {
   Clock,
   AlertTriangle,
@@ -49,6 +65,9 @@ export const AccountsReceivableView: React.FC = () => {
   const {
     sales,
     customers,
+    serviceOrders,
+    technicians,
+    treasuryAccounts,
     settings,
     updateSale,
     deleteSale,
@@ -58,6 +77,7 @@ export const AccountsReceivableView: React.FC = () => {
     deleteCustomerCreditSales,
     voidCustomerCreditSales,
     clearAllTestCreditSales,
+    recordTechnicianDebtRepayment,
     setWhatsappModalData,
     setCurrentView,
   } = useApp();
@@ -74,6 +94,21 @@ export const AccountsReceivableView: React.FC = () => {
 
   // Modal para registrar abono GENERAL del cliente (descuenta de las facturas más viejas primero)
   const [generalPaymentCustomerKey, setGeneralPaymentCustomerKey] = useState<string | null>(null);
+
+  // Modal para registrar abono de deuda de taller cobrada por técnico (ingresa a Tesorería y descuenta en ambos módulos)
+  const [workshopRepayRow, setWorkshopRepayRow] = useState<WorkshopTechnicianDebtRow | null>(null);
+  const [wsRepayDate, setWsRepayDate] = useState(getLocalTodayISO());
+  const [wsRepayCurrency, setWsRepayCurrency] = useState<'USD' | 'BS'>('USD');
+  const [wsRepayAmount, setWsRepayAmount] = useState('');
+  const [wsRepayRateType, setWsRepayRateType] = useState<'BCV' | 'USDT' | 'MANUAL'>('BCV');
+  const [wsRepayRate, setWsRepayRate] = useState('');
+  const [wsRepayMethod, setWsRepayMethod] = useState<PaymentMethod>('Dólares Efectivo (USD)');
+  const [wsRepayAccountId, setWsRepayAccountId] = useState('');
+  const [wsRepayPagoMovilAccount, setWsRepayPagoMovilAccount] =
+    useState<PagoMovilAccountOption>('BANESCO_PERSONAL');
+  const [wsRepayRef, setWsRepayRef] = useState('');
+  const [wsRepayNotes, setWsRepayNotes] = useState('');
+  const [wsRepayError, setWsRepayError] = useState('');
 
   // Modal para ANULAR cuenta por cobrar
   const [voidModalSale, setVoidModalSale] = useState<Sale | null>(null);
@@ -223,9 +258,19 @@ export const AccountsReceivableView: React.FC = () => {
     totalDebtUSD: number;
     totalDebtBs: number;
     pendingSales: Sale[];
+    pendingWorkshopDebts: WorkshopTechnicianDebtRow[];
+    workshopDebtUSD: number;
     hasOverdue: boolean;
     oldestDueDate?: string;
   }
+
+  const activeWorkshopDebts = useMemo(
+    () =>
+      extractWorkshopTechnicianDebts(serviceOrders, { includeReversed: false }).filter(
+        (r) => r.dc.remainingDebtUSD > 0.009
+      ),
+    [serviceOrders]
+  );
 
   const customerReceivablesList = useMemo(() => {
     const map = new Map<string, CustomerReceivables>();
@@ -315,6 +360,8 @@ export const AccountsReceivableView: React.FC = () => {
           totalDebtUSD: 0,
           totalDebtBs: 0,
           pendingSales: [],
+          pendingWorkshopDebts: [],
+          workshopDebtUSD: 0,
           hasOverdue: false,
           oldestDueDate: sale.creditDueDate,
         });
@@ -338,11 +385,107 @@ export const AccountsReceivableView: React.FC = () => {
       }
     });
 
+    // Proyectar deudas activas de cobros de taller (TECNICO_DEUDA_USD) y sumarlas a la cuenta existente del técnico
+    activeWorkshopDebts.forEach((row) => {
+      const { dc } = row;
+      const tech = technicians.find((t) => t.id === dc.technicianId);
+      const techName = (dc.technicianName || tech?.name || 'Técnico Taller').trim();
+      const techPhoneRaw = dc.technicianPhone || tech?.phone || '';
+      const normTechName = normalizeName(techName);
+      const normTechPhone = normalizePhone(techPhoneRaw);
+
+      const linkedCustomer =
+        (normTechPhone
+          ? customers.find((c) => normalizePhone(c.phone) === normTechPhone)
+          : undefined) ||
+        customers.find((c) => normalizeName(c.name) === normTechName) ||
+        customers.find((c) => matchesWorkerName(techName, c.name));
+
+      const canonicalName =
+        linkedCustomer && normalizeName(linkedCustomer.name) !== 'cliente mostrador'
+          ? linkedCustomer.name
+          : techName;
+      const normCanonicalName = normalizeName(canonicalName);
+      const normDoc = normalizeDoc(linkedCustomer?.documentId);
+
+      let key: string | undefined;
+      if (linkedCustomer?.id && custIdToKey.has(linkedCustomer.id)) {
+        key = custIdToKey.get(linkedCustomer.id);
+      }
+      if (!key && normDoc && docToKey.has(normDoc)) {
+        key = docToKey.get(normDoc);
+      }
+      if (!key && normTechPhone && phoneToKey.has(normTechPhone)) {
+        key = phoneToKey.get(normTechPhone);
+      }
+      if (!key && normCanonicalName && nameToKey.has(normCanonicalName)) {
+        key = nameToKey.get(normCanonicalName);
+      }
+      if (!key && normTechName && nameToKey.has(normTechName)) {
+        key = nameToKey.get(normTechName);
+      }
+      if (!key) {
+        for (const [candidateKey, existingEntry] of map.entries()) {
+          if (matchesWorkerName(techName, existingEntry.customerName)) {
+            key = candidateKey;
+            break;
+          }
+        }
+      }
+      if (!key) {
+        key = linkedCustomer?.id
+          ? `id:${linkedCustomer.id}`
+          : normTechPhone
+          ? `ph:${normTechPhone}`
+          : `tech:${dc.technicianId || normTechName}`;
+      }
+
+      if (linkedCustomer?.id) custIdToKey.set(linkedCustomer.id, key);
+      if (normDoc) docToKey.set(normDoc, key);
+      if (normTechPhone) phoneToKey.set(normTechPhone, key);
+      if (normCanonicalName && !nameToKey.has(normCanonicalName)) nameToKey.set(normCanonicalName, key);
+      if (normTechName && !nameToKey.has(normTechName)) nameToKey.set(normTechName, key);
+
+      if (!map.has(key)) {
+        map.set(key, {
+          customerId: `grp-${key}`,
+          customerName: canonicalName,
+          customerPhone: techPhoneRaw || linkedCustomer?.phone || 'N/A',
+          customerDocument: linkedCustomer?.documentId,
+          totalDebtUSD: 0,
+          totalDebtBs: 0,
+          pendingSales: [],
+          pendingWorkshopDebts: [],
+          workshopDebtUSD: 0,
+          hasOverdue: false,
+          oldestDueDate: undefined,
+        });
+      }
+
+      const entry = map.get(key)!;
+      if ((!entry.customerPhone || entry.customerPhone === 'N/A') && (techPhoneRaw || linkedCustomer?.phone)) {
+        entry.customerPhone = techPhoneRaw || linkedCustomer?.phone || 'N/A';
+      }
+      if (!entry.customerDocument && linkedCustomer?.documentId) {
+        entry.customerDocument = linkedCustomer.documentId;
+      }
+      const pendingWsUSD = round2(dc.remainingDebtUSD);
+      entry.workshopDebtUSD = round2(entry.workshopDebtUSD + pendingWsUSD);
+      entry.totalDebtUSD = round2(entry.totalDebtUSD + pendingWsUSD);
+      entry.totalDebtBs = entry.totalDebtUSD * rate;
+      entry.pendingWorkshopDebts.push(row);
+    });
+
     return Array.from(map.values())
       .map((entry) => ({
         ...entry,
         pendingSales: [...entry.pendingSales].sort((a, b) =>
           (b.createdAt || '').localeCompare(a.createdAt || '')
+        ),
+        pendingWorkshopDebts: [...entry.pendingWorkshopDebts].sort((a, b) =>
+          (b.dc.collectionDate || b.payment.date || '').localeCompare(
+            a.dc.collectionDate || a.payment.date || ''
+          )
         ),
       }))
       .sort((a, b) => {
@@ -351,7 +494,7 @@ export const AccountsReceivableView: React.FC = () => {
         if (!a.hasOverdue && b.hasOverdue) return 1;
         return b.totalDebtUSD - a.totalDebtUSD;
       });
-  }, [allPendingSales, customers, rate]);
+  }, [allPendingSales, activeWorkshopDebts, technicians, customers, rate]);
 
   // Filtered customer list
   const filteredCustomers = useMemo(() => {
@@ -371,7 +514,14 @@ export const AccountsReceivableView: React.FC = () => {
         const matchesPhone = cr.customerPhone.toLowerCase().includes(q);
         const matchesDoc = (cr.customerDocument || '').toLowerCase().includes(q);
         const matchesInvoice = cr.pendingSales.some((s) => s.invoiceNumber.toLowerCase().includes(q));
-        if (!matchesName && !matchesPhone && !matchesDoc && !matchesInvoice) return false;
+        const matchesWorkshop = cr.pendingWorkshopDebts.some(
+          (w) =>
+            (w.order.orderNumber || '').toLowerCase().includes(q) ||
+            (w.order.customerName || '').toLowerCase().includes(q) ||
+            (w.dc.technicianName || '').toLowerCase().includes(q) ||
+            (w.dc.reference || '').toLowerCase().includes(q)
+        );
+        if (!matchesName && !matchesPhone && !matchesDoc && !matchesInvoice && !matchesWorkshop) return false;
       }
 
       return true;
@@ -385,6 +535,7 @@ export const AccountsReceivableView: React.FC = () => {
     const totalCustomersWithDebt = customerReceivablesList.length;
     const totalPendingInvoices = allPendingSales.length;
     const totalOverdueInvoices = allPendingSales.filter((s) => getDaysDiff(s.creditDueDate).isOverdue).length;
+    const totalWorkshopDebts = activeWorkshopDebts.length;
 
     return {
       totalDebtUSD,
@@ -392,8 +543,9 @@ export const AccountsReceivableView: React.FC = () => {
       totalCustomersWithDebt,
       totalPendingInvoices,
       totalOverdueInvoices,
+      totalWorkshopDebts,
     };
-  }, [customerReceivablesList, allPendingSales, rate]);
+  }, [customerReceivablesList, allPendingSales, activeWorkshopDebts, rate]);
 
   // Handlers
   const handleOpenPaymentModal = (sale: Sale, e?: React.MouseEvent) => {
@@ -684,17 +836,85 @@ export const AccountsReceivableView: React.FC = () => {
     });
   };
 
+  const openWorkshopRepayModal = (row: WorkshopTechnicianDebtRow, e?: React.MouseEvent) => {
+    if (e) e.stopPropagation();
+    setWorkshopRepayRow(row);
+    setWsRepayDate(getLocalTodayISO());
+    setWsRepayCurrency('USD');
+    setWsRepayAmount(row.dc.remainingDebtUSD.toFixed(2));
+    setWsRepayRateType('BCV');
+    setWsRepayRate((settings.bcvRate || 1).toFixed(2));
+    setWsRepayMethod('Dólares Efectivo (USD)');
+    setWsRepayAccountId('');
+    setWsRepayPagoMovilAccount('BANESCO_PERSONAL');
+    setWsRepayRef(row.order.orderNumber || '');
+    setWsRepayNotes('');
+    setWsRepayError('');
+  };
+
+  const handleConfirmWorkshopRepay = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!workshopRepayRow) return;
+    const amountNative = parseFloat(wsRepayAmount);
+    const rateUsed = parseFloat(wsRepayRate) || settings.bcvRate || 1;
+    if (!Number.isFinite(amountNative) || amountNative <= 0) {
+      setWsRepayError('Ingresa un monto válido mayor a cero.');
+      return;
+    }
+    const res = recordTechnicianDebtRepayment(workshopRepayRow.order.id, workshopRepayRow.payment.id, {
+      date: wsRepayDate,
+      currency: wsRepayCurrency,
+      amountNative,
+      rateType: wsRepayRateType,
+      rateUsed,
+      paymentMethod: wsRepayMethod,
+      pagoMovilAccount: wsRepayMethod === 'Pago Móvil' ? wsRepayPagoMovilAccount : undefined,
+      explicitAccountId: wsRepayAccountId || undefined,
+      reference: wsRepayRef.trim() || undefined,
+      notes: wsRepayNotes.trim() || undefined,
+    });
+    if (!res.success) {
+      setWsRepayError(res.error || 'No se pudo registrar el abono.');
+      return;
+    }
+    showToast(
+      `Abono de taller registrado (${wsRepayCurrency === 'BS' ? formatBs(amountNative) : formatUSD(amountNative)}) e ingresado a Tesorería.`
+    );
+    setWorkshopRepayRow(null);
+  };
+
   const handleSendConsolidatedStatement = (cr: CustomerReceivables, e?: React.MouseEvent) => {
     if (e) e.stopPropagation();
-    const { message, url } = buildCustomerAccountStatementWhatsAppMessage(
+    const { message: baseMessage } = buildCustomerAccountStatementWhatsAppMessage(
       cr.customerName,
       cr.customerPhone,
       cr.pendingSales,
       settings
     );
+    let finalMessage = baseMessage;
+    if (cr.pendingWorkshopDebts.length > 0) {
+      const wsLines = cr.pendingWorkshopDebts.map(
+        (w) =>
+          `• Orden ${w.order.orderNumber} (Cliente: ${w.order.customerName} · ${getPaymentConceptLabel(w.dc.paymentConcept)}): Pendiente ${formatUSD(w.dc.remainingDebtUSD)}`
+      );
+      const wsSection = [
+        cr.pendingSales.length > 0 ? '' : `Hola *${cr.customerName}*, te compartimos tu estado de cuenta con *${settings.commercialName || settings.name || 'Servimotos Cristo Centro'}*:`,
+        '*Cobros de Taller Pendientes (Deuda USD):*',
+        ...wsLines,
+        `*Total Acumulado (incluyendo taller):* ${formatUSD(cr.totalDebtUSD)} (${formatBs(cr.totalDebtBs)})`,
+      ]
+        .filter((l) => l !== undefined)
+        .join('\n');
+      finalMessage = cr.pendingSales.length > 0 ? `${baseMessage}\n\n${wsSection}` : wsSection;
+    }
+    const cleanPhone = (cr.customerPhone || '').replace(/\D/g, '');
+    const waPhone = cleanPhone.startsWith('0') ? `58${cleanPhone.slice(1)}` : cleanPhone;
+    const url = waPhone
+      ? `https://wa.me/${waPhone}?text=${encodeURIComponent(finalMessage)}`
+      : `https://wa.me/?text=${encodeURIComponent(finalMessage)}`;
     setWhatsappModalData({
       title: `Estado de Cuenta Consolidado - ${cr.customerName}`,
-      message,
+      message: finalMessage,
       url,
       phone: cr.customerPhone,
       recipientName: cr.customerName,
@@ -830,7 +1050,9 @@ export const AccountsReceivableView: React.FC = () => {
             Notas de crédito por cobrar en cartera
           </p>
           <p className="text-[10px] text-slate-400 pt-1 border-t border-slate-100">
-            Plazos de 7, 15 y 30 días
+            {stats.totalWorkshopDebts > 0
+              ? `Incluye ${stats.totalWorkshopDebts} cobro(s) de taller por técnico`
+              : 'Plazos de 7, 15 y 30 días'}
           </p>
         </div>
 
@@ -1240,6 +1462,11 @@ export const AccountsReceivableView: React.FC = () => {
                             <AlertTriangle className="w-3 h-3 text-rose-600" />
                             <span>Factura Vencida</span>
                           </span>
+                        ) : cr.pendingSales.length === 0 && cr.pendingWorkshopDebts.length > 0 ? (
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-bold bg-amber-100 text-amber-900 border border-amber-300">
+                            <Clock className="w-3 h-3 text-amber-700" />
+                            <span>Deuda Cobro Taller</span>
+                          </span>
                         ) : (
                           <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-bold bg-amber-100 text-amber-900 border border-amber-200">
                             <Clock className="w-3 h-3 text-amber-700" />
@@ -1257,9 +1484,16 @@ export const AccountsReceivableView: React.FC = () => {
                             CI/RIF: {cr.customerDocument}
                           </span>
                         )}
-                        <span className="bg-slate-100 text-slate-700 px-2 py-0.5 rounded text-[11px] font-semibold">
-                          {cr.pendingSales.length} factura(s) pendiente(s)
-                        </span>
+                        {cr.pendingSales.length > 0 && (
+                          <span className="bg-slate-100 text-slate-700 px-2 py-0.5 rounded text-[11px] font-semibold">
+                            {cr.pendingSales.length} factura(s) pendiente(s)
+                          </span>
+                        )}
+                        {cr.pendingWorkshopDebts.length > 0 && (
+                          <span className="bg-amber-100 text-amber-900 border border-amber-300 px-2 py-0.5 rounded text-[11px] font-bold">
+                            {cr.pendingWorkshopDebts.length} cobro(s) taller ({formatUSD(cr.workshopDebtUSD)})
+                          </span>
+                        )}
                       </div>
                     </div>
                   </div>
@@ -1280,18 +1514,20 @@ export const AccountsReceivableView: React.FC = () => {
 
                     <div className="flex items-center gap-2 flex-wrap justify-end" onClick={(e) => e.stopPropagation()}>
                       {/* Abono General del Cliente (Descuenta por orden de facturas más viejas) */}
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          setGeneralPaymentCustomerKey(cr.customerId);
-                        }}
-                        className="px-3.5 py-2 bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold rounded-xl transition-all shadow-2xs flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
-                        title="Registrar un abono general que se descuenta automáticamente desde las facturas más viejas"
-                      >
-                        <Layers className="w-3.5 h-3.5" />
-                        <span>Abono General</span>
-                      </button>
+                      {cr.pendingSales.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setGeneralPaymentCustomerKey(cr.customerId);
+                          }}
+                          className="px-3.5 py-2 bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold rounded-xl transition-all shadow-2xs flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                          title="Registrar un abono general que se descuenta automáticamente desde las facturas más viejas"
+                        >
+                          <Layers className="w-3.5 h-3.5" />
+                          <span>Abono General</span>
+                        </button>
+                      )}
 
                       {/* WhatsApp Statement Button */}
                       <button
@@ -1306,49 +1542,59 @@ export const AccountsReceivableView: React.FC = () => {
                       </button>
 
                       {/* Anular todas las facturas de este cliente */}
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          setCustomerBatchModal({
-                            saleIds: cr.pendingSales.map((s) => s.id),
-                            customerName: cr.customerName,
-                            action: 'VOID',
-                            count: cr.pendingSales.length,
-                            debtUSD: cr.totalDebtUSD,
-                          });
-                        }}
-                        className="p-2 text-amber-800 hover:bg-amber-100 border border-amber-300 bg-amber-50 rounded-xl text-xs font-bold transition-all cursor-pointer"
-                        title={`Anular todas las facturas a crédito de ${cr.customerName}`}
-                      >
-                        <Ban className="w-3.5 h-3.5" />
-                      </button>
+                      {cr.pendingSales.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setCustomerBatchModal({
+                              saleIds: cr.pendingSales.map((s) => s.id),
+                              customerName: cr.customerName,
+                              action: 'VOID',
+                              count: cr.pendingSales.length,
+                              debtUSD: cr.pendingSales.reduce(
+                                (sum, s) => sum + Math.max(0, s.total - (s.creditPaidAmount || 0)),
+                                0
+                              ),
+                            });
+                          }}
+                          className="p-2 text-amber-800 hover:bg-amber-100 border border-amber-300 bg-amber-50 rounded-xl text-xs font-bold transition-all cursor-pointer"
+                          title={`Anular todas las facturas a crédito de ${cr.customerName}`}
+                        >
+                          <Ban className="w-3.5 h-3.5" />
+                        </button>
+                      )}
 
                       {/* Eliminar todas las facturas de este cliente */}
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          setCustomerBatchModal({
-                            saleIds: cr.pendingSales.map((s) => s.id),
-                            customerName: cr.customerName,
-                            action: 'DELETE',
-                            count: cr.pendingSales.length,
-                            debtUSD: cr.totalDebtUSD,
-                          });
-                        }}
-                        className="p-2 text-rose-700 hover:bg-rose-100 border border-rose-300 bg-rose-50 rounded-xl text-xs font-bold transition-all cursor-pointer"
-                        title={`Eliminar definitivamente todas las facturas a crédito de ${cr.customerName}`}
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
+                      {cr.pendingSales.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setCustomerBatchModal({
+                              saleIds: cr.pendingSales.map((s) => s.id),
+                              customerName: cr.customerName,
+                              action: 'DELETE',
+                              count: cr.pendingSales.length,
+                              debtUSD: cr.pendingSales.reduce(
+                                (sum, s) => sum + Math.max(0, s.total - (s.creditPaidAmount || 0)),
+                                0
+                              ),
+                            });
+                          }}
+                          className="p-2 text-rose-700 hover:bg-rose-100 border border-rose-300 bg-rose-50 rounded-xl text-xs font-bold transition-all cursor-pointer"
+                          title={`Eliminar definitivamente todas las facturas a crédito de ${cr.customerName}`}
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      )}
 
                       {/* Expand / Collapse Button */}
                       <button
                         type="button"
                         onClick={() => setExpandedCustomerId(isExpanded ? null : cr.customerId)}
                         className="p-2 text-slate-400 hover:text-slate-700 hover:bg-slate-100 rounded-xl transition-colors cursor-pointer"
-                        title={isExpanded ? 'Ocultar facturas' : 'Ver detalle de facturas'}
+                        title={isExpanded ? 'Ocultar detalle' : 'Ver detalle'}
                       >
                         {isExpanded ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
                       </button>
@@ -1356,9 +1602,11 @@ export const AccountsReceivableView: React.FC = () => {
                   </div>
                 </div>
 
-                {/* Expanded Details: Breakdown of Pending Invoices */}
+                {/* Expanded Details: Breakdown of Pending Invoices & Workshop Direct-Collection Debts */}
                 {isExpanded && (
                   <div className="bg-slate-50/80 border-t border-slate-200 p-5 space-y-4 animate-in fade-in duration-150">
+                    {cr.pendingSales.length > 0 && (
+                    <>
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <div className="flex items-center gap-2">
                         <FileText className="w-4 h-4 text-slate-700" />
@@ -1648,6 +1896,93 @@ export const AccountsReceivableView: React.FC = () => {
                         );
                       })}
                     </div>
+                    </>
+                    )}
+
+                    {cr.pendingWorkshopDebts.length > 0 && (
+                      <div className={`space-y-3 ${cr.pendingSales.length > 0 ? 'pt-2 border-t border-amber-200' : ''}`}>
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex items-center gap-2">
+                            <DollarSign className="w-4 h-4 text-amber-700" />
+                            <h4 className="font-bold text-xs uppercase tracking-wider text-amber-900">
+                              Cobros de Taller Pendientes (Deuda del Técnico en USD) ({cr.pendingWorkshopDebts.length})
+                            </h4>
+                          </div>
+                          <span className="font-mono text-xs font-bold text-amber-900">
+                            Subtotal taller: {formatUSD(cr.workshopDebtUSD)} ({formatBs(cr.workshopDebtUSD * rate)})
+                          </span>
+                        </div>
+
+                        <div className="space-y-2.5">
+                          {cr.pendingWorkshopDebts.map((row) => {
+                            const { order, payment, dc } = row;
+                            return (
+                              <div
+                                key={`${order.id}-${payment.id}`}
+                                className="bg-white rounded-xl border border-amber-300 p-4 shadow-2xs flex flex-col md:flex-row md:items-center justify-between gap-3"
+                              >
+                                <div className="space-y-1">
+                                  <div className="flex flex-wrap items-center gap-2">
+                                    <span className="px-2 py-0.5 rounded bg-amber-100 text-amber-950 border border-amber-300 text-[10px] font-bold">
+                                      Cobro Taller · Deuda Técnico
+                                    </span>
+                                    <span className="font-mono font-bold text-xs text-slate-900">
+                                      #{order.orderNumber}
+                                    </span>
+                                    <span className="text-xs font-semibold text-slate-800">
+                                      Cliente: {order.customerName}
+                                    </span>
+                                    <span
+                                      className={`px-1.5 py-0.5 rounded text-[10px] font-bold border ${
+                                        dc.paymentConcept === 'REPUESTOS'
+                                          ? 'bg-blue-50 text-blue-800 border-blue-200'
+                                          : 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                                      }`}
+                                    >
+                                      {getPaymentConceptLabel(dc.paymentConcept)}
+                                    </span>
+                                    <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-700 text-[10px] font-semibold">
+                                      {getDebtStatusLabel(dc.status)}
+                                    </span>
+                                  </div>
+                                  <p className="text-[11px] font-mono text-slate-600 tabular-nums">
+                                    Fecha: {dc.collectionDate} · Cobrado {formatUSD(dc.collectedAmountUSD)} − Com. {formatUSD(dc.commissionAmountUSD)} ={' '}
+                                    <strong className="text-slate-900">Deuda neta {formatUSD(dc.netDebtUSD)}</strong>
+                                    {(dc.paidToBusinessUSD || 0) > 0 && ` · Abonado ${formatUSD(dc.paidToBusinessUSD)}`}
+                                    {(dc.weeklyDeductedUSD || 0) > 0 && ` · Desc. nómina ${formatUSD(dc.weeklyDeductedUSD)}`}
+                                  </p>
+                                  <p className="text-[10px] text-slate-500">
+                                    No ingresó a Tesorería / bancos. Al registrar la entrega aquí se suma a Tesorería y se rebaja de Cuentas por Cobrar y Deudas Taller.
+                                  </p>
+                                </div>
+
+                                <div className="flex items-center justify-between md:justify-end gap-4 shrink-0 pt-2 md:pt-0 border-t md:border-t-0 border-slate-100">
+                                  <div className="text-left md:text-right font-mono tabular-nums">
+                                    <span className="text-[10px] font-bold text-amber-800 block uppercase">
+                                      Pendiente
+                                    </span>
+                                    <span className="text-base font-bold text-amber-950 block">
+                                      {formatUSD(dc.remainingDebtUSD)}
+                                    </span>
+                                    <span className="text-[10px] font-semibold text-amber-800 block">
+                                      {formatBs(dc.remainingDebtUSD * rate)}
+                                    </span>
+                                  </div>
+                                  <button
+                                    type="button"
+                                    onClick={(e) => openWorkshopRepayModal(row, e)}
+                                    className="px-3.5 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-xs font-bold flex items-center gap-1.5 cursor-pointer shadow-2xs transition-colors whitespace-nowrap"
+                                  >
+                                    <DollarSign className="w-3.5 h-3.5" />
+                                    <span>Registrar Abono</span>
+                                  </button>
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    )}
                   </div>
                 )}
               </div>
@@ -2380,6 +2715,221 @@ export const AccountsReceivableView: React.FC = () => {
                 </button>
               </div>
             </div>
+          </div>
+        </div>
+      )}
+      {/* Modal: Registrar Abono de Deuda de Taller (Cobrado por Técnico) */}
+      {workshopRepayRow && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4"
+          onClick={() => setWorkshopRepayRow(null)}
+        >
+          <div
+            className="bg-white rounded-2xl border border-slate-200 shadow-2xl w-full max-w-md overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="bg-emerald-700 px-5 py-4 text-white flex items-center justify-between">
+              <div>
+                <h3 className="font-bold text-sm">Registrar Abono · Cobro de Taller</h3>
+                <p className="text-[11px] text-emerald-100 font-mono">
+                  {workshopRepayRow.dc.technicianName} · #{workshopRepayRow.order.orderNumber} (Cliente: {workshopRepayRow.order.customerName})
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setWorkshopRepayRow(null)}
+                className="text-white/80 hover:text-white p-1 rounded-lg cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <form onSubmit={handleConfirmWorkshopRepay} className="p-5 space-y-3 text-xs">
+              <div className="rounded-xl bg-amber-50 border border-amber-200 px-3 py-2 flex items-center justify-between">
+                <span className="font-semibold text-amber-900">Saldo pendiente de esta orden:</span>
+                <span className="font-mono font-bold text-amber-950">
+                  {formatUSD(workshopRepayRow.dc.remainingDebtUSD)}
+                </span>
+              </div>
+
+              {wsRepayError && (
+                <div className="rounded-lg bg-rose-50 border border-rose-200 text-rose-800 px-3 py-2 font-semibold">
+                  {wsRepayError}
+                </div>
+              )}
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">Fecha</label>
+                  <input
+                    type="date"
+                    required
+                    value={wsRepayDate}
+                    onChange={(e) => setWsRepayDate(e.target.value)}
+                    className="w-full p-2 rounded-lg border border-slate-300 font-mono"
+                  />
+                </div>
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">Moneda entregada</label>
+                  <div className="grid grid-cols-2 gap-1.5">
+                    {(['USD', 'BS'] as const).map((cur) => (
+                      <button
+                        key={cur}
+                        type="button"
+                        onClick={() => {
+                          setWsRepayCurrency(cur);
+                          const r = parseFloat(wsRepayRate) || settings.bcvRate || 1;
+                          setWsRepayAmount(
+                            cur === 'BS'
+                              ? (workshopRepayRow.dc.remainingDebtUSD * r).toFixed(2)
+                              : workshopRepayRow.dc.remainingDebtUSD.toFixed(2)
+                          );
+                          setWsRepayMethod(
+                            cur === 'BS' ? 'Pago Móvil' : 'Dólares Efectivo (USD)'
+                          );
+                        }}
+                        className={`py-2 rounded-lg border font-bold cursor-pointer ${
+                          wsRepayCurrency === cur
+                            ? 'bg-emerald-600 text-white border-emerald-600'
+                            : 'bg-slate-50 text-slate-700 border-slate-300'
+                        }`}
+                      >
+                        {cur}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">
+                    Monto ({wsRepayCurrency})
+                  </label>
+                  <input
+                    type="number"
+                    step="any"
+                    min="0.01"
+                    required
+                    value={wsRepayAmount}
+                    onChange={(e) => setWsRepayAmount(e.target.value)}
+                    className="w-full p-2 rounded-lg border border-slate-300 font-mono font-bold"
+                  />
+                </div>
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">Tasa aplicada</label>
+                  <div className="flex gap-1">
+                    <select
+                      value={wsRepayRateType}
+                      onChange={(e) => {
+                        const t = e.target.value as 'BCV' | 'USDT' | 'MANUAL';
+                        setWsRepayRateType(t);
+                        if (t === 'BCV') setWsRepayRate((settings.bcvRate || 1).toFixed(2));
+                        if (t === 'USDT') setWsRepayRate((settings.usdtRate || settings.bcvRate || 1).toFixed(2));
+                      }}
+                      className="w-16 p-2 rounded-lg border border-slate-300 text-[11px]"
+                    >
+                      <option value="BCV">BCV</option>
+                      <option value="USDT">USDT</option>
+                      <option value="MANUAL">Man.</option>
+                    </select>
+                    <input
+                      type="number"
+                      step="any"
+                      min="0.01"
+                      value={wsRepayRate}
+                      onChange={(e) => {
+                        setWsRepayRateType('MANUAL');
+                        setWsRepayRate(e.target.value);
+                      }}
+                      className="w-full p-2 rounded-lg border border-slate-300 font-mono min-w-0"
+                    />
+                  </div>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">Método de entrega</label>
+                  <select
+                    value={wsRepayMethod}
+                    onChange={(e) => setWsRepayMethod(e.target.value as PaymentMethod)}
+                    className="w-full p-2 rounded-lg border border-slate-300 bg-white"
+                  >
+                    <option value="Dólares Efectivo (USD)">Dólares Efectivo (USD)</option>
+                    <option value="Pago Móvil">Pago Móvil</option>
+                    <option value="Efectivo Bs">Efectivo Bs</option>
+                    <option value="Transferencia Bancaria Bs">Transferencia Bancaria Bs</option>
+                    <option value="Zelle">Zelle</option>
+                    <option value="Binance / USDT">Binance / USDT</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">Cuenta Tesorería</label>
+                  <select
+                    value={wsRepayAccountId}
+                    onChange={(e) => setWsRepayAccountId(e.target.value)}
+                    className="w-full p-2 rounded-lg border border-slate-300 bg-white"
+                  >
+                    <option value="">Automática según método</option>
+                    {treasuryAccounts.map((acc) => (
+                      <option key={acc.id} value={acc.id}>
+                        {acc.name} ({acc.currency})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              {wsRepayMethod === 'Pago Móvil' && (
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">Cuenta Pago Móvil</label>
+                  <select
+                    value={wsRepayPagoMovilAccount}
+                    onChange={(e) => setWsRepayPagoMovilAccount(e.target.value as PagoMovilAccountOption)}
+                    className="w-full p-2 rounded-lg border border-slate-300 bg-white"
+                  >
+                    <option value="BANESCO_PERSONAL">Banesco Personal</option>
+                    <option value="PROVINCIAL">Provincial</option>
+                    <option value="BANESCO_SMCC">SMCC Banesco (4333)</option>
+                  </select>
+                </div>
+              )}
+
+              <div className="grid grid-cols-2 gap-3">
+                <input
+                  type="text"
+                  value={wsRepayRef}
+                  onChange={(e) => setWsRepayRef(e.target.value)}
+                  placeholder="Referencia"
+                  className="w-full p-2 rounded-lg border border-slate-300 font-mono"
+                />
+                <input
+                  type="text"
+                  value={wsRepayNotes}
+                  onChange={(e) => setWsRepayNotes(e.target.value)}
+                  placeholder="Nota (opcional)"
+                  className="w-full p-2 rounded-lg border border-slate-300"
+                />
+              </div>
+
+              <div className="flex justify-end gap-2 pt-2 border-t border-slate-200">
+                <button
+                  type="button"
+                  onClick={() => setWorkshopRepayRow(null)}
+                  className="px-3.5 py-2 font-semibold text-slate-600 cursor-pointer"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="submit"
+                  className="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white font-bold rounded-lg flex items-center gap-1.5 cursor-pointer"
+                >
+                  <CheckCircle2 className="w-4 h-4" />
+                  <span>Ingresar a Tesorería</span>
+                </button>
+              </div>
+            </form>
           </div>
         </div>
       )}

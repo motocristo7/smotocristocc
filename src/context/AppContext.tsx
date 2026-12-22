@@ -10998,6 +10998,8 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
       paymentType = 'CREDITO';
     }
 
+    const isLastPaymentDirect = lastPayment?.destination === 'TECNICO_DEUDA_USD';
+
     const paymentMethod: PaymentMethod =
       lastPayment?.paymentMethod ||
       existingSale?.paymentMethod ||
@@ -11005,21 +11007,31 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
 
     const mappedCreditPayments: CreditPaymentRecord[] | undefined =
       sortedOrderPayments.length > 0
-        ? sortedOrderPayments.map((p) => ({
-            id: p.id,
-            date: p.date,
-            amountUSD: p.amountUSD,
-            amountBs: p.amountBs,
-            currencyMode: p.currencyMode,
-            bcvRate: p.bcvRate,
-            paymentMethod: p.paymentMethod,
-            pagoMovilAccount: p.pagoMovilAccount,
-            treasuryAccountId: p.treasuryAccountId,
-            treasuryAccountName: p.treasuryAccountName,
-            treasuryMovementId: p.treasuryMovementId,
-            reference: p.reference,
-            notes: p.notes,
-          }))
+        ? sortedOrderPayments.map((p) => {
+            const isDirect = p.destination === 'TECNICO_DEUDA_USD';
+            return {
+              id: p.id,
+              date: p.date,
+              amountUSD: p.amountUSD,
+              amountBs: p.amountBs,
+              currencyMode: p.currencyMode,
+              bcvRate: p.bcvRate,
+              paymentMethod: p.paymentMethod,
+              pagoMovilAccount: isDirect ? undefined : p.pagoMovilAccount,
+              treasuryAccountId: isDirect ? undefined : p.treasuryAccountId,
+              treasuryAccountName: isDirect ? undefined : p.treasuryAccountName,
+              treasuryMovementId: isDirect ? undefined : p.treasuryMovementId,
+              reference: p.reference,
+              notes: isDirect
+                ? p.notes ||
+                  `Cobrado por técnico${
+                    p.directCollection?.technicianName
+                      ? ` (${p.directCollection.technicianName})`
+                      : ''
+                  } · No ingresó a Tesorería`
+                : p.notes,
+            };
+          })
         : existingSale?.creditPayments;
 
     const orderCreatedIso = order.createdAt || existingSale?.createdAt || new Date().toISOString();
@@ -11101,12 +11113,18 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
       totalBs,
       paymentMethod,
       pagoMovilAccount:
-        paymentMethod === 'Pago Móvil'
+        !isLastPaymentDirect && paymentMethod === 'Pago Móvil'
           ? lastPayment?.pagoMovilAccount || existingSale?.pagoMovilAccount || 'BANESCO_PERSONAL'
           : undefined,
-      treasuryAccountId: lastPayment?.treasuryAccountId || existingSale?.treasuryAccountId,
-      treasuryAccountName: lastPayment?.treasuryAccountName || existingSale?.treasuryAccountName,
-      treasuryMovementId: lastPayment?.treasuryMovementId || existingSale?.treasuryMovementId,
+      treasuryAccountId: isLastPaymentDirect
+        ? undefined
+        : lastPayment?.treasuryAccountId || existingSale?.treasuryAccountId,
+      treasuryAccountName: isLastPaymentDirect
+        ? undefined
+        : lastPayment?.treasuryAccountName || existingSale?.treasuryAccountName,
+      treasuryMovementId: isLastPaymentDirect
+        ? undefined
+        : lastPayment?.treasuryMovementId || existingSale?.treasuryMovementId,
       notes: noteParts.join(' · '),
       createdAt: effectiveCreatedAt,
       source: saleSource,
@@ -11154,6 +11172,10 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
       sale.serviceEntryType || '',
       sale.paymentType || '',
       sale.paymentMethod || '',
+      sale.pagoMovilAccount || '',
+      sale.treasuryAccountId || '',
+      sale.treasuryAccountName || '',
+      sale.treasuryMovementId || '',
       sale.creditStatus || '',
       Math.round((sale.creditPaidAmount || 0) * 100),
       (sale.creditPayments || []).length,
@@ -12010,6 +12032,86 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
     syncWorkshopOrderToSale(updatedOrder);
   };
 
+  const cleanupTreasuryMovementsForDirectPayment = (
+    order: ServiceOrder,
+    payment: ServiceOrderPaymentRecord,
+    allPaymentsOverride?: ServiceOrderPaymentRecord[]
+  ): string[] => {
+    const removedIds: string[] = [];
+    const seen = new Set<string>();
+    const allPayments = allPaymentsOverride || (Array.isArray(order.payments) ? order.payments : []);
+    const activeBusinessMovIds = new Set(
+      allPayments
+        .filter(
+          (p) =>
+            p.id !== payment.id &&
+            p.destination !== 'TECNICO_DEUDA_USD' &&
+            Boolean(p.treasuryMovementId)
+        )
+        .map((p) => p.treasuryMovementId as string)
+    );
+
+    const removeIfSafe = (movId: string) => {
+      if (!movId || seen.has(movId) || activeBusinessMovIds.has(movId)) return;
+      const mov = treasuryMovementsRef.current.find((m) => m.id === movId);
+      if (!mov) return;
+      if (mov.category === 'Cobros de Taller / Deuda Técnico') return;
+      if (mov.type !== 'INGRESO') return;
+      seen.add(movId);
+      removedIds.push(movId);
+      deleteTreasuryMovement(movId, true);
+    };
+
+    if (payment.treasuryMovementId) {
+      removeIfSafe(payment.treasuryMovementId);
+    }
+
+    const payAmountUSD = Number(payment.amountUSD) || 0;
+    if (payAmountUSD > 0.009) {
+      const deterministicSaleId = `sale-srv-${order.id}`;
+      const orderNum = (order.orderNumber || '').trim();
+      const matchingMovements = treasuryMovementsRef.current.filter((m) => {
+        if (seen.has(m.id) || activeBusinessMovIds.has(m.id)) return false;
+        if (m.type !== 'INGRESO') return false;
+        if (m.category === 'Cobros de Taller / Deuda Técnico') return false;
+        if (m.category !== 'Servicios de Taller') return false;
+        const matchesOrder =
+          m.saleId === order.id ||
+          m.saleId === deterministicSaleId ||
+          (Boolean(orderNum) &&
+            (m.saleInvoiceNumber === orderNum ||
+              (m.description || '').includes(orderNum)));
+        if (!matchesOrder) return false;
+        return Math.abs((Number(m.amountUSD) || 0) - payAmountUSD) <= 0.05;
+      });
+
+      if (matchingMovements.length > 0) {
+        const otherBusinessSameAmountCount = allPayments.filter(
+          (p) =>
+            p.id !== payment.id &&
+            p.destination !== 'TECNICO_DEUDA_USD' &&
+            Math.abs((Number(p.amountUSD) || 0) - payAmountUSD) <= 0.05
+        ).length;
+        const excessCount = Math.max(0, matchingMovements.length - otherBusinessSameAmountCount);
+        const candidates = [...matchingMovements].sort((a, b) => {
+          const payRef = (payment.reference || '').trim();
+          const aRefMatch = payRef && a.reference === payRef ? 1 : 0;
+          const bRefMatch = payRef && b.reference === payRef ? 1 : 0;
+          if (aRefMatch !== bRefMatch) return bRefMatch - aRefMatch;
+          const payDate = (payment.date || '').slice(0, 10);
+          const aDateMatch = payDate && (a.date || a.createdAt || '').slice(0, 10) === payDate ? 1 : 0;
+          const bDateMatch = payDate && (b.date || b.createdAt || '').slice(0, 10) === payDate ? 1 : 0;
+          return bDateMatch - aDateMatch;
+        });
+        for (let i = 0; i < excessCount; i++) {
+          removeIfSafe(candidates[i].id);
+        }
+      }
+    }
+
+    return removedIds;
+  };
+
   const reconcileDirectCollectionCommission = (params: {
     order: ServiceOrder;
     paymentId: string;
@@ -12310,10 +12412,8 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
         : undefined);
     if (!nextTech) return null;
 
-    // Si este abono antes estaba registrado como ingreso del negocio en Tesorería, revertirlo para evitar doble dinero en caja/banco
-    if (!wasDirect && target.treasuryMovementId) {
-      deleteTreasuryMovement(target.treasuryMovementId, true);
-    }
+    // Si este abono antes estaba registrado como ingreso del negocio en Tesorería (o quedó algún movimiento huérfano), revertirlo para evitar dinero fantasma en caja/banco
+    cleanupTreasuryMovementsForDirectPayment(existing, target, payments);
 
     const paymentConcept: ServiceOrderPaymentConcept =
       updates.paymentConcept ?? prevDc?.paymentConcept ?? target.paymentConcept ?? 'MANO_DE_OBRA';
@@ -12490,6 +12590,60 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
     persistUpdatedServiceOrder(updatedOrder);
     return updatedOrder;
   };
+
+  // Auto-saneamiento seguro e idempotente: si algún abono ya marcado como "Cobrado por técnico"
+  // conservaba cuenta/movimiento de Tesorería (ej. SMCC) en la orden o en Tesorería, se limpia y revierte.
+  useEffect(() => {
+    if (isStaff || !isWorkshopOrdersLoaded) return;
+    if (!serviceOrders || serviceOrders.length === 0) return;
+
+    for (const order of serviceOrders) {
+      const payments = Array.isArray(order.payments) ? order.payments : [];
+      const activeDirectPayments = payments.filter(
+        (p) =>
+          p.destination === 'TECNICO_DEUDA_USD' &&
+          Boolean(p.directCollection) &&
+          !p.directCollection?.reversedAt
+      );
+      if (activeDirectPayments.length === 0) continue;
+
+      let orderDirty = false;
+      const nextPayments = payments.map((p) => {
+        if (
+          p.destination !== 'TECNICO_DEUDA_USD' ||
+          !p.directCollection ||
+          p.directCollection.reversedAt
+        ) {
+          return p;
+        }
+        cleanupTreasuryMovementsForDirectPayment(order, p, payments);
+        if (
+          p.treasuryAccountId ||
+          p.treasuryAccountName ||
+          p.treasuryMovementId ||
+          p.pagoMovilAccount
+        ) {
+          orderDirty = true;
+          return {
+            ...p,
+            pagoMovilAccount: undefined,
+            treasuryAccountId: undefined,
+            treasuryAccountName: undefined,
+            treasuryMovementId: undefined,
+          };
+        }
+        return p;
+      });
+
+      if (orderDirty) {
+        persistUpdatedServiceOrder({
+          ...order,
+          payments: nextPayments,
+          updatedAt: new Date().toISOString(),
+        });
+      }
+    }
+  }, [isStaff, isWorkshopOrdersLoaded, serviceOrders, treasuryMovements]);
 
   const reverseTechnicianDirectCollection: AppContextType['reverseTechnicianDirectCollection'] = (
     orderId,

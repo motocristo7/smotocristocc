@@ -1596,6 +1596,9 @@ export const CommissionsView: React.FC = () => {
                         <td className="py-3 px-4 text-right font-mono tabular-nums font-semibold text-emerald-700 whitespace-nowrap">
                           <span className="block">{formatUSD(comm.paidAmountUSD)}</span>
                           {comm.paidAmountUSD > 0.01 && (() => {
+                            const compAmt = Number(comm.compensatedAmountUSD) || 0;
+                            const isCompensated =
+                              Boolean(comm.compensatedByDirectCollectionPaymentId) || compAmt > 0.009;
                             const linked = payoutsByCommissionId.get(comm.id) || [];
                             const bankNames = Array.from(
                               new Set(
@@ -1604,6 +1607,44 @@ export const CommissionsView: React.FC = () => {
                                   .map((p) => p.treasuryAccountName as string)
                               )
                             );
+                            const uncompensatedPaid = Math.max(
+                              0,
+                              Math.round((comm.paidAmountUSD - compAmt) * 100) / 100
+                            );
+
+                            if (isCompensated) {
+                              return (
+                                <div className="flex flex-col items-end gap-0.5 mt-0.5">
+                                  <span
+                                    className="font-sans text-[10px] font-bold text-amber-800 bg-amber-50 border border-amber-200 rounded px-1.5 py-0.5 inline-flex items-center justify-end gap-1"
+                                    title={
+                                      comm.compensatedNote ||
+                                      'Compensada por cobro directo del técnico al cliente (no entró ni salió de Tesorería)'
+                                    }
+                                  >
+                                    <span>Cobro directo técnico · Sin banco</span>
+                                  </span>
+                                  {bankNames.length > 0 && (
+                                    <span className="font-sans text-[10px] font-semibold text-emerald-700 inline-flex items-center justify-end gap-1">
+                                      <Landmark className="w-3 h-3 shrink-0" />
+                                      <span>{bankNames.join(', ')}</span>
+                                    </span>
+                                  )}
+                                  {bankNames.length === 0 && uncompensatedPaid > 0.01 && (
+                                    <button
+                                      type="button"
+                                      onClick={() => openEditCommissionModal(comm)}
+                                      className="font-sans text-[10px] font-semibold text-amber-700 hover:text-amber-900 underline inline-flex items-center justify-end gap-1 cursor-pointer"
+                                      title="Asignar banco para el pago adicional fuera del cobro directo"
+                                    >
+                                      <Landmark className="w-3 h-3 shrink-0" />
+                                      <span>Asignar banco ({formatUSD(uncompensatedPaid)})</span>
+                                    </button>
+                                  )}
+                                </div>
+                              );
+                            }
+
                             if (bankNames.length > 0) {
                               return (
                                 <span className="font-sans text-[10px] font-semibold text-emerald-700 inline-flex items-center justify-end gap-1 mt-0.5">
@@ -1765,6 +1806,14 @@ export const CommissionsView: React.FC = () => {
                           {payout.reference && (
                             <span className="text-[11px] text-slate-500 font-mono block">
                               Ref: {payout.reference}
+                            </span>
+                          )}
+                          {payout.commissionItems.some((item) => {
+                            const comm = serviceCommissions.find((c) => c.id === item.commissionId);
+                            return Boolean(comm?.compensatedByDirectCollectionPaymentId);
+                          }) && (
+                            <span className="mt-1 inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-amber-50 border border-amber-200 text-amber-800 text-[10px] font-semibold">
+                              Orden con cobro directo técnico
                             </span>
                           )}
                         </td>
@@ -2286,159 +2335,190 @@ export const CommissionsView: React.FC = () => {
               {/* Pago y Banco de Tesorería vinculado a esta orden */}
               {editingComm && (() => {
                 const linkedPayouts = payoutsByCommissionId.get(editingComm.id) || [];
+                const compAmt = Number(editingComm.compensatedAmountUSD) || 0;
+                const isCompensated =
+                  Boolean(editingComm.compensatedByDirectCollectionPaymentId) || compAmt > 0.009;
+                const uncompensatedPaid = Math.max(
+                  0,
+                  Math.round((editingComm.paidAmountUSD - compAmt) * 100) / 100
+                );
+
+                const compensationBanner = isCompensated ? (
+                  <div className="rounded-xl border border-amber-200 bg-amber-50/80 p-3.5 space-y-1">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-bold text-amber-950 text-xs">
+                        Cobro directo del técnico · Sin banco / Tesorería
+                      </span>
+                      <span className="font-mono font-bold text-amber-900 text-xs">
+                        Compensado: {formatUSD(compAmt > 0 ? compAmt : editingComm.paidAmountUSD)}
+                      </span>
+                    </div>
+                    <p className="text-[11px] text-amber-900">
+                      {editingComm.compensatedNote ||
+                        'Esta comisión se compensó automáticamente cuando el técnico cobró la orden al cliente. No ingresa ni sale dinero de SMCC ni de ninguna cuenta de Tesorería.'}
+                    </p>
+                  </div>
+                ) : null;
 
                 if (linkedPayouts.length > 0) {
                   return (
-                    <div className="rounded-xl border border-emerald-200 bg-emerald-50/60 p-4 space-y-3">
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="font-bold text-slate-900 flex items-center gap-1.5">
-                          <Landmark className="w-4 h-4 text-emerald-700" />
-                          <span>Banco / Cuenta de Tesorería del Pago</span>
-                        </span>
-                        <span className="font-mono font-bold text-emerald-700">
-                          Pagado: {formatUSD(editingComm.paidAmountUSD)}
-                        </span>
-                      </div>
+                    <div className="space-y-3">
+                      {compensationBanner}
+                      <div className="rounded-xl border border-emerald-200 bg-emerald-50/60 p-4 space-y-3">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-bold text-slate-900 flex items-center gap-1.5">
+                            <Landmark className="w-4 h-4 text-emerald-700" />
+                            <span>Banco / Cuenta de Tesorería del Pago</span>
+                          </span>
+                          <span className="font-mono font-bold text-emerald-700">
+                            Pagado: {formatUSD(editingComm.paidAmountUSD)}
+                          </span>
+                        </div>
 
-                      {linkedPayouts.map((payout) => {
-                        const draft = commPayoutDrafts[payout.id] || {
-                          accountId: payout.treasuryAccountId || '',
-                          method: payout.paymentMethod,
-                          reference: payout.reference || '',
-                        };
-                        const otherOrders = (payout.commissionItems || []).filter(
-                          (it) => it.commissionId !== editingComm.id
-                        );
-                        const selectedAcc = businessTreasuryAccounts.find(
-                          (a) => a.id === draft.accountId
-                        );
-                        const hadMovement = Boolean(payout.treasuryMovementId);
+                        {linkedPayouts.map((payout) => {
+                          const draft = commPayoutDrafts[payout.id] || {
+                            accountId: payout.treasuryAccountId || '',
+                            method: payout.paymentMethod,
+                            reference: payout.reference || '',
+                          };
+                          const otherOrders = (payout.commissionItems || []).filter(
+                            (it) => it.commissionId !== editingComm.id
+                          );
+                          const selectedAcc = businessTreasuryAccounts.find(
+                            (a) => a.id === draft.accountId
+                          );
+                          const hadMovement = Boolean(payout.treasuryMovementId);
 
-                        return (
-                          <div
-                            key={payout.id}
-                            className="rounded-xl border border-slate-200 bg-white p-3 space-y-2.5"
-                          >
-                            <div className="flex items-center justify-between gap-2">
-                              <span className="font-mono font-bold text-slate-800">
-                                Comprobante #{payout.payoutNumber} · {formatUSD(payout.amountUSD)}
-                              </span>
-                              <span className="text-[11px] text-slate-500">
-                                {new Date(payout.createdAt).toLocaleDateString('es-VE')}
-                              </span>
-                            </div>
+                          return (
+                            <div
+                              key={payout.id}
+                              className="rounded-xl border border-slate-200 bg-white p-3 space-y-2.5"
+                            >
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="font-mono font-bold text-slate-800">
+                                  Comprobante #{payout.payoutNumber} · {formatUSD(payout.amountUSD)}
+                                </span>
+                                <span className="text-[11px] text-slate-500">
+                                  {new Date(payout.createdAt).toLocaleDateString('es-VE')}
+                                </span>
+                              </div>
 
-                            {otherOrders.length > 0 && (
-                              <p className="text-[11px] text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-2.5 py-1.5">
-                                Este comprobante también incluye {otherOrders.length} orden(es) más ({otherOrders.map((o) => o.orderNumber).join(', ')}). El banco seleccionado se aplicará a este comprobante completo.
-                              </p>
-                            )}
+                              {otherOrders.length > 0 && (
+                                <p className="text-[11px] text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-2.5 py-1.5">
+                                  Este comprobante también incluye {otherOrders.length} orden(es) más ({otherOrders.map((o) => o.orderNumber).join(', ')}). El banco seleccionado se aplicará a este comprobante completo.
+                                </p>
+                              )}
 
-                            <div>
-                              <label className="block font-semibold text-slate-700 mb-1">
-                                Banco / Cuenta de Tesorería desde donde se pagó
-                              </label>
-                              <select
-                                value={draft.accountId}
-                                onChange={(e) => {
-                                  const nextId = e.target.value;
-                                  const acc = businessTreasuryAccounts.find((a) => a.id === nextId);
-                                  setCommPayoutDrafts((prev) => ({
-                                    ...prev,
-                                    [payout.id]: {
-                                      ...draft,
-                                      accountId: nextId,
-                                      method: acc ? mapAccountToPaymentMethod(acc) : draft.method,
-                                    },
-                                  }));
-                                }}
-                                className="w-full p-2.5 rounded-xl border border-slate-200 bg-slate-50 font-semibold text-slate-900"
-                              >
-                                <option value="">Sin cuenta asignada (no descontar de Tesorería)</option>
-                                {businessTreasuryAccounts.map((acc) => (
-                                  <option key={acc.id} value={acc.id}>
-                                    {acc.name} ({acc.currency}) · Saldo: {formatAccountNativeBalance(acc)}
-                                  </option>
-                                ))}
-                              </select>
-                            </div>
-
-                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                               <div>
                                 <label className="block font-semibold text-slate-700 mb-1">
-                                  Método de Pago
+                                  Banco / Cuenta de Tesorería desde donde se pagó
                                 </label>
                                 <select
-                                  value={draft.method}
-                                  onChange={(e) =>
+                                  value={draft.accountId}
+                                  onChange={(e) => {
+                                    const nextId = e.target.value;
+                                    const acc = businessTreasuryAccounts.find((a) => a.id === nextId);
                                     setCommPayoutDrafts((prev) => ({
                                       ...prev,
                                       [payout.id]: {
                                         ...draft,
-                                        method: e.target.value as PaymentMethod,
+                                        accountId: nextId,
+                                        method: acc ? mapAccountToPaymentMethod(acc) : draft.method,
                                       },
-                                    }))
-                                  }
-                                  className="w-full p-2 rounded-xl border border-slate-200 bg-slate-50 font-semibold"
+                                    }));
+                                  }}
+                                  className="w-full p-2.5 rounded-xl border border-slate-200 bg-slate-50 font-semibold text-slate-900"
                                 >
-                                  {PAYMENT_METHODS.map((m) => (
-                                    <option key={m} value={m}>
-                                      {m}
+                                  <option value="">Sin cuenta asignada (no descontar de Tesorería)</option>
+                                  {businessTreasuryAccounts.map((acc) => (
+                                    <option key={acc.id} value={acc.id}>
+                                      {acc.name} ({acc.currency}) · Saldo: {formatAccountNativeBalance(acc)}
                                     </option>
                                   ))}
                                 </select>
                               </div>
-                              <div>
-                                <label className="block font-semibold text-slate-700 mb-1">
-                                  Nº Referencia
-                                </label>
-                                <input
-                                  type="text"
-                                  value={draft.reference}
-                                  onChange={(e) =>
-                                    setCommPayoutDrafts((prev) => ({
-                                      ...prev,
-                                      [payout.id]: {
-                                        ...draft,
-                                        reference: e.target.value,
-                                      },
-                                    }))
-                                  }
-                                  placeholder="Opcional"
-                                  className="w-full p-2 rounded-xl border border-slate-200 bg-slate-50 font-mono"
-                                />
-                              </div>
-                            </div>
 
-                            {!hadMovement && selectedAcc && (
-                              <p className="text-[11px] text-emerald-800 font-medium">
-                                Al guardar se registrará en Tesorería y se descontarán{' '}
-                                <strong className="font-mono">
-                                  {selectedAcc.currency === 'BS'
-                                    ? formatBs(payout.amountBs)
-                                    : formatUSD(payout.amountUSD)}
-                                </strong>{' '}
-                                de <strong>{selectedAcc.name}</strong>.
-                              </p>
-                            )}
-                            {hadMovement && selectedAcc && selectedAcc.id !== payout.treasuryAccountId && (
-                              <p className="text-[11px] text-amber-800 font-medium">
-                                Al guardar se revertirá en{' '}
-                                <strong>{payout.treasuryAccountName || 'la cuenta previa'}</strong> y se descontará de{' '}
-                                <strong>{selectedAcc.name}</strong>.
-                              </p>
-                            )}
-                            {hadMovement && !selectedAcc && (
-                              <p className="text-[11px] text-rose-700 font-medium">
-                                Al guardar se eliminará el descuento en Tesorería de{' '}
-                                <strong>{payout.treasuryAccountName || 'la cuenta previa'}</strong>.
-                              </p>
-                            )}
-                          </div>
-                        );
-                      })}
+                              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                                <div>
+                                  <label className="block font-semibold text-slate-700 mb-1">
+                                    Método de Pago
+                                  </label>
+                                  <select
+                                    value={draft.method}
+                                    onChange={(e) =>
+                                      setCommPayoutDrafts((prev) => ({
+                                        ...prev,
+                                        [payout.id]: {
+                                          ...draft,
+                                          method: e.target.value as PaymentMethod,
+                                        },
+                                      }))
+                                    }
+                                    className="w-full p-2 rounded-xl border border-slate-200 bg-slate-50 font-semibold"
+                                  >
+                                    {PAYMENT_METHODS.map((m) => (
+                                      <option key={m} value={m}>
+                                        {m}
+                                      </option>
+                                    ))}
+                                  </select>
+                                </div>
+                                <div>
+                                  <label className="block font-semibold text-slate-700 mb-1">
+                                    Nº Referencia
+                                  </label>
+                                  <input
+                                    type="text"
+                                    value={draft.reference}
+                                    onChange={(e) =>
+                                      setCommPayoutDrafts((prev) => ({
+                                        ...prev,
+                                        [payout.id]: {
+                                          ...draft,
+                                          reference: e.target.value,
+                                        },
+                                      }))
+                                    }
+                                    placeholder="Opcional"
+                                    className="w-full p-2 rounded-xl border border-slate-200 bg-slate-50 font-mono"
+                                  />
+                                </div>
+                              </div>
+
+                              {!hadMovement && selectedAcc && (
+                                <p className="text-[11px] text-emerald-800 font-medium">
+                                  Al guardar se registrará en Tesorería y se descontarán{' '}
+                                  <strong className="font-mono">
+                                    {selectedAcc.currency === 'BS'
+                                      ? formatBs(payout.amountBs)
+                                      : formatUSD(payout.amountUSD)}
+                                  </strong>{' '}
+                                  de <strong>{selectedAcc.name}</strong>.
+                                </p>
+                              )}
+                              {hadMovement && selectedAcc && selectedAcc.id !== payout.treasuryAccountId && (
+                                <p className="text-[11px] text-amber-800 font-medium">
+                                  Al guardar se revertirá en{' '}
+                                  <strong>{payout.treasuryAccountName || 'la cuenta previa'}</strong> y se descontará de{' '}
+                                  <strong>{selectedAcc.name}</strong>.
+                                </p>
+                              )}
+                              {hadMovement && !selectedAcc && (
+                                <p className="text-[11px] text-rose-700 font-medium">
+                                  Al guardar se eliminará el descuento en Tesorería de{' '}
+                                  <strong>{payout.treasuryAccountName || 'la cuenta previa'}</strong>.
+                                </p>
+                              )}
+                            </div>
+                          );
+                        })}
+                      </div>
                     </div>
                   );
+                }
+
+                if (isCompensated && uncompensatedPaid <= 0.01) {
+                  return compensationBanner;
                 }
 
                 if (editingComm.paidAmountUSD > 0.01) {
@@ -2446,7 +2526,9 @@ export const CommissionsView: React.FC = () => {
                     (a) => a.id === commRetroAccountId
                   );
                   return (
-                    <div className="rounded-xl border border-amber-200 bg-amber-50/70 p-4 space-y-3">
+                    <div className="space-y-3">
+                      {compensationBanner}
+                      <div className="rounded-xl border border-amber-200 bg-amber-50/70 p-4 space-y-3">
                       <div className="flex items-center justify-between gap-2">
                         <span className="font-bold text-slate-900 flex items-center gap-1.5">
                           <Landmark className="w-4 h-4 text-amber-700" />
@@ -2515,6 +2597,7 @@ export const CommissionsView: React.FC = () => {
                           </div>
                         </div>
                       )}
+                      </div>
                     </div>
                   );
                 }

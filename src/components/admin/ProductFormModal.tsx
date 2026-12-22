@@ -95,8 +95,8 @@ import {
 import { safeSetStorageJson } from '../../utils/safeStorage';
 import {
   generateShortSku,
-  generateEan13Barcode,
-  isValidEan13,
+  generateEan8Barcode,
+  isValidEanBarcode,
 } from '../../utils/codeGenerator';
 import { BarcodePreview } from './BarcodePreview';
 
@@ -1357,10 +1357,10 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
 
   const handleGenerateMainBarcode = () => {
     const usedBarcodes = collectUsedBarcodes();
-    const generated = generateEan13Barcode(usedBarcodes);
+    const generated = generateEan8Barcode(usedBarcodes);
     setFormData((prev) => ({ ...prev, barcode: generated }));
     if (formError) setFormError(null);
-    showToast(`✓ Código de barra EAN-13 generado: ${generated}`);
+    showToast(`✓ Código de barra EAN-8 generado: ${generated}`);
   };
 
   const handleGenerateMainBoth = () => {
@@ -1373,7 +1373,7 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
       brand: formData.brand,
       existingSkus: usedSkus,
     });
-    const nextBarcode = generateEan13Barcode(usedBarcodes);
+    const nextBarcode = generateEan8Barcode(usedBarcodes);
     setFormData((prev) => ({ ...prev, sku: nextSku, barcode: nextBarcode }));
     if (formError) setFormError(null);
     showToast(`✓ SKU (${nextSku}) y código de barra (${nextBarcode}) generados`);
@@ -1404,7 +1404,7 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
     const target = formData.variants[vIdx];
     if (!target) return;
     const usedBarcodes = collectUsedBarcodes(vIdx);
-    const generated = generateEan13Barcode(usedBarcodes);
+    const generated = generateEan8Barcode(usedBarcodes);
     setFormData((prev) => ({
       ...prev,
       variants: prev.variants.map((it, i) =>
@@ -1412,7 +1412,7 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
       ),
     }));
     if (formError) setFormError(null);
-    showToast(`✓ Código de barra EAN-13 generado: ${generated}`);
+    showToast(`✓ Código de barra EAN-8 generado: ${generated}`);
   };
 
   const handleGenerateMissingVariantCodes = () => {
@@ -1437,7 +1437,7 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
         skuCount += 1;
       }
       if (!barcode) {
-        barcode = generateEan13Barcode(usedBarcodes);
+        barcode = generateEan8Barcode(usedBarcodes);
         usedBarcodes.add(barcode);
         barcodeCount += 1;
       }
@@ -2166,7 +2166,7 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
                         type="button"
                         onClick={handleGenerateMainBarcode}
                         className="inline-flex items-center gap-1 text-[10px] font-bold text-indigo-800 hover:text-indigo-950 bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 px-2 py-0.5 rounded-md cursor-pointer transition-colors"
-                        title="Generar código de barra EAN-13 único"
+                        title="Generar código de barra corto EAN-8 único"
                       >
                         <Barcode className="w-3 h-3 shrink-0" />
                         <span>Generar Barra</span>
@@ -2180,7 +2180,7 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
                         onKeyDown={(e) => {
                           if (e.key === 'Enter') e.preventDefault();
                         }}
-                        placeholder="Ej. 2000000000015 (o lector)"
+                        placeholder="Ej. 27483912 (o lector)"
                         className={`w-full p-2.5 ${formData.barcode.trim() ? 'pr-9' : ''} rounded-lg border border-slate-200 bg-slate-50 font-mono text-indigo-950 focus:border-indigo-500 focus:bg-white`}
                       />
                       {formData.barcode.trim() && (
@@ -2209,7 +2209,7 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <span className="text-[11px] text-slate-500">
                       {formData.name.trim() || formData.description.trim()
-                        ? 'Puedes generar un SKU corto según la descripción y un código EAN-13 estándar.'
+                        ? 'Puedes generar un SKU corto según la descripción y un código corto EAN-8.'
                         : 'Escribe primero el nombre o descripción del artículo para un SKU más preciso.'}
                     </span>
                     <button
@@ -2222,7 +2222,7 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
                     </button>
                   </div>
 
-                  {isValidEan13(formData.barcode) && (
+                  {isValidEanBarcode(formData.barcode) && (
                     <BarcodePreview
                       code={formData.barcode}
                       label={formData.name}
@@ -3846,7 +3846,7 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
                               type="button"
                               onClick={handleGenerateMissingVariantCodes}
                               className="px-2 py-0.5 rounded-md bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 text-indigo-900 font-bold inline-flex items-center gap-1 cursor-pointer"
-                              title="Generar SKU corto y código de barra EAN-13 para las variantes vacías"
+                              title="Generar SKU corto y código de barra corto EAN-8 para las variantes vacías"
                             >
                               <Sparkles className="w-3 h-3 shrink-0" />
                               <span>Generar códigos faltantes</span>
@@ -4228,7 +4228,7 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
                                         <span>Código de barra (opc.)</span>
                                       </label>
                                       <div className="flex items-center gap-1.5">
-                                        {isValidEan13(variant.barcode) && (
+                                        {isValidEanBarcode(variant.barcode) && (
                                           <button
                                             type="button"
                                             onClick={() =>
@@ -4249,7 +4249,7 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
                                           type="button"
                                           onClick={() => handleGenerateVariantBarcode(vIdx)}
                                           className="text-[9px] font-bold text-indigo-700 hover:text-indigo-950 inline-flex items-center gap-0.5 cursor-pointer"
-                                          title="Generar código EAN-13 único"
+                                          title="Generar código corto EAN-8 único"
                                         >
                                           <Barcode className="w-2.5 h-2.5 shrink-0" />
                                           <span>Generar</span>
@@ -4273,7 +4273,7 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
                                         onKeyDown={(e) => {
                                           if (e.key === 'Enter') e.preventDefault();
                                         }}
-                                        placeholder="Ej. 2000000000015 (o lector)"
+                                        placeholder="Ej. 27483912 (o lector)"
                                         className={`w-full px-2 py-1.5 ${(variant.barcode || '').trim() ? 'pr-7' : ''} rounded-lg border text-xs font-mono font-semibold ${
                                           barcodeConflict
                                             ? 'border-rose-400 bg-rose-50 text-rose-900'
@@ -4308,7 +4308,7 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
                                     )}
                                   </div>
 
-                                  {isValidEan13(variant.barcode) &&
+                                  {isValidEanBarcode(variant.barcode) &&
                                     expandedVariantBarcodeId === (variant.id || String(vIdx)) && (
                                       <div className="col-span-12">
                                         <BarcodePreview

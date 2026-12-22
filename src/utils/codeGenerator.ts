@@ -180,43 +180,102 @@ export const isValidEan13 = (code?: string | null): boolean => {
 };
 
 /**
- * Genera un código de barras estándar EAN-13 único con prefijo GS1 de uso interno (`200`),
- * legible por cualquier lector láser, CCD, 2D o cámara móvil.
+ * Calcula el dígito verificador oficial GS1 Mod-10 para un EAN-8.
  */
-export const generateEan13Barcode = (existingBarcodes?: Iterable<string>): string => {
-  const used = new Set<string>();
-  let maxSeq = 0;
+export const computeEan8CheckDigit = (sevenDigits: string): string => {
+  const digits = sevenDigits.replace(/\D/g, '');
+  if (digits.length !== 7) return '0';
+  let sum = 0;
+  for (let i = 0; i < 7; i += 1) {
+    const n = Number(digits[i]);
+    sum += i % 2 === 0 ? n * 3 : n;
+  }
+  return String((10 - (sum % 10)) % 10);
+};
 
+/**
+ * Valida que una cadena sea un código EAN-8 estándar de 8 dígitos con dígito verificador correcto.
+ */
+export const isValidEan8 = (code?: string | null): boolean => {
+  const clean = (code || '').trim();
+  if (!/^\d{8}$/.test(clean)) return false;
+  return computeEan8CheckDigit(clean.slice(0, 7)) === clean[7];
+};
+
+/**
+ * Valida que una cadena sea un código de barra GS1 estándar soportado (EAN-8 o EAN-13).
+ */
+export const isValidEanBarcode = (code?: string | null): boolean =>
+  isValidEan8(code) || isValidEan13(code);
+
+/**
+ * Genera una cadena numérica de dígitos variados (sin largas filas de ceros ni triples repetidos).
+ */
+const generateVariedDigits = (length: number, allowZero = false): string => {
+  let out = '';
+  for (let i = 0; i < length; i += 1) {
+    const min = allowZero ? 0 : 1;
+    const span = allowZero ? 10 : 9;
+    let digit = min + Math.floor(Math.random() * span);
+    if (
+      out.length >= 2 &&
+      Number(out[out.length - 1]) === digit &&
+      Number(out[out.length - 2]) === digit
+    ) {
+      digit = min + ((digit - min + 1 + Math.floor(Math.random() * (span - 1))) % span);
+    }
+    out += String(digit);
+  }
+  return out;
+};
+
+/**
+ * Genera un código de barras corto estándar EAN-8 (8 dígitos, prefijo interno `2`),
+ * con buena variación numérica y sin cadenas de ceros. Compatible con cualquier lector.
+ */
+export const generateEan8Barcode = (existingBarcodes?: Iterable<string>): string => {
+  const used = new Set<string>();
   if (existingBarcodes) {
     for (const raw of existingBarcodes) {
       const clean = (raw || '').trim();
-      if (!clean) continue;
-      used.add(clean);
-      if (/^200\d{10}$/.test(clean)) {
-        const seqPart = Number(clean.slice(3, 12));
-        if (Number.isFinite(seqPart) && seqPart > maxSeq) {
-          maxSeq = seqPart;
-        }
-      }
+      if (clean) used.add(clean);
     }
   }
 
-  let nextSeq = maxSeq + 1;
-  // Evitar colisión y garantizar unicidad
-  for (let attempt = 0; attempt < 50000; attempt += 1) {
-    const body = `200${String(nextSeq).padStart(9, '0')}`;
+  for (let attempt = 0; attempt < 5000; attempt += 1) {
+    const body = `2${generateVariedDigits(6, attempt >= 2500)}`;
+    const full = `${body}${computeEan8CheckDigit(body)}`;
+    if (!used.has(full)) return full;
+  }
+
+  const fallbackBody = `2${String(Date.now()).replace(/0/g, '7').slice(-6)}`;
+  return `${fallbackBody}${computeEan8CheckDigit(fallbackBody)}`;
+};
+
+/**
+ * Genera un código de barras estándar EAN-13 único con prefijo GS1 de uso interno (`2`),
+ * con buena variación numérica y sin cadenas de ceros.
+ */
+export const generateEan13Barcode = (existingBarcodes?: Iterable<string>): string => {
+  const used = new Set<string>();
+  if (existingBarcodes) {
+    for (const raw of existingBarcodes) {
+      const clean = (raw || '').trim();
+      if (clean) used.add(clean);
+    }
+  }
+
+  for (let attempt = 0; attempt < 5000; attempt += 1) {
+    const body = `2${generateVariedDigits(11, attempt >= 2500)}`;
     const full = `${body}${computeEan13CheckDigit(body)}`;
-    if (!used.has(full)) {
-      return full;
-    }
-    nextSeq += 1;
+    if (!used.has(full)) return full;
   }
 
-  const fallbackBody = `200${String(Date.now()).slice(-9).padStart(9, '0')}`;
+  const fallbackBody = `2${String(Date.now()).replace(/0/g, '7').slice(-11).padStart(11, '4')}`;
   return `${fallbackBody}${computeEan13CheckDigit(fallbackBody)}`;
 };
 
-// Tablas oficiales GS1 EAN-13
+// Tablas oficiales GS1 EAN-8 / EAN-13
 const EAN_L_CODES = [
   '0001101',
   '0011001',
@@ -251,6 +310,25 @@ const EAN_PARITY_MAP = [
   'LGLGGL',
   'LGGLGL',
 ];
+
+/**
+ * Codifica un EAN-8 válido en su secuencia exacta de 67 módulos binarios ('1' = barra, '0' = espacio).
+ */
+export const encodeEan8Bits = (code: string): string | null => {
+  const clean = (code || '').trim();
+  if (!isValidEan8(clean)) return null;
+
+  let bits = '101'; // Guarda izquierda
+  for (let i = 0; i < 4; i += 1) {
+    bits += EAN_L_CODES[Number(clean[i])];
+  }
+  bits += '01010'; // Guarda central
+  for (let i = 4; i < 8; i += 1) {
+    bits += EAN_R_CODES[Number(clean[i])];
+  }
+  bits += '101'; // Guarda derecha
+  return bits;
+};
 
 /**
  * Codifica un EAN-13 válido en su secuencia exacta de 95 módulos binarios ('1' = barra, '0' = espacio).

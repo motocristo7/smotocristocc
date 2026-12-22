@@ -1,6 +1,11 @@
 import React, { useState } from 'react';
 import { Check, Copy, Download } from 'lucide-react';
-import { encodeEan13Bits, isValidEan13 } from '../../utils/codeGenerator';
+import {
+  encodeEan8Bits,
+  encodeEan13Bits,
+  isValidEan8,
+  isValidEan13,
+} from '../../utils/codeGenerator';
 
 interface BarcodePreviewProps {
   code: string;
@@ -10,8 +15,10 @@ interface BarcodePreviewProps {
   onCopied?: (msg: string) => void;
 }
 
-const isGuardModule = (index: number): boolean =>
-  index < 3 || (index >= 45 && index < 50) || index >= 92;
+const isGuardModule = (index: number, isEan8: boolean): boolean =>
+  isEan8
+    ? index < 3 || (index >= 31 && index < 36) || index >= 64
+    : index < 3 || (index >= 45 && index < 50) || index >= 92;
 
 export const BarcodePreview: React.FC<BarcodePreviewProps> = ({
   code,
@@ -22,19 +29,25 @@ export const BarcodePreview: React.FC<BarcodePreviewProps> = ({
 }) => {
   const [copied, setCopied] = useState(false);
   const clean = (code || '').trim();
-  const valid = isValidEan13(clean);
-  const bits = valid ? encodeEan13Bits(clean) : null;
+  const isEan8 = isValidEan8(clean);
+  const isEan13 = !isEan8 && isValidEan13(clean);
+  const bits = isEan8
+    ? encodeEan8Bits(clean)
+    : isEan13
+    ? encodeEan13Bits(clean)
+    : null;
 
-  if (!valid || !bits) return null;
+  if ((!isEan8 && !isEan13) || !bits) return null;
 
-  const moduleWidth = compact ? 1.6 : 2;
-  const quietLeft = 10 * moduleWidth;
-  const quietRight = 10 * moduleWidth;
+  const moduleCount = isEan8 ? 67 : 95;
+  const moduleWidth = compact ? (isEan8 ? 2 : 1.6) : isEan8 ? 2.4 : 2;
+  const quietLeft = (isEan8 ? 7 : 10) * moduleWidth;
+  const quietRight = (isEan8 ? 7 : 10) * moduleWidth;
   const barHeight = compact ? 38 : 48;
   const guardExtra = compact ? 6 : 8;
   const topPad = compact ? 6 : 8;
   const textBaseline = topPad + barHeight + (compact ? 12 : 14);
-  const totalWidth = quietLeft + 95 * moduleWidth + quietRight;
+  const totalWidth = quietLeft + moduleCount * moduleWidth + quietRight;
   const totalHeight = textBaseline + (compact ? 4 : 6);
 
   const handleCopy = async () => {
@@ -95,24 +108,29 @@ export const BarcodePreview: React.FC<BarcodePreviewProps> = ({
     ctx.fillStyle = '#000000';
     for (let i = 0; i < bits.length; i += 1) {
       if (bits[i] === '1') {
-        const h = isGuardModule(i) ? barHeight + guardExtra : barHeight;
+        const h = isGuardModule(i, isEan8) ? barHeight + guardExtra : barHeight;
         ctx.fillRect(quietLeft + i * moduleWidth, yOffset + topPad, moduleWidth, h);
       }
     }
 
     ctx.font = 'bold 11px ui-monospace, SFMono-Regular, monospace';
     ctx.textAlign = 'center';
-    ctx.fillText(clean[0], quietLeft / 2, yOffset + textBaseline);
-    ctx.fillText(
-      clean.slice(1, 7),
-      quietLeft + 24 * moduleWidth,
-      yOffset + textBaseline
-    );
-    ctx.fillText(
-      clean.slice(7, 13),
-      quietLeft + 71 * moduleWidth,
-      yOffset + textBaseline
-    );
+    if (isEan8) {
+      ctx.fillText(clean.slice(0, 4), quietLeft + 17 * moduleWidth, yOffset + textBaseline);
+      ctx.fillText(clean.slice(4, 8), quietLeft + 50 * moduleWidth, yOffset + textBaseline);
+    } else {
+      ctx.fillText(clean[0], quietLeft / 2, yOffset + textBaseline);
+      ctx.fillText(
+        clean.slice(1, 7),
+        quietLeft + 24 * moduleWidth,
+        yOffset + textBaseline
+      );
+      ctx.fillText(
+        clean.slice(7, 13),
+        quietLeft + 71 * moduleWidth,
+        yOffset + textBaseline
+      );
+    }
 
     const pngUrl = canvas.toDataURL('image/png');
     const a = document.createElement('a');
@@ -136,13 +154,13 @@ export const BarcodePreview: React.FC<BarcodePreviewProps> = ({
           viewBox={`0 0 ${totalWidth} ${totalHeight}`}
           shapeRendering="crispEdges"
           role="img"
-          aria-label={`Código de barra EAN-13 ${clean}`}
+          aria-label={`Código de barra ${isEan8 ? 'EAN-8' : 'EAN-13'} ${clean}`}
           className="max-w-full h-auto bg-white"
         >
           <rect x={0} y={0} width={totalWidth} height={totalHeight} fill="#FFFFFF" />
           {bits.split('').map((bit, i) => {
             if (bit !== '1') return null;
-            const h = isGuardModule(i) ? barHeight + guardExtra : barHeight;
+            const h = isGuardModule(i, isEan8) ? barHeight + guardExtra : barHeight;
             return (
               <rect
                 key={i}
@@ -154,43 +172,74 @@ export const BarcodePreview: React.FC<BarcodePreviewProps> = ({
               />
             );
           })}
-          <text
-            x={quietLeft / 2}
-            y={textBaseline}
-            textAnchor="middle"
-            fill="#000000"
-            fontSize={compact ? 9 : 11}
-            fontWeight="700"
-            fontFamily="ui-monospace, SFMono-Regular, monospace"
-          >
-            {clean[0]}
-          </text>
-          <text
-            x={quietLeft + 24 * moduleWidth}
-            y={textBaseline}
-            textAnchor="middle"
-            fill="#000000"
-            fontSize={compact ? 9 : 11}
-            fontWeight="700"
-            fontFamily="ui-monospace, SFMono-Regular, monospace"
-          >
-            {clean.slice(1, 7)}
-          </text>
-          <text
-            x={quietLeft + 71 * moduleWidth}
-            y={textBaseline}
-            textAnchor="middle"
-            fill="#000000"
-            fontSize={compact ? 9 : 11}
-            fontWeight="700"
-            fontFamily="ui-monospace, SFMono-Regular, monospace"
-          >
-            {clean.slice(7, 13)}
-          </text>
+          {isEan8 ? (
+            <>
+              <text
+                x={quietLeft + 17 * moduleWidth}
+                y={textBaseline}
+                textAnchor="middle"
+                fill="#000000"
+                fontSize={compact ? 10 : 11.5}
+                fontWeight="700"
+                fontFamily="ui-monospace, SFMono-Regular, monospace"
+              >
+                {clean.slice(0, 4)}
+              </text>
+              <text
+                x={quietLeft + 50 * moduleWidth}
+                y={textBaseline}
+                textAnchor="middle"
+                fill="#000000"
+                fontSize={compact ? 10 : 11.5}
+                fontWeight="700"
+                fontFamily="ui-monospace, SFMono-Regular, monospace"
+              >
+                {clean.slice(4, 8)}
+              </text>
+            </>
+          ) : (
+            <>
+              <text
+                x={quietLeft / 2}
+                y={textBaseline}
+                textAnchor="middle"
+                fill="#000000"
+                fontSize={compact ? 9 : 11}
+                fontWeight="700"
+                fontFamily="ui-monospace, SFMono-Regular, monospace"
+              >
+                {clean[0]}
+              </text>
+              <text
+                x={quietLeft + 24 * moduleWidth}
+                y={textBaseline}
+                textAnchor="middle"
+                fill="#000000"
+                fontSize={compact ? 9 : 11}
+                fontWeight="700"
+                fontFamily="ui-monospace, SFMono-Regular, monospace"
+              >
+                {clean.slice(1, 7)}
+              </text>
+              <text
+                x={quietLeft + 71 * moduleWidth}
+                y={textBaseline}
+                textAnchor="middle"
+                fill="#000000"
+                fontSize={compact ? 9 : 11}
+                fontWeight="700"
+                fontFamily="ui-monospace, SFMono-Regular, monospace"
+              >
+                {clean.slice(7, 13)}
+              </text>
+            </>
+          )}
         </svg>
         {!compact && (
           <span className="text-[10px] text-emerald-700 font-semibold mt-0.5">
-            EAN-13 estándar · legible por cualquier lector láser o cámara
+            {isEan8
+              ? 'EAN-8 corto · legible por cualquier lector láser o cámara'
+              : 'EAN-13 estándar · legible por cualquier lector láser o cámara'}
           </span>
         )}
       </div>

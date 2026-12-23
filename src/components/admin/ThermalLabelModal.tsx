@@ -162,6 +162,11 @@ export const ThermalLabelModal: React.FC<ThermalLabelModalProps> = ({
     [effectiveLabelData.costUSD]
   );
 
+  const encodedPriceRef = useMemo(
+    () => encodeCostToLetters(effectiveLabelData.salePriceRefUSD),
+    [effectiveLabelData.salePriceRefUSD]
+  );
+
   useEffect(() => {
     if (!isOpen) return;
     const canvas = renderThermalLabelToCanvas(effectiveLabelData);
@@ -304,7 +309,8 @@ export const ThermalLabelModal: React.FC<ThermalLabelModalProps> = ({
             <div className="flex flex-wrap items-center justify-center gap-x-3 gap-y-1 text-[11px] text-slate-600 font-mono">
               <span>SKU: <strong>{effectiveLabelData.sku}</strong></span>
               <span>Fecha: <strong>{formatShortDateDDMMYY(effectiveLabelData.invoiceDateYmd)}</strong></span>
-              <span>Clave costo: <strong>C: {encodedCost}</strong></span>
+              <span>C: <strong>{encodedCost}</strong></span>
+              <span>Ref: <strong>"{encodedPriceRef}"</strong></span>
               <span>
                 Barra: <strong>{barcodeTypeLabel || 'No EAN'}</strong>
               </span>

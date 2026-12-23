@@ -316,19 +316,19 @@ export const renderThermalLabelToCanvas = (
   const priceNum = Number.isFinite(Number(data.salePriceRefUSD))
     ? Math.max(0, Number(data.salePriceRefUSD))
     : 0;
-  const priceText = `Ref. Divisas ($): $${priceNum.toFixed(2)}`;
+  const priceText = `Ref: "${encodeCostToLetters(priceNum)}"`;
 
   // Izquierda: Ubicación
   ctx.font = `700 20px ${fontSans}`;
   ctx.textAlign = 'left';
-  ctx.fillText(fitTextWithEllipsis(ctx, ubicText, 215), padX, bottomBaselineY - 4);
+  ctx.fillText(fitTextWithEllipsis(ctx, ubicText, 240), padX, bottomBaselineY - 4);
 
-  // Derecha: Precio destacado en negrita y un poco más grande
+  // Derecha: Precio de referencia en clave de letras destacado en negrita
   let priceFontSize = 27;
-  ctx.font = `900 ${priceFontSize}px ${fontSans}`;
-  if (ctx.measureText(priceText).width > 345) {
-    priceFontSize = 24;
-    ctx.font = `900 ${priceFontSize}px ${fontSans}`;
+  ctx.font = `900 ${priceFontSize}px ${fontMono}`;
+  if (ctx.measureText(priceText).width > 300) {
+    priceFontSize = 23;
+    ctx.font = `900 ${priceFontSize}px ${fontMono}`;
   }
   ctx.textAlign = 'right';
   ctx.fillText(priceText, LABEL_WIDTH_PX - padX, bottomBaselineY - 2);

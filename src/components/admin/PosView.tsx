@@ -110,6 +110,9 @@ import {
   Loader2,
   Scissors,
   Store,
+  Calculator,
+  Copy,
+  Check,
 } from 'lucide-react';
 
 const OTHER_VENEZUELAN_STATES = [
@@ -729,6 +732,38 @@ export const PosView: React.FC = () => {
   };
 
   const liveRate = settings.bcvRate;
+  const [quickCalcUsd, setQuickCalcUsd] = useState<string>('');
+  const [quickCalcCopied, setQuickCalcCopied] = useState<boolean>(false);
+  const quickCalcUsdValue = useMemo(() => {
+    const cleaned = quickCalcUsd.trim().replace(',', '.');
+    if (!cleaned) return 0;
+    const n = parseFloat(cleaned);
+    return Number.isFinite(n) && n > 0 ? n : 0;
+  }, [quickCalcUsd]);
+  const quickCalcBsValue = useMemo(
+    () => (quickCalcUsdValue > 0 && liveRate > 0 ? Math.round(quickCalcUsdValue * liveRate * 100) / 100 : 0),
+    [quickCalcUsdValue, liveRate]
+  );
+  const handleCopyQuickCalcBs = async () => {
+    if (quickCalcBsValue <= 0) return;
+    const text = formatBs(quickCalcBsValue);
+    try {
+      await navigator.clipboard.writeText(text);
+    } catch {
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      try {
+        document.execCommand('copy');
+      } catch {}
+      document.body.removeChild(ta);
+    }
+    setQuickCalcCopied(true);
+    window.setTimeout(() => setQuickCalcCopied(false), 1800);
+  };
   const todayVeYmd = getVenezuelaTodayYmd();
   const [saleDate, setSaleDate] = useState<string>(() => getVenezuelaTodayYmd());
   const [saleRateInput, setSaleRateInput] = useState<string>(() =>
@@ -2235,6 +2270,90 @@ export const PosView: React.FC = () => {
           </div>
         </div>
       </div>
+
+      {/* Calculadora Rápida Visible ($ USD → Bs. a tasa BCV del momento) */}
+      <section
+        aria-label="Calculadora rápida de dólares a bolívares BCV"
+        className="bg-emerald-50/90 border border-emerald-200 rounded-2xl px-3.5 py-2.5 sm:px-4 sm:py-3 shadow-xs"
+      >
+        <div className="flex flex-col md:flex-row md:items-center justify-between gap-2.5">
+          <div className="flex items-center gap-2 shrink-0">
+            <div className="w-8 h-8 rounded-xl bg-emerald-600 text-white flex items-center justify-center shrink-0">
+              <Calculator className="w-4 h-4" />
+            </div>
+            <div className="leading-tight">
+              <span className="block text-xs font-extrabold text-emerald-950">
+                Calculadora Rápida ($ → Bs.)
+              </span>
+              <span className="block text-[10px] font-semibold text-emerald-700 tabular-nums">
+                Tasa BCV actual: Bs. {liveRate.toFixed(2)} / USD
+              </span>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap sm:flex-nowrap items-center gap-2 flex-1 md:justify-end">
+            <div className="relative flex items-center w-full sm:w-44">
+              <span className="absolute left-3 text-xs font-extrabold text-slate-500 select-none">
+                $
+              </span>
+              <input
+                type="text"
+                inputMode="decimal"
+                value={quickCalcUsd}
+                onChange={(e) => setQuickCalcUsd(e.target.value.replace(/[^0-9.,]/g, ''))}
+                placeholder="Precio en USD"
+                aria-label="Precio en dólares para convertir a bolívares BCV"
+                className="w-full pl-7 pr-7 py-2 rounded-xl border border-emerald-300 bg-white text-sm font-mono font-bold text-slate-900 placeholder:font-sans placeholder:font-normal placeholder:text-slate-400 focus:outline-hidden focus:border-emerald-600 tabular-nums"
+              />
+              {quickCalcUsd && (
+                <button
+                  type="button"
+                  onClick={() => setQuickCalcUsd('')}
+                  className="absolute right-2 p-0.5 rounded text-slate-400 hover:text-slate-700 cursor-pointer"
+                  title="Limpiar monto"
+                  aria-label="Limpiar calculadora"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              )}
+            </div>
+
+            <span className="hidden sm:inline text-sm font-black text-emerald-700 select-none">
+              =
+            </span>
+
+            <div className="flex items-center justify-between gap-2 flex-1 sm:flex-initial sm:min-w-[205px] px-3 py-1.5 rounded-xl bg-white border border-emerald-300">
+              <div className="leading-tight min-w-0">
+                <span className="block text-[9px] font-bold uppercase tracking-wider text-emerald-700">
+                  Precio en Bs. (BCV)
+                </span>
+                <span className="block text-base sm:text-lg font-black font-mono text-emerald-800 tabular-nums truncate">
+                  {formatBs(quickCalcBsValue)}
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => void handleCopyQuickCalcBs()}
+                disabled={quickCalcBsValue <= 0}
+                className="inline-flex items-center gap-1 px-2 py-1.5 rounded-lg border border-emerald-200 bg-emerald-50 hover:bg-emerald-100 disabled:opacity-40 text-emerald-900 text-[10px] font-bold cursor-pointer shrink-0 transition-colors"
+                title="Copiar monto en bolívares"
+              >
+                {quickCalcCopied ? (
+                  <>
+                    <Check className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                    <span>Copiado</span>
+                  </>
+                ) : (
+                  <>
+                    <Copy className="w-3.5 h-3.5 shrink-0" />
+                    <span>Copiar</span>
+                  </>
+                )}
+              </button>
+            </div>
+          </div>
+        </div>
+      </section>
 
       {/* Primer Plano: Cliente, Repuestos Agregados y Monto Total en Grande ($ USD y Bs.) */}
       <section

@@ -1,6 +1,6 @@
 // Utilidades para generar etiquetas térmicas de 50mm x 30mm a 300 DPI,
-// incluyendo la codificación del costo en clave de letras y renderizado
-// nítido de códigos de barra reales EAN-8 / EAN-13.
+// incluyendo codificación de costo/precio en clave de letras, tamaños editables
+// por sección y renderizado nítido de códigos de barra reales EAN-8, EAN-13 y Code 128B.
 
 import { Product, PurchaseOrder } from '../types';
 import {
@@ -17,7 +17,73 @@ export const LABEL_WIDTH_PX = Math.round((LABEL_WIDTH_MM / 25.4) * LABEL_DPI); /
 export const LABEL_HEIGHT_PX = Math.round((LABEL_HEIGHT_MM / 25.4) * LABEL_DPI); // 354 px
 
 /**
- * Tabla exacta de codificación de dígitos de costo a letras (respeta mayúsculas y minúsculas).
+ * Configuración editable del tamaño de cada sección de la etiqueta (unidades en px a 300 DPI o %).
+ */
+export interface ThermalLabelLayoutConfig {
+  headerSize: number;      // SKU · Fecha · Costo (14..32)
+  descSize: number;        // Descripción del repuesto (16..40)
+  barcodeHeight: number;   // Altura deseada de las barras (38..165)
+  barcodeWidthPct: number; // Ancho máximo ocupado por el código (45..100%)
+  barcodeTextSize: number; // Números/texto debajo del código (12..30)
+  footerUbicSize: number;  // Ubicación en el pie izquierdo (14..32)
+  footerRefSize: number;   // Precio Ref en el pie derecho (16..40)
+}
+
+export const DEFAULT_THERMAL_LABEL_LAYOUT: ThermalLabelLayoutConfig = {
+  headerSize: 23,
+  descSize: 27,
+  barcodeHeight: 92,
+  barcodeWidthPct: 86,
+  barcodeTextSize: 20,
+  footerUbicSize: 22,
+  footerRefSize: 30,
+};
+
+const LAYOUT_STORAGE_KEY = 'servimotos_thermal_label_layout_v1';
+
+const clampNum = (value: unknown, min: number, max: number, fallback: number): number => {
+  const n = Number(value);
+  if (!Number.isFinite(n)) return fallback;
+  return Math.max(min, Math.min(max, Math.round(n)));
+};
+
+export const sanitizeThermalLabelLayout = (
+  raw?: Partial<ThermalLabelLayoutConfig> | null
+): ThermalLabelLayoutConfig => ({
+  headerSize: clampNum(raw?.headerSize, 14, 32, DEFAULT_THERMAL_LABEL_LAYOUT.headerSize),
+  descSize: clampNum(raw?.descSize, 16, 40, DEFAULT_THERMAL_LABEL_LAYOUT.descSize),
+  barcodeHeight: clampNum(raw?.barcodeHeight, 38, 165, DEFAULT_THERMAL_LABEL_LAYOUT.barcodeHeight),
+  barcodeWidthPct: clampNum(raw?.barcodeWidthPct, 45, 100, DEFAULT_THERMAL_LABEL_LAYOUT.barcodeWidthPct),
+  barcodeTextSize: clampNum(raw?.barcodeTextSize, 12, 30, DEFAULT_THERMAL_LABEL_LAYOUT.barcodeTextSize),
+  footerUbicSize: clampNum(raw?.footerUbicSize, 14, 32, DEFAULT_THERMAL_LABEL_LAYOUT.footerUbicSize),
+  footerRefSize: clampNum(raw?.footerRefSize, 16, 40, DEFAULT_THERMAL_LABEL_LAYOUT.footerRefSize),
+});
+
+export const loadThermalLabelLayout = (): ThermalLabelLayoutConfig => {
+  if (typeof window === 'undefined') return { ...DEFAULT_THERMAL_LABEL_LAYOUT };
+  try {
+    const raw = window.localStorage.getItem(LAYOUT_STORAGE_KEY);
+    if (!raw) return { ...DEFAULT_THERMAL_LABEL_LAYOUT };
+    return sanitizeThermalLabelLayout(JSON.parse(raw));
+  } catch {
+    return { ...DEFAULT_THERMAL_LABEL_LAYOUT };
+  }
+};
+
+export const saveThermalLabelLayout = (layout: ThermalLabelLayoutConfig): void => {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(
+      LAYOUT_STORAGE_KEY,
+      JSON.stringify(sanitizeThermalLabelLayout(layout))
+    );
+  } catch {
+    // ignore storage quota errors
+  }
+};
+
+/**
+ * Tabla exacta de codificación de dígitos de costo/precio a letras (respeta mayúsculas y minúsculas).
  * 1=C, 2=R, 3=I, 4=S, 5=T, 6=O, 7=c, 8=E, 9=N, 0=t
  */
 export const COST_CIPHER_MAP: Record<string, string> = {
@@ -34,7 +100,7 @@ export const COST_CIPHER_MAP: Record<string, string> = {
 };
 
 /**
- * Convierte un costo numérico a su clave exacta en letras.
+ * Convierte un costo o precio numérico a su clave exacta en letras.
  * Ej: 12.50 -> "CR.Tt", 10 -> "Ct", 0 -> "t", 7.89 -> "c.EN".
  */
 export const encodeCostToLetters = (cost?: number | null): string => {
@@ -138,6 +204,99 @@ export const findLatestProductInvoiceDate = (
   return bestYmd;
 };
 
+// Tabla estándar ISO/IEC 15417 Code 128 (valores 0..106)
+export const CODE128_PATTERNS: string[] = [
+  '212222', '222122', '222221', '121223', '121322', '131222', '122213', '122312',
+  '132212', '221213', '221312', '231212', '112232', '122132', '122231', '113222',
+  '123122', '123221', '223211', '221132', '221231', '213212', '223112', '312131',
+  '311222', '321122', '321221', '312212', '322112', '322211', '212123', '212321',
+  '232121', '111323', '131123', '131321', '112313', '132113', '132311', '211313',
+  '231113', '231311', '112133', '112331', '132131', '113123', '113321', '133121',
+  '313121', '211331', '231131', '213113', '213311', '213131', '311123', '311321',
+  '331121', '312113', '312311', '332111', '314111', '221411', '431111', '111224',
+  '111422', '121124', '121421', '141122', '141221', '112214', '112412', '122114',
+  '122411', '142112', '142211', '241211', '221114', '413111', '241112', '134111',
+  '111242', '121142', '121241', '114212', '124112', '124211', '411212', '421112',
+  '421211', '212141', '214121', '412121', '111143', '111341', '131141', '114113',
+  '114311', '411113', '411311', '113141', '114131', '311141', '411131', '211412',
+  '211214', '211232', '2331112',
+];
+
+const patternToBits = (pattern: string): string => {
+  let out = '';
+  for (let i = 0; i < pattern.length; i += 1) {
+    const width = Number(pattern[i]);
+    const bar = i % 2 === 0 ? '1' : '0';
+    out += bar.repeat(width);
+  }
+  return out;
+};
+
+/**
+ * Normaliza un texto a caracteres ASCII imprimibles válidos para Code 128B (32..126).
+ */
+const sanitizeForCode128B = (raw: string): string =>
+  (raw || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^\x20-\x7E]/g, '')
+    .trim();
+
+/**
+ * Codifica cualquier texto alfanumérico (códigos de variantes, SKU, fabricante, etc.)
+ * en un código de barras estándar Code 128B real y escaneable.
+ */
+export const encodeCode128BBits = (raw: string): { bits: string; text: string } | null => {
+  const clean = sanitizeForCode128B(raw);
+  if (!clean) return null;
+
+  const START_B = 104;
+  const STOP = 106;
+  const values: number[] = [START_B];
+  let checksum = START_B;
+
+  for (let i = 0; i < clean.length; i += 1) {
+    const code = clean.charCodeAt(i) - 32;
+    if (code < 0 || code > 94) continue;
+    values.push(code);
+    checksum += code * (values.length - 1);
+  }
+
+  if (values.length <= 1) return null;
+
+  values.push(checksum % 103);
+  values.push(STOP);
+
+  const bits = values.map((v) => patternToBits(CODE128_PATTERNS[v])).join('');
+  return { bits, text: clean };
+};
+
+export type ResolvedBarcodeType = 'EAN-8' | 'EAN-13' | 'CODE-128' | null;
+
+export const resolveBarcodeEncoding = (
+  rawCode?: string | null
+): { type: Exclude<ResolvedBarcodeType, null>; bits: string; displayText: string } | null => {
+  const clean = (rawCode || '').trim();
+  if (!clean) return null;
+
+  if (isValidEan8(clean)) {
+    const bits = encodeEan8Bits(clean);
+    if (bits) return { type: 'EAN-8', bits, displayText: clean };
+  }
+
+  if (isValidEan13(clean)) {
+    const bits = encodeEan13Bits(clean);
+    if (bits) return { type: 'EAN-13', bits, displayText: clean };
+  }
+
+  const c128 = encodeCode128BBits(clean);
+  if (c128) {
+    return { type: 'CODE-128', bits: c128.bits, displayText: c128.text };
+  }
+
+  return null;
+};
+
 export interface ThermalLabelData {
   sku: string;
   invoiceDateYmd: string;
@@ -146,12 +305,18 @@ export interface ThermalLabelData {
   barcode?: string;
   warehouseLocation?: string;
   salePriceRefUSD: number;
+  layout?: Partial<ThermalLabelLayoutConfig>;
 }
 
-const isGuardModule = (index: number, isEan8: boolean): boolean =>
-  isEan8
-    ? index < 3 || (index >= 31 && index < 36) || index >= 64
-    : index < 3 || (index >= 45 && index < 50) || index >= 92;
+const isGuardModule = (index: number, type: Exclude<ResolvedBarcodeType, null>): boolean => {
+  if (type === 'EAN-8') {
+    return index < 3 || (index >= 31 && index < 36) || index >= 64;
+  }
+  if (type === 'EAN-13') {
+    return index < 3 || (index >= 45 && index < 50) || index >= 92;
+  }
+  return false;
+};
 
 const wrapTextIntoLines = (
   ctx: CanvasRenderingContext2D,
@@ -172,7 +337,6 @@ const wrapTextIntoLines = (
     if (ctx.measureText(candidate).width <= maxWidth) {
       current = candidate;
     } else if (!current) {
-      // Una palabra sola más larga que el ancho máximo: truncar con cuidado
       let slice = word;
       while (slice.length > 1 && ctx.measureText(`${slice}…`).width > maxWidth) {
         slice = slice.slice(0, -1);
@@ -182,7 +346,6 @@ const wrapTextIntoLines = (
     } else {
       lines.push(current);
       if (lines.length >= maxLines) {
-        // Si quedaron palabras, añadir elipsis al final de la última línea
         let last = lines[maxLines - 1];
         while (last.length > 1 && ctx.measureText(`${last}…`).width > maxWidth) {
           last = last.slice(0, -1);
@@ -227,7 +390,8 @@ const fitTextWithEllipsis = (
 
 /**
  * Renderiza la etiqueta térmica exacta de 50mm x 30mm en un HTMLCanvasElement
- * a 300 DPI (591 x 354 px) con barras ajustadas a píxeles enteros para nitidez total.
+ * a 300 DPI (591 x 354 px) con tamaños configurables por sección y barras
+ * ajustadas a píxeles enteros (EAN-8, EAN-13 y Code 128B real escaneable).
  */
 export const renderThermalLabelToCanvas = (
   data: ThermalLabelData
@@ -240,14 +404,16 @@ export const renderThermalLabelToCanvas = (
   const ctx = canvas.getContext('2d');
   if (!ctx) return null;
 
+  const layout = sanitizeThermalLabelLayout(data.layout);
   ctx.imageSmoothingEnabled = false;
 
   // Fondo blanco puro de alto contraste
   ctx.fillStyle = '#FFFFFF';
   ctx.fillRect(0, 0, LABEL_WIDTH_PX, LABEL_HEIGHT_PX);
 
-  const padX = 18;
-  const padTop = 14;
+  const padX = 16;
+  const padTop = 10;
+  const padBottom = 10;
   const innerWidth = LABEL_WIDTH_PX - padX * 2;
   const fontSans = 'ui-sans-serif, system-ui, -apple-system, "Segoe UI", Arial, sans-serif';
   const fontMono = 'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace';
@@ -255,58 +421,38 @@ export const renderThermalLabelToCanvas = (
   ctx.fillStyle = '#000000';
   ctx.textBaseline = 'alphabetic';
 
-  // --- FILA SUPERIOR (encabezado en letra pequeña) ---
+  // --- FILA SUPERIOR (encabezado: SKU | Fecha DD/MM/AA | Costo en clave) ---
   const skuText = `SKU: ${(data.sku || 'S/C').trim().toUpperCase()}`;
   const dateText = formatShortDateDDMMYY(data.invoiceDateYmd);
   const costCodeText = `C: ${encodeCostToLetters(data.costUSD)}`;
-  const headerBaselineY = padTop + 18;
+  const headerSize = layout.headerSize;
+  const headerBaselineY = padTop + Math.round(headerSize * 0.88);
 
-  ctx.font = `700 20px ${fontMono}`;
+  const maxHeaderCol = Math.floor(innerWidth * 0.37);
+  ctx.font = `700 ${headerSize}px ${fontMono}`;
   ctx.textAlign = 'left';
-  ctx.fillText(fitTextWithEllipsis(ctx, skuText, 195), padX, headerBaselineY);
+  ctx.fillText(fitTextWithEllipsis(ctx, skuText, maxHeaderCol), padX, headerBaselineY);
 
-  ctx.font = `600 19px ${fontMono}`;
+  ctx.font = `600 ${Math.max(12, headerSize - 1)}px ${fontMono}`;
   ctx.textAlign = 'center';
   ctx.fillText(dateText, LABEL_WIDTH_PX / 2, headerBaselineY);
 
-  ctx.font = `700 20px ${fontMono}`;
+  ctx.font = `700 ${headerSize}px ${fontMono}`;
   ctx.textAlign = 'right';
   ctx.fillText(
-    fitTextWithEllipsis(ctx, costCodeText, 195),
+    fitTextWithEllipsis(ctx, costCodeText, maxHeaderCol),
     LABEL_WIDTH_PX - padX,
     headerBaselineY
   );
 
   // Línea separadora fina superior
-  const topDividerY = headerBaselineY + 10;
+  const topDividerY = headerBaselineY + 8;
   ctx.fillRect(padX, topDividerY, innerWidth, 2);
 
-  // --- CENTRO: Descripción (negrita, máx 2 líneas) ---
-  const descTopY = topDividerY + 10;
-  let descFontSize = 26;
-  ctx.font = `800 ${descFontSize}px ${fontSans}`;
-  let descLines = wrapTextIntoLines(ctx, data.description || 'Repuesto', innerWidth, 2);
-  if (descLines.length === 2 && (data.description || '').trim().length > 34) {
-    descFontSize = 23;
-    ctx.font = `800 ${descFontSize}px ${fontSans}`;
-    descLines = wrapTextIntoLines(ctx, data.description || 'Repuesto', innerWidth, 2);
-  }
-
-  const descLineHeight = descFontSize + 5;
-  ctx.textAlign = 'center';
-  ctx.fillStyle = '#000000';
-  descLines.forEach((line, idx) => {
-    ctx.fillText(line, LABEL_WIDTH_PX / 2, descTopY + descFontSize - 2 + idx * descLineHeight);
-  });
-
-  const descBottomY =
-    descLines.length === 1
-      ? descTopY + descLineHeight + 18
-      : descTopY + descLines.length * descLineHeight + 6;
-
-  // --- FILA INFERIOR (calculamos su altura primero para dar el máximo alto posible al código de barras) ---
-  const bottomBaselineY = LABEL_HEIGHT_PX - 16;
-  const bottomDividerY = bottomBaselineY - 40;
+  // --- FILA INFERIOR (pie: Ubicación | Ref: "clave") ---
+  const maxFooterFont = Math.max(layout.footerUbicSize, layout.footerRefSize);
+  const bottomBaselineY = LABEL_HEIGHT_PX - padBottom - Math.round(maxFooterFont * 0.12);
+  const bottomDividerY = bottomBaselineY - Math.round(maxFooterFont * 0.96) - 8;
 
   ctx.fillStyle = '#000000';
   ctx.fillRect(padX, bottomDividerY, innerWidth, 2);
@@ -318,66 +464,111 @@ export const renderThermalLabelToCanvas = (
     : 0;
   const priceText = `Ref: "${encodeCostToLetters(priceNum)}"`;
 
-  // Izquierda: Ubicación
-  ctx.font = `700 20px ${fontSans}`;
-  ctx.textAlign = 'left';
-  ctx.fillText(fitTextWithEllipsis(ctx, ubicText, 240), padX, bottomBaselineY - 4);
-
-  // Derecha: Precio de referencia en clave de letras destacado en negrita
-  let priceFontSize = 27;
-  ctx.font = `900 ${priceFontSize}px ${fontMono}`;
-  if (ctx.measureText(priceText).width > 300) {
-    priceFontSize = 23;
-    ctx.font = `900 ${priceFontSize}px ${fontMono}`;
+  // Medir primero el ancho del precio para dar el espacio justo a cada lado
+  let activeRefSize = layout.footerRefSize;
+  ctx.font = `900 ${activeRefSize}px ${fontMono}`;
+  const maxRefWidth = Math.floor(innerWidth * 0.62);
+  while (activeRefSize > 14 && ctx.measureText(priceText).width > maxRefWidth) {
+    activeRefSize -= 1;
+    ctx.font = `900 ${activeRefSize}px ${fontMono}`;
   }
+  const actualRefWidth = ctx.measureText(priceText).width;
+  const maxUbicWidth = Math.max(90, innerWidth - actualRefWidth - 16);
+
+  ctx.font = `700 ${layout.footerUbicSize}px ${fontSans}`;
+  ctx.textAlign = 'left';
+  ctx.fillText(fitTextWithEllipsis(ctx, ubicText, maxUbicWidth), padX, bottomBaselineY);
+
+  ctx.font = `900 ${activeRefSize}px ${fontMono}`;
   ctx.textAlign = 'right';
-  ctx.fillText(priceText, LABEL_WIDTH_PX - padX, bottomBaselineY - 2);
+  ctx.fillText(priceText, LABEL_WIDTH_PX - padX, bottomBaselineY);
 
-  // --- CENTRO: Código de barras real escaneable (EAN-8 / EAN-13) ---
-  const barcodeTopY = Math.max(descBottomY, topDividerY + 46);
-  const barcodeAreaBottomY = bottomDividerY - 6;
-  const availableBarcodeAreaH = Math.max(70, barcodeAreaBottomY - barcodeTopY);
+  // --- CENTRO: Descripción (negrita, máx. 2 líneas) ---
+  const descTopY = topDividerY + 8;
+  const descText = (data.description || 'Repuesto').trim();
+  const descFontSize = layout.descSize;
+  const descLineHeight = Math.round(descFontSize * 1.12);
+  ctx.font = `800 ${descFontSize}px ${fontSans}`;
+  const descLines = wrapTextIntoLines(ctx, descText, innerWidth, 2);
 
-  const cleanBarcode = (data.barcode || '').trim();
-  const isEan8 = isValidEan8(cleanBarcode);
-  const isEan13 = !isEan8 && isValidEan13(cleanBarcode);
-  const bits = isEan8
-    ? encodeEan8Bits(cleanBarcode)
-    : isEan13
-    ? encodeEan13Bits(cleanBarcode)
-    : null;
+  ctx.textAlign = 'center';
+  ctx.fillStyle = '#000000';
+  descLines.forEach((line, idx) => {
+    ctx.fillText(
+      line,
+      LABEL_WIDTH_PX / 2,
+      descTopY + Math.round(descFontSize * 0.88) + idx * descLineHeight
+    );
+  });
 
-  if (bits && (isEan8 || isEan13)) {
-    const digitsHeight = 28;
-    const guardExtra = 10;
-    const barHeight = Math.max(46, availableBarcodeAreaH - digitsHeight - 4);
-    const moduleWidth = isEan8 ? 7 : 5; // Píxeles enteros a 300 DPI: EAN-8 = 469px, EAN-13 = 475px
+  const descBottomY = descTopY + descLines.length * descLineHeight + 6;
+
+  // --- CENTRO: Código de barras real escaneable (EAN-8 / EAN-13 / Code 128B) ---
+  const slotTopY = descBottomY + 4;
+  const slotBottomY = bottomDividerY - 6;
+  const slotHeight = Math.max(46, slotBottomY - slotTopY);
+
+  const encoding = resolveBarcodeEncoding(data.barcode);
+
+  if (encoding) {
+    const { type, bits, displayText } = encoding;
+    const isEan = type === 'EAN-8' || type === 'EAN-13';
+    const textHeight = layout.barcodeTextSize + 4;
+    const guardExtra = isEan ? 6 : 0;
+
+    // Respetar la altura elegida por el usuario sin invadir descripción ni pie
+    const maxBarHeight = Math.max(26, slotHeight - textHeight - (isEan ? 4 : 2));
+    const barHeight = Math.min(layout.barcodeHeight, maxBarHeight);
+    const totalBarcodeBlockHeight = barHeight + textHeight;
+    const blockStartY = slotTopY + Math.max(0, Math.floor((slotHeight - totalBarcodeBlockHeight) / 2));
+
+    // Calcular ancho de módulo entero para nitidez absoluta a 300 DPI
+    const targetMaxWidth = Math.floor(innerWidth * (layout.barcodeWidthPct / 100));
+    const quietFactor = type === 'EAN-13' ? 28 : type === 'EAN-8' ? 20 : 12;
+    const rawModuleW = targetMaxWidth / (bits.length + quietFactor);
+    const maxFitModuleW = Math.floor(innerWidth / (bits.length + 4));
+    const moduleWidth = Math.max(
+      1,
+      Math.min(Math.max(1, maxFitModuleW), Math.floor(rawModuleW) || 1)
+    );
+
     const barsTotalWidth = bits.length * moduleWidth;
     const startX = Math.floor((LABEL_WIDTH_PX - barsTotalWidth) / 2);
 
     ctx.fillStyle = '#000000';
     for (let i = 0; i < bits.length; i += 1) {
       if (bits[i] === '1') {
-        const h = isGuardModule(i, isEan8) ? barHeight + guardExtra : barHeight;
-        ctx.fillRect(startX + i * moduleWidth, barcodeTopY, moduleWidth, h);
+        const h = isGuardModule(i, type) ? barHeight + guardExtra : barHeight;
+        ctx.fillRect(startX + i * moduleWidth, blockStartY, moduleWidth, h);
       }
     }
 
-    const digitsBaselineY = barcodeTopY + barHeight + 25;
-    ctx.font = `700 24px ${fontMono}`;
+    const digitsBaselineY = blockStartY + barHeight + layout.barcodeTextSize + 1;
+    ctx.font = `700 ${layout.barcodeTextSize}px ${fontMono}`;
     ctx.textAlign = 'center';
-    if (isEan8) {
-      ctx.fillText(cleanBarcode.slice(0, 4), startX + 17 * moduleWidth, digitsBaselineY);
-      ctx.fillText(cleanBarcode.slice(4, 8), startX + 50 * moduleWidth, digitsBaselineY);
+
+    if (type === 'EAN-8') {
+      ctx.fillText(displayText.slice(0, 4), startX + 17 * moduleWidth, digitsBaselineY);
+      ctx.fillText(displayText.slice(4, 8), startX + 50 * moduleWidth, digitsBaselineY);
+    } else if (type === 'EAN-13') {
+      ctx.fillText(
+        displayText[0],
+        Math.max(padX + Math.ceil(layout.barcodeTextSize * 0.45), startX - Math.round(layout.barcodeTextSize * 0.6)),
+        digitsBaselineY
+      );
+      ctx.fillText(displayText.slice(1, 7), startX + 24 * moduleWidth, digitsBaselineY);
+      ctx.fillText(displayText.slice(7, 13), startX + 71 * moduleWidth, digitsBaselineY);
     } else {
-      ctx.fillText(cleanBarcode[0], Math.max(padX + 10, startX - 18), digitsBaselineY);
-      ctx.fillText(cleanBarcode.slice(1, 7), startX + 24 * moduleWidth, digitsBaselineY);
-      ctx.fillText(cleanBarcode.slice(7, 13), startX + 71 * moduleWidth, digitsBaselineY);
+      ctx.fillText(
+        fitTextWithEllipsis(ctx, displayText, innerWidth),
+        LABEL_WIDTH_PX / 2,
+        digitsBaselineY
+      );
     }
   } else {
-    // Respaldo limpio cuando aún no hay código de barras EAN válido
-    const boxY = barcodeTopY + 6;
-    const boxH = Math.max(60, availableBarcodeAreaH - 18);
+    // Respaldo únicamente cuando no existe ningún código ni SKU
+    const boxH = Math.min(slotHeight - 6, Math.max(46, layout.barcodeHeight));
+    const boxY = slotTopY + Math.floor((slotHeight - boxH) / 2);
     ctx.save();
     ctx.strokeStyle = '#000000';
     ctx.lineWidth = 2;
@@ -387,13 +578,8 @@ export const renderThermalLabelToCanvas = (
 
     ctx.fillStyle = '#000000';
     ctx.textAlign = 'center';
-    ctx.font = `700 20px ${fontMono}`;
-    const msg = cleanBarcode ? cleanBarcode : 'SIN CÓDIGO DE BARRAS EAN';
-    ctx.fillText(
-      fitTextWithEllipsis(ctx, msg, innerWidth - 80),
-      LABEL_WIDTH_PX / 2,
-      boxY + boxH / 2 + 7
-    );
+    ctx.font = `700 ${Math.min(20, layout.barcodeTextSize)}px ${fontMono}`;
+    ctx.fillText('SIN CÓDIGO DE BARRAS', LABEL_WIDTH_PX / 2, boxY + boxH / 2 + 7);
   }
 
   return canvas;

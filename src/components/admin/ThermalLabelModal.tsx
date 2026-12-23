@@ -5,22 +5,28 @@ import {
   Download,
   Layers,
   Printer,
+  RotateCcw,
+  SlidersHorizontal,
   Tag,
   X,
 } from 'lucide-react';
 import { ProductVariant } from '../../types';
 import { formatProductVariantLabel } from '../../utils/productVariants';
-import { isValidEan8, isValidEan13 } from '../../utils/codeGenerator';
 import {
+  DEFAULT_THERMAL_LABEL_LAYOUT,
   downloadThermalLabelPng,
   encodeCostToLetters,
   formatShortDateDDMMYY,
   getLocalTodayYmd,
   LABEL_HEIGHT_PX,
   LABEL_WIDTH_PX,
+  loadThermalLabelLayout,
   printThermalLabel,
   renderThermalLabelToCanvas,
+  resolveBarcodeEncoding,
+  saveThermalLabelLayout,
   ThermalLabelData,
+  ThermalLabelLayoutConfig,
 } from '../../utils/thermalLabel';
 
 export interface ThermalLabelVariantItem {
@@ -73,6 +79,42 @@ export const mapProductVariantsForLabel = (
   }));
 };
 
+interface SliderRowProps {
+  label: string;
+  value: number;
+  min: number;
+  max: number;
+  unit?: string;
+  onChange: (next: number) => void;
+}
+
+const SizeSliderRow: React.FC<SliderRowProps> = ({
+  label,
+  value,
+  min,
+  max,
+  unit = 'px',
+  onChange,
+}) => (
+  <div className="space-y-1">
+    <div className="flex items-center justify-between text-[11px]">
+      <span className="font-semibold text-slate-700">{label}</span>
+      <span className="font-mono font-bold text-slate-900 tabular-nums">
+        {value}
+        {unit}
+      </span>
+    </div>
+    <input
+      type="range"
+      min={min}
+      max={max}
+      value={value}
+      onChange={(e) => onChange(Number(e.target.value))}
+      className="w-full h-1.5 bg-slate-200 rounded-lg appearance-none cursor-pointer accent-amber-600"
+    />
+  </div>
+);
+
 export const ThermalLabelModal: React.FC<ThermalLabelModalProps> = ({
   isOpen,
   onClose,
@@ -95,11 +137,16 @@ export const ThermalLabelModal: React.FC<ThermalLabelModalProps> = ({
   const [selectedVariantId, setSelectedVariantId] = useState<string>('');
   const [copies, setCopies] = useState<string>('1');
   const [previewDataUrl, setPreviewDataUrl] = useState<string>('');
+  const [layout, setLayout] = useState<ThermalLabelLayoutConfig>(() =>
+    loadThermalLabelLayout()
+  );
+  const [showSizeControls, setShowSizeControls] = useState<boolean>(true);
 
   useEffect(() => {
     if (!isOpen) return;
     setInvoiceDateYmd(defaultInvoiceDateYmd || getLocalTodayYmd());
     setCopies('1');
+    setLayout(loadThermalLabelLayout());
     if (variants.length > 0) {
       const found =
         initialVariantId && variants.some((v) => v.id === initialVariantId)
@@ -112,10 +159,29 @@ export const ThermalLabelModal: React.FC<ThermalLabelModalProps> = ({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isOpen, initialVariantId]);
 
+  const updateLayoutField = (field: keyof ThermalLabelLayoutConfig, value: number) => {
+    setLayout((prev) => {
+      const next = { ...prev, [field]: value };
+      saveThermalLabelLayout(next);
+      return next;
+    });
+  };
+
+  const handleResetLayout = () => {
+    const defaults = { ...DEFAULT_THERMAL_LABEL_LAYOUT };
+    setLayout(defaults);
+    saveThermalLabelLayout(defaults);
+  };
+
   const activeVariant = useMemo(() => {
     if (variants.length === 0) return null;
     return variants.find((v) => v.id === selectedVariantId) || variants[0];
   }, [variants, selectedVariantId]);
+
+  const resolvedSku = (activeVariant?.sku || sku || 'S/C').trim();
+  const rawBarcode = ((activeVariant ? activeVariant.barcode : barcode) || '').trim();
+  const usingSkuAsBarcode = !rawBarcode && resolvedSku !== '' && resolvedSku !== 'S/C';
+  const effectiveBarcode = rawBarcode || (usingSkuAsBarcode ? resolvedSku : '');
 
   const effectiveLabelData = useMemo<ThermalLabelData>(() => {
     const baseDesc = (description || title || 'Repuesto').trim();
@@ -125,37 +191,32 @@ export const ThermalLabelModal: React.FC<ThermalLabelModalProps> = ({
         : baseDesc;
 
     return {
-      sku: (activeVariant?.sku || sku || 'S/C').trim(),
+      sku: resolvedSku,
       invoiceDateYmd: invoiceDateYmd || getLocalTodayYmd(),
       costUSD: activeVariant ? activeVariant.costUSD : costUSD,
       description: resolvedDesc,
-      barcode: ((activeVariant ? activeVariant.barcode : barcode) || '').trim() || undefined,
+      barcode: effectiveBarcode || undefined,
       warehouseLocation: (warehouseLocation || '').trim() || undefined,
       salePriceRefUSD: activeVariant ? activeVariant.salePriceRefUSD : salePriceRefUSD,
+      layout,
     };
   }, [
     activeVariant,
-    barcode,
     costUSD,
     description,
+    effectiveBarcode,
     invoiceDateYmd,
+    layout,
+    resolvedSku,
     salePriceRefUSD,
-    sku,
     title,
     warehouseLocation,
   ]);
 
-  const hasValidEan = useMemo(() => {
-    const clean = (effectiveLabelData.barcode || '').trim();
-    return isValidEan8(clean) || isValidEan13(clean);
-  }, [effectiveLabelData.barcode]);
-
-  const barcodeTypeLabel = useMemo(() => {
-    const clean = (effectiveLabelData.barcode || '').trim();
-    if (isValidEan8(clean)) return 'EAN-8';
-    if (isValidEan13(clean)) return 'EAN-13';
-    return null;
-  }, [effectiveLabelData.barcode]);
+  const barcodeEncoding = useMemo(
+    () => resolveBarcodeEncoding(effectiveLabelData.barcode),
+    [effectiveLabelData.barcode]
+  );
 
   const encodedCost = useMemo(
     () => encodeCostToLetters(effectiveLabelData.costUSD),
@@ -208,7 +269,7 @@ export const ThermalLabelModal: React.FC<ThermalLabelModalProps> = ({
       aria-modal="true"
       aria-labelledby="thermal-label-modal-title"
     >
-      <div className="bg-white rounded-2xl shadow-2xl border border-slate-200 w-full max-w-xl overflow-hidden flex flex-col max-h-[94vh]">
+      <div className="bg-white rounded-2xl shadow-2xl border border-slate-200 w-full max-w-2xl overflow-hidden flex flex-col max-h-[94vh]">
         {/* Header */}
         <div className="px-4 sm:px-5 py-3.5 bg-slate-900 text-white flex items-center justify-between gap-3 shrink-0">
           <div className="min-w-0 flex items-center gap-2.5">
@@ -254,7 +315,7 @@ export const ThermalLabelModal: React.FC<ThermalLabelModalProps> = ({
                 >
                   {variants.map((v) => (
                     <option key={v.id} value={v.id}>
-                      {v.label} · SKU: {v.sku || 'S/C'} · ${v.salePriceRefUSD.toFixed(2)}
+                      {v.label} · SKU: {v.sku || 'S/C'} · Barra: {v.barcode || v.sku || 'Sin código'} · ${v.salePriceRefUSD.toFixed(2)}
                     </option>
                   ))}
                 </select>
@@ -295,7 +356,7 @@ export const ThermalLabelModal: React.FC<ThermalLabelModalProps> = ({
             <span className="text-[11px] font-semibold text-slate-500 uppercase tracking-wide">
               Vista previa exacta (50mm × 30mm)
             </span>
-            <div className="w-full max-w-[440px] aspect-[50/30] bg-white rounded-md shadow-md border border-slate-300 overflow-hidden flex items-center justify-center">
+            <div className="w-full max-w-[460px] aspect-[50/30] bg-white rounded-md shadow-md border border-slate-300 overflow-hidden flex items-center justify-center">
               {previewDataUrl ? (
                 <img
                   src={previewDataUrl}
@@ -312,21 +373,110 @@ export const ThermalLabelModal: React.FC<ThermalLabelModalProps> = ({
               <span>C: <strong>{encodedCost}</strong></span>
               <span>Ref: <strong>"{encodedPriceRef}"</strong></span>
               <span>
-                Barra: <strong>{barcodeTypeLabel || 'No EAN'}</strong>
+                Barra: <strong>{barcodeEncoding ? barcodeEncoding.type : 'Sin código'}</strong>
               </span>
             </div>
           </div>
 
-          {!hasValidEan && (
+          {/* Per-Section Size Editor */}
+          <div className="rounded-xl border border-slate-200 bg-slate-50 overflow-hidden">
+            <div className="px-3.5 py-2.5 flex items-center justify-between gap-2 bg-white border-b border-slate-200">
+              <button
+                type="button"
+                onClick={() => setShowSizeControls((prev) => !prev)}
+                className="flex items-center gap-2 text-xs font-bold text-slate-800 cursor-pointer"
+              >
+                <SlidersHorizontal className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+                <span>Tamaño de cada sección</span>
+                <span className="text-[10px] font-normal text-slate-500">
+                  ({showSizeControls ? 'ocultar' : 'mostrar'} · se guarda automático)
+                </span>
+              </button>
+              <button
+                type="button"
+                onClick={handleResetLayout}
+                className="inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-semibold text-slate-600 hover:text-slate-900 hover:bg-slate-100 border border-slate-200 cursor-pointer transition-colors"
+                title="Restablecer tamaños predeterminados"
+              >
+                <RotateCcw className="w-3 h-3 shrink-0" />
+                <span>Restablecer</span>
+              </button>
+            </div>
+
+            {showSizeControls && (
+              <div className="p-3.5 grid grid-cols-1 sm:grid-cols-2 gap-x-5 gap-y-3">
+                <SizeSliderRow
+                  label="Encabezado (SKU · Fecha · C)"
+                  value={layout.headerSize}
+                  min={14}
+                  max={32}
+                  onChange={(v) => updateLayoutField('headerSize', v)}
+                />
+                <SizeSliderRow
+                  label="Descripción del repuesto"
+                  value={layout.descSize}
+                  min={16}
+                  max={40}
+                  onChange={(v) => updateLayoutField('descSize', v)}
+                />
+                <SizeSliderRow
+                  label="Altura código de barras"
+                  value={layout.barcodeHeight}
+                  min={38}
+                  max={165}
+                  onChange={(v) => updateLayoutField('barcodeHeight', v)}
+                />
+                <SizeSliderRow
+                  label="Ancho código de barras"
+                  value={layout.barcodeWidthPct}
+                  min={45}
+                  max={100}
+                  unit="%"
+                  onChange={(v) => updateLayoutField('barcodeWidthPct', v)}
+                />
+                <SizeSliderRow
+                  label="Texto / números del código"
+                  value={layout.barcodeTextSize}
+                  min={12}
+                  max={30}
+                  onChange={(v) => updateLayoutField('barcodeTextSize', v)}
+                />
+                <SizeSliderRow
+                  label="Ubicación (pie izquierdo)"
+                  value={layout.footerUbicSize}
+                  min={14}
+                  max={32}
+                  onChange={(v) => updateLayoutField('footerUbicSize', v)}
+                />
+                <div className="sm:col-span-2 sm:max-w-[calc(50%-0.625rem)]">
+                  <SizeSliderRow
+                    label='Precio Ref: "…" (pie derecho)'
+                    value={layout.footerRefSize}
+                    min={16}
+                    max={40}
+                    onChange={(v) => updateLayoutField('footerRefSize', v)}
+                  />
+                </div>
+              </div>
+            )}
+          </div>
+
+          {!barcodeEncoding && (
             <div className="p-3 rounded-xl border border-amber-300 bg-amber-50 text-amber-950 text-xs flex items-start gap-2">
               <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
               <div>
-                <p className="font-bold">Código de barras EAN-8 / EAN-13 no detectado</p>
+                <p className="font-bold">Sin código para generar barras</p>
                 <p className="text-[11px] text-amber-900 mt-0.5">
-                  Para que la etiqueta sea escaneable, genera o ingresa un código de barras válido (8 o 13 dígitos) en la ficha del repuesto.
+                  Agrega un código de barras o SKU en la ficha del repuesto o variante para generar un código escaneable (EAN-8, EAN-13 o Code 128).
                 </p>
               </div>
             </div>
+          )}
+
+          {usingSkuAsBarcode && barcodeEncoding && (
+            <p className="text-[11px] text-indigo-800 bg-indigo-50 border border-indigo-200 rounded-lg px-3 py-2 text-center">
+              Esta variante no tiene código de barra propio asignado; se generó su código escaneable <strong>Code 128</strong> usando el SKU <strong>{resolvedSku}</strong>.
+            </p>
           )}
 
           {/* Read-only quick note */}

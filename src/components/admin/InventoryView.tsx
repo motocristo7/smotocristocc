@@ -1899,7 +1899,10 @@ export const InventoryView: React.FC = () => {
             costUSD={lPricing.referenceCostUSD > 0 ? lPricing.referenceCostUSD : labelProduct.costPrice}
             salePriceRefUSD={lPricing.salePriceRefUSD}
             warehouseLocation={labelProduct.warehouseLocation}
-            defaultInvoiceDateYmd={findLatestProductInvoiceDate(labelProduct, purchaseOrders)}
+            defaultInvoiceDateYmd={
+              (labelProduct.invoiceDate || '').trim() ||
+              findLatestProductInvoiceDate(labelProduct, purchaseOrders)
+            }
             variants={
               lHasVars
                 ? mapProductVariantsForLabel(

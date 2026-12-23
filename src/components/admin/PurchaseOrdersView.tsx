@@ -294,6 +294,7 @@ const buildEditOrderSignature = (input: {
       compatibility: it.compatibility || '',
       modelCategories: Array.isArray(it.modelCategories) ? it.modelCategories : [],
       warehouseLocation: it.warehouseLocation || '',
+      invoiceDate: it.invoiceDate || '',
       weight: it.weight ?? null,
       weightUnit: it.weightUnit || '',
       unitOfMeasure: it.unitOfMeasure || '',
@@ -1425,6 +1426,12 @@ export const PurchaseOrdersView: React.FC = () => {
         compatibility: prod.compatibility || '',
         modelCategories: Array.isArray(prod.modelCategories) ? [...prod.modelCategories] : [],
         warehouseLocation: prod.warehouseLocation || '',
+        invoiceDate:
+          (ordReceivedStatus === 'RECIBIDA' && ordReceivedDate
+            ? ordReceivedDate
+            : ordCreatedDate) ||
+          prod.invoiceDate ||
+          '',
         weight: typeof prod.weight === 'number' && prod.weight > 0 ? prod.weight : undefined,
         weightUnit:
           typeof prod.weight === 'number' && prod.weight > 0 ? prod.weightUnit || 'kg' : undefined,
@@ -1632,6 +1639,13 @@ export const PurchaseOrdersView: React.FC = () => {
           it.warehouseLocation !== undefined
             ? it.warehouseLocation
             : existingProd?.warehouseLocation || '',
+        invoiceDate:
+          it.invoiceDate ||
+          (ordReceivedStatus === 'RECIBIDA' && ordReceivedDate
+            ? ordReceivedDate
+            : ordCreatedDate) ||
+          existingProd?.invoiceDate ||
+          '',
         weight: mergedWeight,
         weightUnit: mergedWeightUnit,
         unitOfMeasure: it.unitOfMeasure || existingProd?.unitOfMeasure || 'UNIDAD',
@@ -1762,6 +1776,13 @@ export const PurchaseOrdersView: React.FC = () => {
       compatibility: payload.compatibility || '',
       modelCategories: Array.isArray(payload.modelCategories) ? [...payload.modelCategories] : [],
       warehouseLocation: payload.warehouseLocation || '',
+      invoiceDate:
+        payload.invoiceDate?.trim() ||
+        existingItem?.invoiceDate?.trim() ||
+        (ordReceivedStatus === 'RECIBIDA' && ordReceivedDate
+          ? ordReceivedDate
+          : ordCreatedDate) ||
+        undefined,
       weight: nextWeight,
       weightUnit: nextWeightUnit,
       unitOfMeasure: payload.unitOfMeasure || 'UNIDAD',

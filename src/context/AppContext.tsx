@@ -7858,6 +7858,7 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
       categories: finalCategories,
       sku: (productData.sku || '').trim(),
       warehouseLocation: productData.warehouseLocation?.trim() || undefined,
+      invoiceDate: productData.invoiceDate?.trim() || undefined,
       weight: cleanAddWeight,
       weightUnit: cleanAddWeight !== undefined ? (productData.weightUnit === 'g' ? 'g' : 'kg') : undefined,
       imageUrl: cleanImage || productData.imageUrl || PRESET_PRODUCT_IMAGES.brakeKit,
@@ -7958,6 +7959,9 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
       categories: resolvedCategories,
       ...(updates.warehouseLocation !== undefined
         ? { warehouseLocation: updates.warehouseLocation.trim() || undefined }
+        : {}),
+      ...(updates.invoiceDate !== undefined
+        ? { invoiceDate: updates.invoiceDate.trim() || undefined }
         : {}),
       ...weightUpdates,
       hasVariants: hasValidVariants,
@@ -14531,7 +14535,8 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
 
   const applyPurchaseItemsToInventory = (
     items: PurchaseOrderItem[],
-    costMultiplier: number = 1
+    costMultiplier: number = 1,
+    defaultInvoiceDate?: string
   ): PurchaseOrderItem[] => {
     if (!Array.isArray(items) || items.length === 0) return items;
 
@@ -14676,6 +14681,7 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
             it.warehouseLocation !== undefined
               ? it.warehouseLocation.trim() || prod.warehouseLocation
               : prod.warehouseLocation,
+          invoiceDate: (it.invoiceDate || '').trim() || defaultInvoiceDate || prod.invoiceDate,
           weight: meta.finalWeight,
           weightUnit: meta.finalWeightUnit,
           unitOfMeasure: meta.nextUnitOfMeasure,
@@ -14725,6 +14731,7 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
           ...it,
           productId: updatedProd.id,
           sku: updatedProd.sku,
+          invoiceDate: (it.invoiceDate || '').trim() || defaultInvoiceDate || updatedProd.invoiceDate,
           ...(itemHasValidVariants ? { variants: resolvedItemVariants } : {}),
           isNewProduct: false,
         });
@@ -14788,6 +14795,7 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
           compatibility: it.compatibility?.trim() || 'Universal',
           modelCategories: meta.finalModelCategories || [],
           warehouseLocation: it.warehouseLocation?.trim() || undefined,
+          invoiceDate: (it.invoiceDate || '').trim() || defaultInvoiceDate || undefined,
           weight: meta.finalWeight,
           weightUnit: meta.finalWeightUnit,
           imageUrl: meta.finalImageUrl,
@@ -14803,6 +14811,7 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
           ...it,
           productId: newProd.id,
           sku: newProd.sku,
+          invoiceDate: (it.invoiceDate || '').trim() || defaultInvoiceDate || newProd.invoiceDate,
           ...(itemHasValidVariants ? { variants: normItemVariants } : {}),
           isNewProduct: false,
         });
@@ -15027,10 +15036,18 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
       freightBaseUSD
     );
 
+    const orderInvoiceDate =
+      (orderData.receivedStatus === 'RECIBIDA' && orderData.receivedDate
+        ? orderData.receivedDate
+        : orderData.receivedDate || now.split('T')[0]
+      ).slice(0, 10) || undefined;
     const shouldApplyStock = orderData.applyStockToInventory !== false;
     const finalItems = shouldApplyStock
-      ? applyPurchaseItemsToInventory(cleanItems, freightInfo.costMultiplier)
-      : cleanItems;
+      ? applyPurchaseItemsToInventory(cleanItems, freightInfo.costMultiplier, orderInvoiceDate)
+      : cleanItems.map((it) => ({
+          ...it,
+          invoiceDate: (it.invoiceDate || '').trim() || orderInvoiceDate,
+        }));
 
     const newOrder: PurchaseOrder = {
       id: orderId,
@@ -15089,7 +15106,8 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
   const reconcilePurchaseItemsInInventory = (
     oldItems: PurchaseOrderItem[],
     newItems: PurchaseOrderItem[],
-    costMultiplier: number = 1
+    costMultiplier: number = 1,
+    defaultInvoiceDate?: string
   ): PurchaseOrderItem[] => {
     const safeMultiplier =
       Number.isFinite(costMultiplier) && costMultiplier > 0 ? costMultiplier : 1;
@@ -15280,6 +15298,7 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
             it.warehouseLocation !== undefined
               ? it.warehouseLocation.trim() || prod.warehouseLocation
               : prod.warehouseLocation,
+          invoiceDate: (it.invoiceDate || '').trim() || defaultInvoiceDate || prod.invoiceDate,
           weight: meta.finalWeight,
           weightUnit: meta.finalWeightUnit,
           unitOfMeasure: meta.nextUnitOfMeasure,
@@ -15325,6 +15344,7 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
           ...it,
           productId: updatedProd.id,
           sku: updatedProd.sku,
+          invoiceDate: (it.invoiceDate || '').trim() || defaultInvoiceDate || updatedProd.invoiceDate,
           ...(itemHasValidVariants ? { variants: resolvedItemVariants } : {}),
           isNewProduct: false,
         });
@@ -15389,6 +15409,7 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
           compatibility: it.compatibility?.trim() || 'Universal',
           modelCategories: meta.finalModelCategories || [],
           warehouseLocation: it.warehouseLocation?.trim() || undefined,
+          invoiceDate: (it.invoiceDate || '').trim() || defaultInvoiceDate || undefined,
           weight: meta.finalWeight,
           weightUnit: meta.finalWeightUnit,
           imageUrl: meta.finalImageUrl,
@@ -15404,6 +15425,7 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
           ...it,
           productId: newProd.id,
           sku: newProd.sku,
+          invoiceDate: (it.invoiceDate || '').trim() || defaultInvoiceDate || newProd.invoiceDate,
           ...(itemHasValidVariants ? { variants: normItemVariants } : {}),
           isNewProduct: false,
         });
@@ -15572,11 +15594,27 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
       (Array.isArray(updates.items) || freightChanged) &&
       updates.syncInventoryDelta !== false;
 
+    const orderInvoiceDate =
+      (nextReceivedStatus === 'RECIBIDA'
+        ? updates.receivedDate || existing.receivedDate
+        : undefined
+      )?.slice(0, 10) ||
+      (updates.createdAt || existing.createdAt || '').slice(0, 10) ||
+      undefined;
+
     const resolvedItems = shouldApplyStock
-      ? applyPurchaseItemsToInventory(nextItems, freightInfo.costMultiplier)
+      ? applyPurchaseItemsToInventory(nextItems, freightInfo.costMultiplier, orderInvoiceDate)
       : shouldReconcileStock
-      ? reconcilePurchaseItemsInInventory(existing.items, nextItems, freightInfo.costMultiplier)
-      : nextItems;
+      ? reconcilePurchaseItemsInInventory(
+          existing.items,
+          nextItems,
+          freightInfo.costMultiplier,
+          orderInvoiceDate
+        )
+      : nextItems.map((it) => ({
+          ...it,
+          invoiceDate: (it.invoiceDate || '').trim() || orderInvoiceDate,
+        }));
 
     const nextOrderNumber =
       updates.orderNumber && updates.orderNumber.trim()
@@ -15779,8 +15817,9 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
       existing.freightAmountUSD,
       freightBaseUSD
     );
+    const markInvoiceDate = (receivedDate || existing.receivedDate || new Date().toISOString().split('T')[0]).slice(0, 10);
     const resolvedItems = shouldApply
-      ? applyPurchaseItemsToInventory(existing.items, freightInfo.costMultiplier)
+      ? applyPurchaseItemsToInventory(existing.items, freightInfo.costMultiplier, markInvoiceDate)
       : existing.items;
     const updatedOrder: PurchaseOrder = {
       ...existing,

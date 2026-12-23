@@ -59,6 +59,7 @@ import {
   Sparkles,
   Truck,
   Printer,
+  Calendar,
 } from 'lucide-react';
 import {
   normalizeImageUrl,
@@ -185,6 +186,7 @@ const buildInitialFormState = (defaultCategory: ProductCategory, defaultStock: n
   compatibility: '',
   modelCategories: [] as string[],
   warehouseLocation: '',
+  invoiceDate: '',
   weight: '',
   weightUnit: 'kg' as ProductWeightUnit,
   imageUrl: '',
@@ -348,6 +350,7 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
     if ((data.brand || '').trim()) return true;
     if ((data.compatibility || '').trim()) return true;
     if ((data.warehouseLocation || '').trim()) return true;
+    if ((data.invoiceDate || '').trim()) return true;
     if (Number(data.costPrice) > 0 || Number(data.salePrice) > 0 || Number(data.salePriceRefUSD) > 0) {
       return true;
     }
@@ -527,6 +530,7 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
         imageUrls: initialProduct.imageUrls,
         barcode: initialProduct.barcode,
         warehouseLocation: initialProduct.warehouseLocation,
+        invoiceDate: initialProduct.invoiceDate,
         weight: initialProduct.weight,
         weightUnit: initialProduct.weightUnit,
         wholesaleTiers: initialProduct.wholesaleTiers,
@@ -605,6 +609,7 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
           ? [...baseProd.modelCategories]
           : [],
         warehouseLocation: baseProd.warehouseLocation || '',
+        invoiceDate: baseProd.invoiceDate || '',
         weight:
           typeof baseProd.weight === 'number' &&
           Number.isFinite(baseProd.weight) &&
@@ -1723,6 +1728,7 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
 
     const sanitizedBarcode = hasValidVariants ? undefined : formData.barcode.trim() || undefined;
     const sanitizedLocation = formData.warehouseLocation.trim() || undefined;
+    const sanitizedInvoiceDate = (formData.invoiceDate || '').trim() || undefined;
     const parsedWeightRaw = parseFloat(String(formData.weight || '').replace(',', '.'));
     const sanitizedWeight =
       Number.isFinite(parsedWeightRaw) && parsedWeightRaw > 0
@@ -1799,6 +1805,7 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
           ? formData.modelCategories
           : [],
       warehouseLocation: sanitizedLocation,
+      invoiceDate: sanitizedInvoiceDate,
       weight: sanitizedWeight,
       weightUnit: sanitizedWeightUnit,
       imageUrl: finalImageUrl,
@@ -2425,6 +2432,20 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
                     onChange={(e) => setFormData({ ...formData, warehouseLocation: e.target.value })}
                     placeholder="Ej. Estante A-3, Gaveta 2, Vitrina 1"
                     className="w-full p-2.5 rounded-lg border border-slate-200 bg-slate-50 focus:bg-white focus:border-amber-500"
+                  />
+                </div>
+
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1 flex items-center gap-1.5">
+                    <Calendar className="w-3.5 h-3.5 text-indigo-600" />
+                    <span>Fecha de Factura</span>
+                    <span className="text-[10px] font-normal text-slate-400">(Etiqueta 50×30mm)</span>
+                  </label>
+                  <input
+                    type="date"
+                    value={formData.invoiceDate}
+                    onChange={(e) => setFormData({ ...formData, invoiceDate: e.target.value })}
+                    className="w-full p-2.5 rounded-lg border border-slate-200 bg-slate-50 focus:bg-white focus:border-indigo-500 font-mono text-slate-900"
                   />
                 </div>
 
@@ -5509,14 +5530,17 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
             costUSD={formPricing.costUSD}
             salePriceRefUSD={formPricing.analysis.salePriceRefUSD}
             warehouseLocation={formData.warehouseLocation}
-            defaultInvoiceDateYmd={findLatestProductInvoiceDate(
-              {
-                id: fullInitialProduct?.id || '',
-                sku: formData.sku,
-                variants: formData.hasVariants ? formData.variants : undefined,
-              },
-              purchaseOrders
-            )}
+            defaultInvoiceDateYmd={
+              (formData.invoiceDate || '').trim() ||
+              findLatestProductInvoiceDate(
+                {
+                  id: fullInitialProduct?.id || '',
+                  sku: formData.sku,
+                  variants: formData.hasVariants ? formData.variants : undefined,
+                },
+                purchaseOrders
+              )
+            }
             variants={
               formData.hasVariants
                 ? mapProductVariantsForLabel(

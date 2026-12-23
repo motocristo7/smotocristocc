@@ -372,6 +372,7 @@ export interface Product {
   imageUrls?: string[]; // Galería de múltiples fotos del repuesto (la primera coincide con imageUrl)
   barcode?: string; // Código de barra / EAN / UPC
   warehouseLocation?: string; // Ubicación física en almacén (ej. Estante A-3, Pasillo 2)
+  invoiceDate?: string; // Fecha de factura de compra YYYY-MM-DD (usada en etiqueta térmica DD/MM/AA)
   weight?: number; // Peso del artículo (valor numérico positivo)
   weightUnit?: ProductWeightUnit; // Unidad de peso ('kg' | 'g')
   featured?: boolean;
@@ -1514,6 +1515,7 @@ export interface PurchaseOrderItem {
   compatibility?: string;
   modelCategories?: string[]; // Categorías de modelos de motos especializados para filtro en tienda online
   warehouseLocation?: string;
+  invoiceDate?: string; // Fecha de factura de compra YYYY-MM-DD
   weight?: number; // Peso del artículo (0 indica limpiar peso previo al sincronizar un producto existente)
   weightUnit?: ProductWeightUnit; // Unidad de peso ('kg' | 'g')
   unitOfMeasure?: string; // Unidad de medida de venta (UNIDAD, METRO, PAR, JUEGO, etc. o personalizada)

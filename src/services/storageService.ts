@@ -215,6 +215,22 @@ export async function uploadImageToGoogleDrive(
   return uploadBlobToGoogleDrive(blob, folder, filenameBase);
 }
 
+/**
+ * Uploads an already-processed image File/Blob (e.g. standardized 1000×1000 WebP/JPG from
+ * the photo studio) directly to Google Drive without resizing or double-recompressing it.
+ */
+export async function uploadPreprocessedImageToGoogleDrive(
+  file: File | Blob,
+  folder: StorageImageFolder,
+  filenamePrefix?: string
+): Promise<string> {
+  await ensureGoogleDriveAccessToken();
+  const safePrefix = sanitizeStoragePrefix(filenamePrefix);
+  const randomSuffix = Math.random().toString(36).slice(2, 7);
+  const filenameBase = `${safePrefix}_${Date.now()}_${randomSuffix}`;
+  return uploadBlobToGoogleDrive(file, folder, filenameBase);
+}
+
 export function isPdfFile(file?: File | null): boolean {
   if (!file) return false;
   return (

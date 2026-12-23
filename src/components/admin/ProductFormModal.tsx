@@ -75,6 +75,7 @@ import {
 } from '../../utils/imageUrl';
 import {
   uploadImageToGoogleDrive,
+  uploadPreprocessedImageToGoogleDrive,
   isBase64ImageUrl,
 } from '../../services/storageService';
 import { GoogleDriveConnectCard } from './GoogleDriveConnectCard';
@@ -106,6 +107,7 @@ import {
   ThermalLabelModal,
 } from './ThermalLabelModal';
 import { findLatestProductInvoiceDate } from '../../utils/thermalLabel';
+import { ProductPhotoStudioModal } from './ProductPhotoStudioModal';
 
 export type CategoryMutationEvent =
   | { type: 'rename'; oldName: string; newName: string; seq: number }
@@ -283,6 +285,11 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
   const [copiedCodeKey, setCopiedCodeKey] = useState<string | null>(null);
   const [expandedVariantBarcodeId, setExpandedVariantBarcodeId] = useState<string | null>(null);
   const [isLabelModalOpen, setIsLabelModalOpen] = useState(false);
+  const [photoStudioTarget, setPhotoStudioTarget] = useState<
+    | { kind: 'gallery' }
+    | { kind: 'variant'; variantId: string; variantIndex: number; label: string }
+    | null
+  >(null);
 
   const variantsSectionRef = useRef<HTMLDivElement | null>(null);
   const scrollBodyRef = useRef<HTMLDivElement | null>(null);
@@ -1182,6 +1189,93 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
       setUploadError(err?.message || 'No se pudo subir la foto de la variante.');
     } finally {
       setUploadingVariantId((prev) => (prev === variantId ? null : prev));
+    }
+  };
+
+  const handleConfirmStudioPhoto = async (
+    file: File,
+    meta: { format: 'image/webp' | 'image/jpeg'; sizeBytes: number }
+  ) => {
+    const target = photoStudioTarget;
+    if (!target) return;
+
+    const fmtLabel = meta.format === 'image/webp' ? 'WebP' : 'JPG';
+    const kbLabel = Math.max(1, Math.round(meta.sizeBytes / 1024));
+
+    if (target.kind === 'variant') {
+      const targetVariant = formData.variants[target.variantIndex];
+      const prefix =
+        (targetVariant?.sku || '').trim() ||
+        (targetVariant?.size || '').trim() ||
+        formData.name.trim() ||
+        effectiveExcludeId ||
+        'variante';
+      setUploadError(null);
+      setUploadingVariantId(target.variantId);
+      try {
+        const storageUrl = await uploadPreprocessedImageToGoogleDrive(
+          file,
+          'products',
+          prefix
+        );
+        setFormData((prev) => ({
+          ...prev,
+          variants: prev.variants.map((it, idx) =>
+            (target.variantId ? it.id === target.variantId : idx === target.variantIndex)
+              ? { ...it, imageUrl: storageUrl }
+              : it
+          ),
+        }));
+        setVariantUrlModalId(null);
+        setVariantUrlDraft('');
+        showToast?.(`✓ Foto 1000×1000 (${fmtLabel}, ${kbLabel} KB) guardada en la variante.`);
+      } finally {
+        setUploadingVariantId((prev) => (prev === target.variantId ? null : prev));
+      }
+      return;
+    }
+
+    const currentPhotos =
+      Array.isArray(formData.imageUrls) && formData.imageUrls.length > 0
+        ? formData.imageUrls
+        : formData.imageUrl
+        ? [formData.imageUrl]
+        : [];
+    if (currentPhotos.length >= MAX_PRODUCT_IMAGES) {
+      throw new Error(
+        `Ya tienes el máximo de ${MAX_PRODUCT_IMAGES} fotos. Elimina una para agregar más.`
+      );
+    }
+
+    const prefix =
+      formData.sku.trim() || formData.name.trim() || effectiveExcludeId || 'producto';
+    setUploadError(null);
+    setIsCompressingUpload(true);
+    try {
+      const storageUrl = await uploadPreprocessedImageToGoogleDrive(
+        file,
+        'products',
+        prefix
+      );
+      setImagePreviewError(false);
+      setFormData((prev) => {
+        const base =
+          Array.isArray(prev.imageUrls) && prev.imageUrls.length > 0
+            ? prev.imageUrls
+            : prev.imageUrl
+            ? [prev.imageUrl]
+            : [];
+        const cleanBase = base.filter((u) => !isBase64ImageUrl(u));
+        const merged = [...cleanBase, storageUrl].slice(0, MAX_PRODUCT_IMAGES);
+        return {
+          ...prev,
+          imageUrls: merged,
+          imageUrl: merged[0] || '',
+        };
+      });
+      showToast?.(`✓ Foto 1000×1000 (${fmtLabel}, ${kbLabel} KB) agregada con fondo blanco.`);
+    } finally {
+      setIsCompressingUpload(false);
     }
   };
 
@@ -4546,51 +4640,71 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
                                   <div className="sm:col-span-7 flex flex-wrap items-center gap-2">
                                     <div className="w-10 h-10 rounded-lg border border-slate-200 bg-white overflow-hidden shrink-0 flex items-center justify-center">
                                       {hasOwnPhoto ? (
-                                        <img
-                                          src={getDisplayImageUrl(variant.imageUrl!)}
-                                          alt={`Foto variante ${vIdx + 1}`}
-                                          className="w-full h-full object-cover"
-                                          referrerPolicy="no-referrer"
-                                        />
-                                      ) : (
-                                        <ImageIcon className="w-4 h-4 text-slate-300" />
-                                      )}
-                                    </div>
-
-                                    <div className="flex-1 min-w-[180px] space-y-1">
-                                      <div className="flex flex-wrap items-center gap-1.5">
-                                        <label
-                                          className={`px-2 py-1 rounded-md text-[10px] font-bold border inline-flex items-center gap-1 cursor-pointer transition-colors ${
-                                            hasOwnPhoto
-                                              ? 'bg-amber-500 text-slate-950 border-amber-500'
-                                              : 'bg-white text-amber-800 border-amber-300 hover:bg-amber-50'
-                                          }`}
-                                          title="Subir foto específica de esta variante"
-                                        >
-                                          {isUploadingThisVariant ? (
-                                            <Loader2 className="w-3 h-3 animate-spin" />
-                                          ) : (
-                                            <Camera className="w-3 h-3" />
-                                          )}
-                                          <span>
-                                            {isUploadingThisVariant
-                                              ? 'Subiendo...'
-                                              : hasOwnPhoto
-                                              ? 'Cambiar foto'
-                                              : 'Subir foto'}
-                                          </span>
-                                          <input
-                                            type="file"
-                                            accept="image/*"
-                                            disabled={isUploadingThisVariant}
-                                            onChange={(e) => {
-                                              const files = e.target.files;
-                                              void handleUploadVariantPhoto(variant.id, vIdx, files);
-                                              e.target.value = '';
-                                            }}
-                                            className="hidden"
+                                          <img
+                                            src={getDisplayImageUrl(variant.imageUrl!)}
+                                            alt={`Foto variante ${vIdx + 1}`}
+                                            className="w-full h-full object-contain bg-white"
+                                            referrerPolicy="no-referrer"
                                           />
-                                        </label>
+                                        ) : (
+                                          <ImageIcon className="w-4 h-4 text-slate-300" />
+                                        )}
+                                      </div>
+
+                                      <div className="flex-1 min-w-[180px] space-y-1">
+                                        <div className="flex flex-wrap items-center gap-1.5">
+                                          <button
+                                            type="button"
+                                            disabled={isUploadingThisVariant}
+                                            onClick={() =>
+                                              setPhotoStudioTarget({
+                                                kind: 'variant',
+                                                variantId: variant.id,
+                                                variantIndex: vIdx,
+                                                label:
+                                                  formatProductVariantLabel(variant) ||
+                                                  `Variante #${vIdx + 1}`,
+                                              })
+                                            }
+                                            className="px-2 py-1 rounded-md text-[10px] font-bold border inline-flex items-center gap-1 cursor-pointer transition-colors bg-amber-500 hover:bg-amber-400 text-slate-950 border-amber-500 disabled:opacity-50"
+                                            title="Tomar foto con cámara y fondo blanco (1000×1000 px)"
+                                          >
+                                            <Camera className="w-3 h-3" />
+                                            <span>Tomar foto</span>
+                                          </button>
+
+                                          <label
+                                            className={`px-2 py-1 rounded-md text-[10px] font-bold border inline-flex items-center gap-1 cursor-pointer transition-colors ${
+                                              hasOwnPhoto
+                                                ? 'bg-slate-900 text-white border-slate-900'
+                                                : 'bg-white text-amber-800 border-amber-300 hover:bg-amber-50'
+                                            }`}
+                                            title="Subir foto específica de esta variante"
+                                          >
+                                            {isUploadingThisVariant ? (
+                                              <Loader2 className="w-3 h-3 animate-spin" />
+                                            ) : (
+                                              <Upload className="w-3 h-3" />
+                                            )}
+                                            <span>
+                                              {isUploadingThisVariant
+                                                ? 'Subiendo...'
+                                                : hasOwnPhoto
+                                                ? 'Cambiar foto'
+                                                : 'Subir foto'}
+                                            </span>
+                                            <input
+                                              type="file"
+                                              accept="image/*"
+                                              disabled={isUploadingThisVariant}
+                                              onChange={(e) => {
+                                                const files = e.target.files;
+                                                void handleUploadVariantPhoto(variant.id, vIdx, files);
+                                                e.target.value = '';
+                                              }}
+                                              className="hidden"
+                                            />
+                                          </label>
 
                                         {hasOwnPhoto && (
                                           <button
@@ -5091,11 +5205,11 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
                                   : 'border-slate-200'
                               }`}
                             >
-                              <div className="relative aspect-4/3 bg-slate-100 overflow-hidden">
+                              <div className="relative aspect-square bg-white overflow-hidden">
                                 <img
                                   src={getDisplayImageUrl(photoUrl)}
                                   alt={`Foto ${idx + 1} del repuesto`}
-                                  className="w-full h-full object-cover"
+                                  className="w-full h-full object-contain bg-white"
                                   referrerPolicy="no-referrer"
                                   onLoad={() => setImagePreviewError(false)}
                                   onError={(e) => {
@@ -5161,7 +5275,7 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
                           ))}
 
                           {canAddMore && (
-                            <label className="aspect-4/3 rounded-xl border-2 border-dashed border-slate-300 hover:border-amber-400 bg-white/80 hover:bg-amber-50/50 transition-colors cursor-pointer flex flex-col items-center justify-center p-3 text-center text-slate-500 hover:text-amber-800">
+                            <label className="aspect-square rounded-xl border-2 border-dashed border-slate-300 hover:border-amber-400 bg-white/80 hover:bg-amber-50/50 transition-colors cursor-pointer flex flex-col items-center justify-center p-3 text-center text-slate-500 hover:text-amber-800">
                               {isCompressingUpload ? (
                                 <Loader2 className="w-5 h-5 animate-spin text-amber-500 mb-1" />
                               ) : (
@@ -5199,6 +5313,21 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
                       )}
 
                       <div className="flex flex-wrap items-center gap-2 pt-1">
+                        <button
+                          type="button"
+                          onClick={() => setPhotoStudioTarget({ kind: 'gallery' })}
+                          disabled={isCompressingUpload || !canAddMore}
+                          className={`inline-flex items-center gap-1.5 px-3.5 py-2 font-extrabold text-xs rounded-lg transition-colors shadow-xs ${
+                            canAddMore && !isCompressingUpload
+                              ? 'bg-amber-500 hover:bg-amber-400 text-slate-950 cursor-pointer'
+                              : 'bg-slate-300 text-slate-500 cursor-not-allowed'
+                          }`}
+                          title="Abrir cámara o subir imagen para procesarla a 1000×1000 px con fondo blanco puro"
+                        >
+                          <Camera className="w-4 h-4" />
+                          <span>Tomar Foto</span>
+                        </button>
+
                         <label
                           className={`inline-flex items-center gap-1.5 px-3.5 py-2 font-bold text-xs rounded-lg transition-colors shadow-xs ${
                             canAddMore && !isCompressingUpload
@@ -5579,6 +5708,26 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
             }
             zIndexClass="z-[80]"
             onToast={(msg) => showToast(`✓ ${msg}`)}
+          />
+
+          <ProductPhotoStudioModal
+            isOpen={photoStudioTarget !== null}
+            onClose={() => setPhotoStudioTarget(null)}
+            onConfirm={handleConfirmStudioPhoto}
+            filenamePrefix={
+              photoStudioTarget?.kind === 'variant'
+                ? (formData.variants[photoStudioTarget.variantIndex]?.sku || '').trim() ||
+                  formData.sku.trim() ||
+                  formData.name.trim() ||
+                  'variante'
+                : formData.sku.trim() || formData.name.trim() || 'repuesto'
+            }
+            targetLabel={
+              photoStudioTarget?.kind === 'variant'
+                ? `Variante: ${photoStudioTarget.label}`
+                : 'Galería principal del repuesto'
+            }
+            zIndexClass="z-[90]"
           />
         </div>
   );

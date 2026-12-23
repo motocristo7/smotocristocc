@@ -409,7 +409,14 @@ export async function uploadBlobToGoogleDrive(
 
   const isPdf = blob.type === 'application/pdf';
   const mimeType = isPdf ? 'application/pdf' : blob.type || 'image/jpeg';
-  const fileName = isPdf ? `${filenameBase}.pdf` : `${filenameBase}.jpg`;
+  const ext = isPdf
+    ? 'pdf'
+    : mimeType === 'image/webp'
+    ? 'webp'
+    : mimeType === 'image/png'
+    ? 'png'
+    : 'jpg';
+  const fileName = `${filenameBase}.${ext}`;
   const metadata = {
     name: fileName,
     mimeType,

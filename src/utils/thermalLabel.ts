@@ -585,6 +585,90 @@ export const renderThermalLabelToCanvas = (
   return canvas;
 };
 
+export const COMPANY_WHATSAPP_DISPLAY = '04127860509';
+export const COMPANY_WHATSAPP_E164 = '584127860509';
+
+export const buildThermalLabelWhatsAppMessage = (
+  data: ThermalLabelData,
+  copies = 1
+): string => {
+  const safeCopies = Math.max(1, Math.min(50, Math.floor(Number(copies) || 1)));
+  const skuClean = (data.sku || 'S/C').trim().toUpperCase();
+  const dateShort = formatShortDateDDMMYY(data.invoiceDateYmd);
+  const costCode = encodeCostToLetters(data.costUSD);
+  const priceCode = encodeCostToLetters(data.salePriceRefUSD);
+  const ubicClean = (data.warehouseLocation || '').trim() || 'S/U';
+  const encoding = resolveBarcodeEncoding(data.barcode);
+  const barcodeLine = encoding
+    ? `${encoding.displayText} (${encoding.type})`
+    : (data.barcode || '').trim() || 'Sin código';
+
+  return [
+    '🏷️ *ETIQUETA TÉRMICA (50×30mm)*',
+    `📦 *Repuesto:* ${(data.description || 'Repuesto').trim()}`,
+    `🔖 *SKU:* ${skuClean} · *Fecha:* ${dateShort}`,
+    `🔐 *C:* ${costCode} · *Ref:* "${priceCode}"`,
+    `📍 *Ubic:* ${ubicClean}`,
+    `║▌ *Barra:* ${barcodeLine}`,
+    `🖨️ *Copias:* ${safeCopies}`,
+    '',
+    '_(Imagen 300 DPI copiada al portapapeles: pégala aquí para imprimir)_',
+  ].join('\n');
+};
+
+const canvasToPngBlob = (canvas: HTMLCanvasElement): Promise<Blob | null> =>
+  new Promise((resolve) => {
+    try {
+      canvas.toBlob((blob) => resolve(blob), 'image/png');
+    } catch {
+      resolve(null);
+    }
+  });
+
+/**
+ * Copia la imagen PNG (300 DPI) al portapapeles (si el navegador lo permite)
+ * y abre el WhatsApp de la empresa (04127860509) con los datos de la etiqueta.
+ */
+export const sendThermalLabelToWhatsApp = async (
+  data: ThermalLabelData,
+  copies = 1
+): Promise<{ ok: boolean; imageCopied: boolean }> => {
+  const canvas = renderThermalLabelToCanvas(data);
+  if (!canvas) return { ok: false, imageCopied: false };
+
+  let imageCopied = false;
+  try {
+    if (
+      typeof navigator !== 'undefined' &&
+      navigator.clipboard &&
+      typeof navigator.clipboard.write === 'function' &&
+      typeof ClipboardItem !== 'undefined'
+    ) {
+      const blob = await canvasToPngBlob(canvas);
+      if (blob) {
+        await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]);
+        imageCopied = true;
+      }
+    }
+  } catch {
+    imageCopied = false;
+  }
+
+  const message = buildThermalLabelWhatsAppMessage(data, copies);
+  const waUrl = `https://wa.me/${COMPANY_WHATSAPP_E164}?text=${encodeURIComponent(message)}`;
+
+  const anchor = document.createElement('a');
+  anchor.href = waUrl;
+  anchor.target = '_blank';
+  anchor.rel = 'noopener noreferrer';
+  anchor.style.display = 'none';
+  document.body.appendChild(anchor);
+  anchor.click();
+  document.body.removeChild(anchor);
+
+  return { ok: true, imageCopied };
+};
+
 /**
  * Descarga la etiqueta en PNG de alta resolución (300 DPI, 591x354 px).
  */

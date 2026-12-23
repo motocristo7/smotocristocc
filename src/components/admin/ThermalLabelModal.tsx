@@ -2,8 +2,8 @@ import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   Calendar,
-  Download,
   Layers,
+  MessageCircle,
   Printer,
   RotateCcw,
   SlidersHorizontal,
@@ -13,8 +13,8 @@ import {
 import { ProductVariant } from '../../types';
 import { formatProductVariantLabel } from '../../utils/productVariants';
 import {
+  COMPANY_WHATSAPP_DISPLAY,
   DEFAULT_THERMAL_LABEL_LAYOUT,
-  downloadThermalLabelPng,
   encodeCostToLetters,
   formatShortDateDDMMYY,
   getLocalTodayYmd,
@@ -25,6 +25,7 @@ import {
   renderThermalLabelToCanvas,
   resolveBarcodeEncoding,
   saveThermalLabelLayout,
+  sendThermalLabelToWhatsApp,
   ThermalLabelData,
   ThermalLabelLayoutConfig,
 } from '../../utils/thermalLabel';
@@ -141,6 +142,7 @@ export const ThermalLabelModal: React.FC<ThermalLabelModalProps> = ({
     loadThermalLabelLayout()
   );
   const [showSizeControls, setShowSizeControls] = useState<boolean>(true);
+  const [isSendingWhatsApp, setIsSendingWhatsApp] = useState(false);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -242,12 +244,23 @@ export const ThermalLabelModal: React.FC<ThermalLabelModalProps> = ({
 
   const parsedCopies = Math.max(1, Math.min(50, parseInt(copies, 10) || 1));
 
-  const handleDownload = () => {
-    const ok = downloadThermalLabelPng(effectiveLabelData);
-    if (ok) {
-      onToast?.(`Etiqueta PNG descargada (${LABEL_WIDTH_PX}×${LABEL_HEIGHT_PX} px · 300 DPI)`);
-    } else {
-      onToast?.('No se pudo generar la imagen PNG de la etiqueta.', 'error');
+  const handleSendWhatsApp = async () => {
+    setIsSendingWhatsApp(true);
+    try {
+      const result = await sendThermalLabelToWhatsApp(effectiveLabelData, parsedCopies);
+      if (!result.ok) {
+        onToast?.('No se pudo preparar la etiqueta para WhatsApp.', 'error');
+      } else if (result.imageCopied) {
+        onToast?.(
+          `Imagen copiada y abriendo WhatsApp (${COMPANY_WHATSAPP_DISPLAY}): pégala en el chat`
+        );
+      } else {
+        onToast?.(
+          `Abriendo WhatsApp de la empresa (${COMPANY_WHATSAPP_DISPLAY}) con los datos de la etiqueta`
+        );
+      }
+    } finally {
+      setIsSendingWhatsApp(false);
     }
   };
 
@@ -499,11 +512,17 @@ export const ThermalLabelModal: React.FC<ThermalLabelModalProps> = ({
           </button>
           <button
             type="button"
-            onClick={handleDownload}
-            className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-lg border border-indigo-200 bg-indigo-50 hover:bg-indigo-100 text-indigo-900 text-xs font-bold cursor-pointer transition-colors"
+            onClick={() => void handleSendWhatsApp()}
+            disabled={isSendingWhatsApp}
+            className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-lg border border-emerald-600 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white text-xs font-bold shadow-xs cursor-pointer transition-colors"
+            title={`Enviar etiqueta al WhatsApp de la empresa (${COMPANY_WHATSAPP_DISPLAY})`}
           >
-            <Download className="w-3.5 h-3.5 shrink-0" />
-            <span>Descargar PNG (300 DPI)</span>
+            <MessageCircle className="w-3.5 h-3.5 shrink-0" />
+            <span>
+              {isSendingWhatsApp
+                ? 'Abriendo…'
+                : `Enviar a WhatsApp (${COMPANY_WHATSAPP_DISPLAY})`}
+            </span>
           </button>
           <button
             type="button"

@@ -256,6 +256,12 @@ import {
   deriveDirectCollectionStatus,
 } from '../utils/technicianDirectCollection';
 import { getLocalTodayISO, getLocalTimeHHMM } from '../utils/taskNotifications';
+import {
+  parseHashToAdminView,
+  getHashForAdminView,
+  isAdminHashRoute,
+  buildUrlWithHash,
+} from '../utils/adminRoutes';
 import { safeSetStorageItem } from '../utils/safeStorage';
 import {
   getVenezuelaDateYMD,
@@ -1639,7 +1645,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       search.includes('admin=true') ||
       search.includes('admin=1') ||
       search.includes('vista=admin') ||
-      hash.includes('admin')
+      hash.includes('admin') ||
+      isAdminHashRoute(window.location.hash)
     ) {
       return false;
     }
@@ -1717,15 +1724,45 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return 'tienda';
   };
 
-  const canAccessView = (view: AppView): boolean => {
+  const canUserAccessView = (user: AppUser | null, view: AppView): boolean => {
     if (!view.startsWith('admin_')) return true;
-    if (isAdmin) return true;
-    if (isEmployee) {
+    if (!user) return false;
+    if (user.role === 'ADMIN') return true;
+    if (user.role === 'EMPLEADO' && user.active !== false) {
       if (view === 'admin_usuarios' || view === 'admin_rentabilidad') return false;
-      const mods = currentUser?.allowedModules || [];
+      const mods = user.allowedModules || [];
       return mods.includes(view as AdminModuleId);
     }
     return false;
+  };
+
+  const canAccessView = (view: AppView): boolean => canUserAccessView(currentUser, view);
+
+  const syncBrowserHashForView = (
+    view: AppView,
+    mode: 'push' | 'replace' = 'push',
+    basePath?: string
+  ) => {
+    if (typeof window === 'undefined') return;
+    const nextHash = getHashForAdminView(view);
+    const currentHash = window.location.hash || '';
+    const pathname = basePath !== undefined ? basePath : window.location.pathname;
+    const search = basePath !== undefined ? '' : window.location.search;
+    try {
+      if (nextHash) {
+        const targetUrl = buildUrlWithHash(nextHash, pathname, search);
+        const currentUrl = `${window.location.pathname}${window.location.search}${currentHash}`;
+        if (currentUrl.toLowerCase() === targetUrl.toLowerCase()) return;
+        if (mode === 'replace') {
+          window.history.replaceState(null, '', targetUrl);
+        } else {
+          window.history.pushState(null, '', targetUrl);
+        }
+      } else if (currentHash && isAdminHashRoute(currentHash)) {
+        const targetUrl = buildUrlWithHash(null, window.location.pathname, window.location.search);
+        window.history.replaceState(null, '', targetUrl);
+      }
+    } catch {}
   };
 
   const [isAuthModalOpen, setIsAuthModalOpen] = useState(false);
@@ -1743,6 +1780,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   // Ref for auto check-in hook wired after staffAttendance state is initialized
   const autoCheckInOnLoginRef = useRef<((user: AppUser) => void) | null>(null);
+  // Preserves a requested admin hash route (e.g. #pos) while awaiting login
+  const pendingAdminRouteRef = useRef<AppView | null>(
+    typeof window !== 'undefined' ? parseHashToAdminView(window.location.hash) : null
+  );
+  const didPromptHashAuthRef = useRef<boolean>(false);
 
   const applyAuthenticatedUser = (user: AppUser) => {
     const cleanUser: AppUser = {
@@ -1774,13 +1816,17 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     } catch {}
 
     if (cleanUser.role === 'ADMIN' || cleanUser.role === 'EMPLEADO') {
+      const requestedView =
+        pendingAdminRouteRef.current ||
+        (typeof window !== 'undefined' ? parseHashToAdminView(window.location.hash) : null);
+      pendingAdminRouteRef.current = null;
+      const nextView =
+        requestedView && canUserAccessView(cleanUser, requestedView)
+          ? requestedView
+          : getDefaultStaffView(cleanUser);
       setIsPublicClientMode(false);
-      _setCurrentView(getDefaultStaffView(cleanUser));
-      if (typeof window !== 'undefined') {
-        try {
-          window.history.pushState(null, '', '/admin');
-        } catch {}
-      }
+      _setCurrentView(nextView);
+      syncBrowserHashForView(nextView, 'push');
       if (cleanUser.role === 'EMPLEADO') {
         queueMicrotask(() => {
           autoCheckInOnLoginRef.current?.(cleanUser);
@@ -2144,18 +2190,31 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   const logout = () => {
+    pendingAdminRouteRef.current = null;
     setCurrentUser(null);
     try {
       localStorage.removeItem('servimotos_auth_user_v1');
     } catch {}
     setIsPublicClientMode(true);
     _setCurrentView('tienda');
+    if (typeof window !== 'undefined' && isAdminHashRoute(window.location.hash)) {
+      try {
+        window.history.replaceState(
+          null,
+          '',
+          buildUrlWithHash(null, window.location.pathname, window.location.search)
+        );
+      } catch {}
+    }
   };
 
   const initialPhone = getInitialTrackedPhone();
   const initialClientMode = getInitialPublicClientMode();
+  const initialIsStaff =
+    currentUser?.role === 'ADMIN' ||
+    (currentUser?.role === 'EMPLEADO' && currentUser?.active !== false);
   const [isPublicClientMode, _setIsPublicClientMode] = useState<boolean>(() => {
-    if (currentUser?.role === 'ADMIN') return initialClientMode;
+    if (initialIsStaff) return initialClientMode;
     return true; // Non-admin and guest always start in public client mode
   });
 
@@ -2165,19 +2224,28 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       const path = window.location.pathname.toLowerCase();
       const search = window.location.search.toLowerCase();
       const hash = window.location.hash.toLowerCase();
+      const hashAdminView = parseHashToAdminView(window.location.hash);
+
+      // Direct hash route to an admin module (loads immediately without passing through Resumen General)
+      if (hashAdminView && initialIsStaff) {
+        return canUserAccessView(currentUser, hashAdminView)
+          ? hashAdminView
+          : getDefaultStaffView(currentUser);
+      }
 
       // Explicit store routes or direct product links
       if (
-        path.includes('mercadomotocc') ||
-        path.includes('/tienda') ||
-        path.includes('/catalogo') ||
-        path.includes('/repuesto/') ||
-        path.includes('/producto/') ||
-        search.includes('mercadomotocc') ||
-        search.includes('tienda=mercadomotocc') ||
-        search.includes('repuesto=') ||
-        search.includes('producto=') ||
-        hash.includes('mercadomotocc')
+        !hashAdminView &&
+        (path.includes('mercadomotocc') ||
+          path.includes('/tienda') ||
+          path.includes('/catalogo') ||
+          path.includes('/repuesto/') ||
+          path.includes('/producto/') ||
+          search.includes('mercadomotocc') ||
+          search.includes('tienda=mercadomotocc') ||
+          search.includes('repuesto=') ||
+          search.includes('producto=') ||
+          hash.includes('mercadomotocc'))
       ) {
         return 'tienda';
       }
@@ -2186,9 +2254,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         return 'consulta_cliente';
       }
 
-      // If logged in as admin and explicitly on admin route
-      if (currentUser?.role === 'ADMIN' && (path.includes('admin') || !initialClientMode)) {
-        return 'admin_dashboard';
+      // If logged in as staff and explicitly on admin route
+      if (initialIsStaff && (path.includes('admin') || !initialClientMode)) {
+        return getDefaultStaffView(currentUser);
       }
 
       // Default for everyone else is public store
@@ -2260,6 +2328,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   const enterPublicStore = () => {
+    pendingAdminRouteRef.current = null;
     setIsPublicClientMode(true);
     _setCurrentView('tienda');
     if (typeof window !== 'undefined') {
@@ -2271,26 +2340,69 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   const enterAdminMode = () => {
+    const hashAdminView =
+      typeof window !== 'undefined' ? parseHashToAdminView(window.location.hash) : null;
     if (!isStaff) {
+      if (hashAdminView) {
+        pendingAdminRouteRef.current = hashAdminView;
+      }
       openAuthModal('login');
       return;
     }
+    const nextView =
+      hashAdminView && canUserAccessView(currentUser, hashAdminView)
+        ? hashAdminView
+        : getDefaultStaffView(currentUser);
     setIsPublicClientMode(false);
-    _setCurrentView(getDefaultStaffView(currentUser));
+    _setCurrentView(nextView);
     if (typeof window !== 'undefined') {
       window.scrollTo({ top: 0, behavior: 'instant' });
-      try {
-        window.history.pushState(null, '', '/admin');
-      } catch {}
+      syncBrowserHashForView(nextView, 'push');
     }
   };
 
-  // Sync popstate (browser Back/Forward)
+  // On initial mount: prompt login when unauthenticated user opens an admin hash directly,
+  // or normalize the browser URL hash to the active admin module slug for staff.
   useEffect(() => {
-    const handlePopState = () => {
+    if (typeof window === 'undefined' || didPromptHashAuthRef.current) return;
+    didPromptHashAuthRef.current = true;
+    const hashAdminView = parseHashToAdminView(window.location.hash);
+    if (hashAdminView && !isStaff) {
+      pendingAdminRouteRef.current = hashAdminView;
+      openAuthModal('login');
+      return;
+    }
+    if (isStaff && currentView.startsWith('admin_')) {
+      syncBrowserHashForView(currentView, 'replace');
+    }
+  }, []);
+
+  // Sync popstate & hashchange (browser Back/Forward, bookmarks, direct hash edits)
+  useEffect(() => {
+    const handleLocationSync = () => {
       const path = window.location.pathname.toLowerCase();
       const search = window.location.search.toLowerCase();
       const hash = window.location.hash.toLowerCase();
+      const hashAdminView = parseHashToAdminView(window.location.hash);
+
+      if (hashAdminView) {
+        if (isStaff) {
+          const nextView = canUserAccessView(currentUser, hashAdminView)
+            ? hashAdminView
+            : getDefaultStaffView(currentUser);
+          setIsPublicClientMode(false);
+          _setCurrentView(nextView);
+          if (nextView !== hashAdminView) {
+            syncBrowserHashForView(nextView, 'replace');
+          }
+          window.scrollTo({ top: 0, behavior: 'instant' });
+        } else {
+          pendingAdminRouteRef.current = hashAdminView;
+          openAuthModal('login');
+          _setCurrentView('tienda');
+        }
+        return;
+      }
 
       const isClientPath =
         path.includes('mercadomotocc') ||
@@ -2311,8 +2423,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         _setCurrentView('tienda');
       } else if (isAdminPath) {
         if (isStaff) {
+          const nextView = getDefaultStaffView(currentUser);
           setIsPublicClientMode(false);
-          _setCurrentView(getDefaultStaffView(currentUser));
+          _setCurrentView(nextView);
+          syncBrowserHashForView(nextView, 'replace');
         } else {
           openAuthModal('login');
           _setCurrentView('tienda');
@@ -2320,20 +2434,27 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       }
     };
 
-    window.addEventListener('popstate', handlePopState);
-    return () => window.removeEventListener('popstate', handlePopState);
+    window.addEventListener('popstate', handleLocationSync);
+    window.addEventListener('hashchange', handleLocationSync);
+    return () => {
+      window.removeEventListener('popstate', handleLocationSync);
+      window.removeEventListener('hashchange', handleLocationSync);
+    };
   }, [isStaff, currentUser]);
 
   const setCurrentView = (view: AppView) => {
     // Non-staff users cannot access admin views
     if (view.startsWith('admin_') && !isStaff) {
+      pendingAdminRouteRef.current = view;
       openAuthModal('login');
       return;
     }
 
     // Employees can only navigate to views authorized in their allowedModules
     if (view.startsWith('admin_') && !canAccessView(view)) {
-      _setCurrentView(getDefaultStaffView(currentUser));
+      const fallbackView = getDefaultStaffView(currentUser);
+      _setCurrentView(fallbackView);
+      syncBrowserHashForView(fallbackView, 'replace');
       return;
     }
 
@@ -2341,6 +2462,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       setIsPublicClientMode(false);
     }
     _setCurrentView(view);
+    syncBrowserHashForView(view, 'push');
     if (typeof window !== 'undefined') {
       window.scrollTo({ top: 0, behavior: 'instant' });
     }

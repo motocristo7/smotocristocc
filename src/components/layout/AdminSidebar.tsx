@@ -34,6 +34,7 @@ import {
 import { isSeatUpholsteryOrder } from '../../types';
 import { productHasWholesaleTiers } from '../../utils/wholesalePricing';
 import { formatTime12h } from '../../utils/staffAnalytics';
+import { getHashForAdminView } from '../../utils/adminRoutes';
 
 interface NavItem {
   view: AppView;
@@ -323,12 +324,19 @@ export const AdminSidebar: React.FC = () => {
           {visibleNavItems.map((item) => {
             const Icon = item.icon;
             const isActive = currentView === item.view;
+            const moduleHash = getHashForAdminView(item.view) || '#resumen';
 
             return (
-              <button
+              <a
                 key={item.view}
-                type="button"
-                onClick={() => handleNavClick(item.view)}
+                href={moduleHash}
+                onClick={(e) => {
+                  if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) {
+                    return;
+                  }
+                  e.preventDefault();
+                  handleNavClick(item.view);
+                }}
                 className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-xs font-semibold transition-all group cursor-pointer relative ${
                   isActive
                     ? 'bg-amber-500 text-slate-950 font-bold shadow-md shadow-amber-500/10'
@@ -358,7 +366,7 @@ export const AdminSidebar: React.FC = () => {
                     {item.badge}
                   </span>
                 )}
-              </button>
+              </a>
             );
           })}
 

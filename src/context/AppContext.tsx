@@ -37,6 +37,7 @@ import {
   DEFAULT_PRODUCTION_TIME_NOTE,
   getProductCategories,
   normalizeProductCategories,
+  sortProductCategoriesAlphabetically,
   DEFAULT_MOTORCYCLE_MODEL_CATEGORIES,
   Technician,
   ServiceCommission,
@@ -7038,7 +7039,7 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
       getProductCategories(p).forEach((c) => registerCategory(c, false));
     });
 
-    return result;
+    return sortProductCategoriesAlphabetically(result);
   }, [settings.customCategories, settings.hiddenDefaultCategories, products]);
 
   const addCategory = (categoryName: string): { added: boolean; category: ProductCategory } => {
@@ -7072,11 +7073,13 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
       const nextHidden = prevHidden.filter(
         (h) => h.trim().toLowerCase() !== formatted.toLowerCase()
       );
-      const nextCustom = matchedDefault
-        ? prevCustom
-        : prevCustom.some((c) => c.trim().toLowerCase() === formatted.toLowerCase())
+      const nextCustom = sortProductCategoriesAlphabetically(
+        matchedDefault
           ? prevCustom
-          : [...prevCustom, formatted];
+          : prevCustom.some((c) => c.trim().toLowerCase() === formatted.toLowerCase())
+            ? prevCustom
+            : [...prevCustom, formatted]
+      );
 
       const updated: BusinessSettings = {
         ...prev,
@@ -7140,10 +7143,11 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
       }
 
       const withoutOld = prevCustom.filter((c) => c.trim().toLowerCase() !== oldLower);
-      const nextCustom =
+      const nextCustom = sortProductCategoriesAlphabetically(
         isExactDefaultMatch || withoutOld.some((c) => c.trim().toLowerCase() === newLower)
           ? withoutOld
-          : [...withoutOld, finalNewName];
+          : [...withoutOld, finalNewName]
+      );
 
       const updated: BusinessSettings = {
         ...prev,

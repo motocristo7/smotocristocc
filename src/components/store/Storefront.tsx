@@ -6,6 +6,7 @@ import {
   ProductCategory,
   DEFAULT_PRODUCT_CATEGORIES,
   getProductCategories,
+  sortProductCategoriesAlphabetically,
   doesProductMatchCategory,
   productTracksInventory,
   DEFAULT_PRODUCTION_TIME_LABEL,
@@ -546,8 +547,10 @@ export const Storefront: React.FC<StorefrontProps> = ({ onOpenCart }) => {
 
   const categories: ProductCategory[] = useMemo(() => {
     const defaultSet = new Set<string>(DEFAULT_PRODUCT_CATEGORIES);
-    return allCategories.filter(
-      (cat) => defaultSet.has(cat) || onlineProducts.some((p) => doesProductMatchCategory(p, cat))
+    return sortProductCategoriesAlphabetically(
+      allCategories.filter(
+        (cat) => defaultSet.has(cat) || onlineProducts.some((p) => doesProductMatchCategory(p, cat))
+      )
     );
   }, [allCategories, onlineProducts]);
 

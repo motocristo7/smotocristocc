@@ -143,18 +143,30 @@ export type DefaultProductCategory =
   | 'Lubricantes';
 
 export const DEFAULT_PRODUCT_CATEGORIES: DefaultProductCategory[] = [
-  'Frenos',
-  'Motor',
-  'Transmisión',
-  'Suspensión',
-  'Eléctrico',
-  'Llantas',
-  'Tapicería',
   'Accesorios',
+  'Eléctrico',
+  'Frenos',
+  'Llantas',
   'Lubricantes',
+  'Motor',
+  'Suspensión',
+  'Tapicería',
+  'Transmisión',
 ];
 
 export type ProductCategory = DefaultProductCategory | (string & {});
+
+/**
+ * Sorts product categories strictly alphabetically (A–Z) using Spanish locale
+ * rules so accents, uppercase/lowercase, and numbers order naturally everywhere.
+ */
+export function sortProductCategoriesAlphabetically(
+  list: ReadonlyArray<string>
+): ProductCategory[] {
+  return [...list].sort((a, b) =>
+    a.trim().localeCompare(b.trim(), 'es', { sensitivity: 'base', numeric: true })
+  );
+}
 
 export function normalizeProductCategories(
   categoriesList?: Array<string | undefined | null>,

@@ -31,6 +31,17 @@ import {
 } from '../../utils/productVariants';
 import { formatUSD, formatBs, sanitizePhone } from '../../utils/whatsapp';
 import {
+  CatalogSortOption,
+  buildCatalogHash,
+  buildShareableCatalogUrl,
+  hasAnyCatalogFilter,
+  isCatalogHashRoute,
+  normalizeCatalogValue,
+  parseCatalogHash,
+  resolveCatalogOption,
+} from '../../utils/catalogRoutes';
+import { isAdminHashRoute } from '../../utils/adminRoutes';
+import {
   Search,
   ShoppingCart,
   Wrench,
@@ -110,13 +121,30 @@ export const Storefront: React.FC<StorefrontProps> = ({ onOpenCart }) => {
     isAdmin,
     addToCart,
     settings,
+    currentView,
     setCurrentView,
     onlineStoreBrand,
     publicStoreUrl,
   } = useApp();
-  const [searchTerm, setSearchTerm] = useState('');
-  const [selectedCategory, setSelectedCategory] = useState<string>('all');
-  const [selectedModelCategory, setSelectedModelCategory] = useState<string>('all');
+  const initialCatalogFilters = useMemo(
+    () => (typeof window !== 'undefined' ? parseCatalogHash(window.location.hash) : null),
+    []
+  );
+  const [searchTerm, setSearchTerm] = useState<string>(
+    () => initialCatalogFilters?.search || ''
+  );
+  const [selectedCategory, setSelectedCategory] = useState<string>(
+    () => initialCatalogFilters?.category || 'all'
+  );
+  const [selectedModelCategory, setSelectedModelCategory] = useState<string>(
+    () => initialCatalogFilters?.model || 'all'
+  );
+  const [selectedBrand, setSelectedBrand] = useState<string>(
+    () => initialCatalogFilters?.brand || 'all'
+  );
+  const [sortBy, setSortBy] = useState<CatalogSortOption>(
+    () => initialCatalogFilters?.sort || 'nombre'
+  );
   const [isAddingStoreModel, setIsAddingStoreModel] = useState(false);
   const [newStoreModelName, setNewStoreModelName] = useState('');
   const [selectedProduct, setSelectedProduct] = useState<Product | null>(null);
@@ -127,6 +155,7 @@ export const Storefront: React.FC<StorefrontProps> = ({ onOpenCart }) => {
   const [cardSelectedVariantIds, setCardSelectedVariantIds] = useState<Record<string, string>>({});
   const [copiedBank, setCopiedBank] = useState<string | null>(null);
   const [copiedStoreLink, setCopiedStoreLink] = useState(false);
+  const [copiedCatalogLink, setCopiedCatalogLink] = useState(false);
   const [copiedProductLinkId, setCopiedProductLinkId] = useState<string | null>(null);
   const [linkCopiedToast, setLinkCopiedToast] = useState<{
     productName: string;
@@ -136,14 +165,19 @@ export const Storefront: React.FC<StorefrontProps> = ({ onOpenCart }) => {
   const [cartToast, setCartToast] = useState<{ productName: string; qty?: number } | null>(null);
   const [isPendingAccountsOpen, setIsPendingAccountsOpen] = useState(false);
   const [modalOrderQty, setModalOrderQty] = useState<number>(1);
-  const [shoppingMode, setShoppingMode] = useState<'retail' | 'wholesale'>('retail');
-  const [onlyWholesaleProducts, setOnlyWholesaleProducts] = useState<boolean>(false);
+  const [shoppingMode, setShoppingMode] = useState<'retail' | 'wholesale'>(() =>
+    initialCatalogFilters?.wholesale ? 'wholesale' : 'retail'
+  );
+  const [onlyWholesaleProducts, setOnlyWholesaleProducts] = useState<boolean>(() =>
+    Boolean(initialCatalogFilters?.onlyWholesale)
+  );
   const [pendingUrlProductRef, setPendingUrlProductRef] = useState<string | null>(() =>
     extractProductRefFromLocation()
   );
   const defaultTitleRef = useRef<string>(
     typeof document !== 'undefined' ? document.title : ''
   );
+  const didScrollToFilteredCatalogRef = useRef<boolean>(false);
 
   const pickDefaultVariantId = (product: Product): string | null => {
     if (!productHasVariants(product)) return null;
@@ -441,6 +475,44 @@ export const Storefront: React.FC<StorefrontProps> = ({ onOpenCart }) => {
     setTimeout(() => setCopiedStoreLink(false), 2500);
   };
 
+  const handleCopyCatalogLink = async () => {
+    if (typeof window === 'undefined') return;
+    const shareUrl = buildShareableCatalogUrl(window.location.href, {
+      category: selectedCategory,
+      model: selectedModelCategory,
+      brand: selectedBrand,
+      search: searchTerm,
+      sort: sortBy,
+      wholesale: shoppingMode === 'wholesale',
+      onlyWholesale: onlyWholesaleProducts,
+    });
+    try {
+      await navigator.clipboard.writeText(shareUrl);
+    } catch {
+      const tempInput = document.createElement('textarea');
+      tempInput.value = shareUrl;
+      tempInput.setAttribute('readonly', '');
+      tempInput.style.position = 'absolute';
+      tempInput.style.left = '-9999px';
+      document.body.appendChild(tempInput);
+      tempInput.select();
+      try {
+        document.execCommand('copy');
+      } finally {
+        document.body.removeChild(tempInput);
+      }
+    }
+    setCopiedCatalogLink(true);
+    setLinkCopiedToast({
+      productName: hasActiveFilters ? 'Filtros del catálogo' : 'Catálogo completo',
+      url: shareUrl,
+    });
+    setTimeout(() => setCopiedCatalogLink(false), 2500);
+    setTimeout(() => {
+      setLinkCopiedToast((prev) => (prev?.url === shareUrl ? null : prev));
+    }, 3500);
+  };
+
   const handleBuyNow = (product: Product, qty = 1, variantId?: string) => {
     const safeQty = Math.max(1, Math.floor(qty));
     const availableVariants = productHasVariants(product)
@@ -479,6 +551,145 @@ export const Storefront: React.FC<StorefrontProps> = ({ onOpenCart }) => {
     );
   }, [allCategories, onlineProducts]);
 
+  // Unique brands present across online catalog products
+  const availableBrands = useMemo(() => {
+    const seen = new Map<string, string>();
+    for (const p of onlineProducts) {
+      const raw = (p.brand || '').trim();
+      if (!raw) continue;
+      const key = normalizeCatalogValue(raw);
+      if (key && !seen.has(key)) {
+        seen.set(key, raw);
+      }
+    }
+    return Array.from(seen.values()).sort((a, b) =>
+      a.localeCompare(b, 'es', { sensitivity: 'base', numeric: true })
+    );
+  }, [onlineProducts]);
+
+  // Normalize slug parameters from deep links once catalog options finish loading
+  useEffect(() => {
+    if (selectedCategory !== 'all' && categories.length > 0) {
+      const resolved = resolveCatalogOption(selectedCategory, categories);
+      if (resolved !== selectedCategory) setSelectedCategory(resolved);
+    }
+  }, [categories, selectedCategory]);
+
+  useEffect(() => {
+    if (selectedModelCategory !== 'all' && modelCategories.length > 0) {
+      const resolved = resolveCatalogOption(selectedModelCategory, modelCategories);
+      if (resolved !== selectedModelCategory) setSelectedModelCategory(resolved);
+    }
+  }, [modelCategories, selectedModelCategory]);
+
+  useEffect(() => {
+    if (selectedBrand !== 'all' && availableBrands.length > 0) {
+      const resolved = resolveCatalogOption(selectedBrand, availableBrands);
+      if (resolved !== selectedBrand) setSelectedBrand(resolved);
+    }
+  }, [availableBrands, selectedBrand]);
+
+  // Sync active filters into the browser URL hash (#catalogo?categoria=...&marca=...&buscar=...)
+  useEffect(() => {
+    if (typeof window === 'undefined' || currentView !== 'tienda') return;
+    if (isAdminHashRoute(window.location.hash)) return;
+
+    const nextHash = buildCatalogHash({
+      category: selectedCategory,
+      model: selectedModelCategory,
+      brand: selectedBrand,
+      search: searchTerm,
+      sort: sortBy,
+      wholesale: shoppingMode === 'wholesale',
+      onlyWholesale: onlyWholesaleProducts,
+    });
+    const currentHash = window.location.hash || '';
+    if (nextHash === currentHash) return;
+    // Keep bare #catalogo if user clicked "Explorar Catálogo Online" without filters
+    if (!nextHash && currentHash.toLowerCase() === '#catalogo') return;
+    // Never strip non-catalog hashes
+    if (!nextHash && currentHash && !isCatalogHashRoute(currentHash)) return;
+
+    try {
+      const nextUrl = `${window.location.pathname}${window.location.search}${nextHash}`;
+      window.history.replaceState(null, '', nextUrl);
+    } catch {
+      // Ignore history restrictions in sandboxed environments
+    }
+  }, [
+    currentView,
+    selectedCategory,
+    selectedModelCategory,
+    selectedBrand,
+    searchTerm,
+    sortBy,
+    shoppingMode,
+    onlyWholesaleProducts,
+  ]);
+
+  // React to manual hash edits or browser Back/Forward on #catalogo?... URLs
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const syncFromHash = () => {
+      const parsed = parseCatalogHash(window.location.hash);
+      if (!parsed) return;
+      setSelectedCategory(resolveCatalogOption(parsed.category, categories));
+      setSelectedModelCategory(resolveCatalogOption(parsed.model, modelCategories));
+      setSelectedBrand(resolveCatalogOption(parsed.brand, availableBrands));
+      setSearchTerm(parsed.search);
+      setSortBy(parsed.sort);
+      setShoppingMode(parsed.wholesale ? 'wholesale' : 'retail');
+      setOnlyWholesaleProducts(parsed.onlyWholesale);
+    };
+    window.addEventListener('hashchange', syncFromHash);
+    window.addEventListener('popstate', syncFromHash);
+    return () => {
+      window.removeEventListener('hashchange', syncFromHash);
+      window.removeEventListener('popstate', syncFromHash);
+    };
+  }, [categories, modelCategories, availableBrands]);
+
+  // Scroll smoothly to catalog grid when opening a filtered #catalogo?... link directly
+  useEffect(() => {
+    if (
+      didScrollToFilteredCatalogRef.current ||
+      typeof window === 'undefined' ||
+      !initialCatalogFilters ||
+      !hasAnyCatalogFilter(initialCatalogFilters)
+    ) {
+      return;
+    }
+    didScrollToFilteredCatalogRef.current = true;
+    const timer = window.setTimeout(() => {
+      document.getElementById('catalogo')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }, 150);
+    return () => window.clearTimeout(timer);
+  }, [initialCatalogFilters]);
+
+  const availableBrandSet = useMemo(
+    () => new Set(availableBrands.map((b) => normalizeCatalogValue(b))),
+    [availableBrands]
+  );
+
+  const doesProductMatchBrand = (product: Product, brandFilter: string): boolean => {
+    const target = normalizeCatalogValue(brandFilter);
+    if (!target || target === 'all') return true;
+    const prodBrand = normalizeCatalogValue(product.brand || '');
+    if (availableBrandSet.has(target)) {
+      return prodBrand === target;
+    }
+    // Deep-link fallback (e.g. #catalogo?marca=bera when "Bera" is in modelCategories or compatibility)
+    if (prodBrand.includes(target)) return true;
+    if (
+      Array.isArray(product.modelCategories) &&
+      product.modelCategories.some((m) => normalizeCatalogValue(m).includes(target))
+    ) {
+      return true;
+    }
+    if (normalizeCatalogValue(product.compatibility || '').includes(target)) return true;
+    return normalizeCatalogValue(product.name || '').includes(target);
+  };
+
   // Products filtered only by selected model (used for live part-category counts)
   const productsByModel = useMemo(() => {
     if (selectedModelCategory === 'all') return onlineProducts;
@@ -506,47 +717,88 @@ export const Storefront: React.FC<StorefrontProps> = ({ onOpenCart }) => {
         return false;
       }
 
+      if (selectedBrand !== 'all' && !doesProductMatchBrand(product, selectedBrand)) {
+        return false;
+      }
+
       if (shoppingMode === 'wholesale' && onlyWholesaleProducts) {
         if (!productHasWholesaleTiers(product)) return false;
       }
 
       if (searchTerm.trim()) {
-        const query = searchTerm.toLowerCase();
+        const query = normalizeCatalogValue(searchTerm);
         const catMatch = getProductCategories(product).some((c) =>
-          c.toLowerCase().includes(query)
+          normalizeCatalogValue(c).includes(query)
         );
         const modelMatch = Array.isArray(product.modelCategories)
-          ? product.modelCategories.some((m) => m.toLowerCase().includes(query))
+          ? product.modelCategories.some((m) => normalizeCatalogValue(m).includes(query))
           : false;
         return (
-          product.name.toLowerCase().includes(query) ||
-          (product.description && product.description.toLowerCase().includes(query)) ||
-          product.sku.toLowerCase().includes(query) ||
-          product.brand.toLowerCase().includes(query) ||
-          product.compatibility.toLowerCase().includes(query) ||
+          normalizeCatalogValue(product.name).includes(query) ||
+          (product.description && normalizeCatalogValue(product.description).includes(query)) ||
+          normalizeCatalogValue(product.sku).includes(query) ||
+          normalizeCatalogValue(product.brand).includes(query) ||
+          normalizeCatalogValue(product.compatibility).includes(query) ||
           catMatch ||
           modelMatch ||
-          doesProductVariantMatchQuery(product, query, true)
+          doesProductVariantMatchQuery(product, searchTerm.toLowerCase(), true)
         );
       }
 
       return true;
     });
 
-    return [...filtered].sort((a, b) =>
-      a.name.trim().localeCompare(b.name.trim(), 'es', { sensitivity: 'base', numeric: true })
-    );
+    const getComparablePrice = (p: Product): number => {
+      if (productHasVariants(p)) {
+        return getProductVariantPriceRange(p, true).minSaleUSD;
+      }
+      return Math.max(0, Number(p.salePrice) || 0);
+    };
+
+    return [...filtered].sort((a, b) => {
+      if (sortBy === 'precio_asc') {
+        const diff = getComparablePrice(a) - getComparablePrice(b);
+        if (Math.abs(diff) > 0.0001) return diff;
+      } else if (sortBy === 'precio_desc') {
+        const diff = getComparablePrice(b) - getComparablePrice(a);
+        if (Math.abs(diff) > 0.0001) return diff;
+      }
+      return a.name.trim().localeCompare(b.name.trim(), 'es', {
+        sensitivity: 'base',
+        numeric: true,
+      });
+    });
   }, [
     onlineProducts,
     selectedCategory,
     selectedModelCategory,
+    selectedBrand,
+    availableBrandSet,
     searchTerm,
+    sortBy,
     shoppingMode,
     onlyWholesaleProducts,
   ]);
 
-  const hasActiveFilters =
-    selectedCategory !== 'all' || selectedModelCategory !== 'all' || Boolean(searchTerm.trim());
+  const hasActiveFilters = hasAnyCatalogFilter({
+    category: selectedCategory,
+    model: selectedModelCategory,
+    brand: selectedBrand,
+    search: searchTerm,
+    sort: sortBy,
+    wholesale: shoppingMode === 'wholesale',
+    onlyWholesale: onlyWholesaleProducts,
+  });
+
+  const clearAllCatalogFilters = () => {
+    setSelectedCategory('all');
+    setSelectedModelCategory('all');
+    setSelectedBrand('all');
+    setSearchTerm('');
+    setSortBy('nombre');
+    setShoppingMode('retail');
+    setOnlyWholesaleProducts(false);
+  };
 
   const wholesaleProductsCount = useMemo(
     () => onlineProducts.filter((p) => productHasWholesaleTiers(p)).length,
@@ -1077,6 +1329,16 @@ export const Storefront: React.FC<StorefrontProps> = ({ onOpenCart }) => {
                     <X className="w-3 h-3" />
                   </button>
                 )}
+                {selectedBrand !== 'all' && (
+                  <button
+                    type="button"
+                    onClick={() => setSelectedBrand('all')}
+                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-sky-700 text-white text-[11px] font-semibold cursor-pointer hover:bg-sky-600"
+                  >
+                    <span>Marca: {selectedBrand}</span>
+                    <X className="w-3 h-3" />
+                  </button>
+                )}
                 {selectedModelCategory !== 'all' && (
                   <button
                     type="button"
@@ -1097,24 +1359,69 @@ export const Storefront: React.FC<StorefrontProps> = ({ onOpenCart }) => {
                     <X className="w-3 h-3" />
                   </button>
                 )}
+                {sortBy !== 'nombre' && (
+                  <button
+                    type="button"
+                    onClick={() => setSortBy('nombre')}
+                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-slate-100 border border-slate-300 text-slate-700 text-[11px] font-semibold cursor-pointer hover:bg-slate-200"
+                  >
+                    <span>
+                      Orden: {sortBy === 'precio_asc' ? 'Menor precio' : 'Mayor precio'}
+                    </span>
+                    <X className="w-3 h-3" />
+                  </button>
+                )}
+                {shoppingMode === 'wholesale' && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShoppingMode('retail');
+                      setOnlyWholesaleProducts(false);
+                    }}
+                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-600 text-white text-[11px] font-semibold cursor-pointer hover:bg-emerald-500"
+                  >
+                    <span>Al Mayor</span>
+                    <X className="w-3 h-3" />
+                  </button>
+                )}
               </div>
-              <button
-                type="button"
-                onClick={() => {
-                  setSelectedCategory('all');
-                  setSelectedModelCategory('all');
-                  setSearchTerm('');
-                }}
-                className="text-[11px] font-bold text-rose-600 hover:text-rose-700 cursor-pointer"
-              >
-                Limpiar filtros
-              </button>
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => void handleCopyCatalogLink()}
+                  className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md border text-[11px] font-bold transition-colors cursor-pointer ${
+                    copiedCatalogLink
+                      ? 'bg-emerald-50 border-emerald-300 text-emerald-800'
+                      : 'bg-slate-50 border-slate-300 text-slate-700 hover:bg-amber-50 hover:border-amber-400 hover:text-amber-950'
+                  }`}
+                  title="Copiar enlace con estos filtros activos para compartir por WhatsApp"
+                >
+                  {copiedCatalogLink ? (
+                    <>
+                      <Check className="w-3 h-3 text-emerald-600" />
+                      <span>¡Copiado!</span>
+                    </>
+                  ) : (
+                    <>
+                      <Link2 className="w-3 h-3" />
+                      <span>Copiar enlace</span>
+                    </>
+                  )}
+                </button>
+                <button
+                  type="button"
+                  onClick={clearAllCatalogFilters}
+                  className="text-[11px] font-bold text-rose-600 hover:text-rose-700 cursor-pointer"
+                >
+                  Limpiar filtros
+                </button>
+              </div>
             </div>
           )}
         </div>
 
         {/* Section Header */}
-        <div className="flex flex-col sm:flex-row sm:items-baseline justify-between gap-2 mb-4">
+        <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-3 mb-4">
           <div>
             <h2 className="text-lg sm:text-2xl font-bold font-display text-slate-900">
               {selectedModelCategory !== 'all'
@@ -1124,18 +1431,82 @@ export const Storefront: React.FC<StorefrontProps> = ({ onOpenCart }) => {
             <p className="text-xs text-slate-500 mt-0.5 tabular-nums">
               Mostrando {filteredProducts.length} repuestos
               {selectedCategory !== 'all' ? ` en ${selectedCategory}` : ''}
+              {selectedBrand !== 'all' ? ` · Marca ${selectedBrand}` : ''}
               {selectedModelCategory !== 'all' ? ` · Modelo ${selectedModelCategory}` : ''} con precio en $ USD y equivalente en Bs. según tasa oficial BCV
             </p>
           </div>
 
-          <button
-            type="button"
-            onClick={() => onOpenCart('cart')}
-            className="text-xs font-semibold text-amber-600 hover:text-amber-700 flex items-center gap-1 cursor-pointer whitespace-nowrap shrink-0 self-start sm:self-auto"
-          >
-            <span>Ver Carrito</span>
-            <ChevronRight className="w-3.5 h-3.5" />
-          </button>
+          <div className="flex flex-wrap items-center gap-2 shrink-0 self-start lg:self-auto">
+            {availableBrands.length > 0 && (
+              <select
+                value={
+                  selectedBrand !== 'all' &&
+                  availableBrands.some(
+                    (b) => normalizeCatalogValue(b) === normalizeCatalogValue(selectedBrand)
+                  )
+                    ? resolveCatalogOption(selectedBrand, availableBrands)
+                    : selectedBrand
+                }
+                onChange={(e) => setSelectedBrand(e.target.value)}
+                aria-label="Filtrar por marca"
+                className="h-8 px-2.5 rounded-lg border border-slate-300 bg-white text-xs font-semibold text-slate-700 focus:outline-hidden focus:border-amber-500 cursor-pointer"
+              >
+                <option value="all">Todas las marcas</option>
+                {selectedBrand !== 'all' &&
+                  !availableBrands.some(
+                    (b) => normalizeCatalogValue(b) === normalizeCatalogValue(selectedBrand)
+                  ) && <option value={selectedBrand}>{selectedBrand}</option>}
+                {availableBrands.map((brand) => (
+                  <option key={brand} value={brand}>
+                    {brand}
+                  </option>
+                ))}
+              </select>
+            )}
+
+            <select
+              value={sortBy}
+              onChange={(e) => setSortBy(e.target.value as CatalogSortOption)}
+              aria-label="Ordenar productos"
+              className="h-8 px-2.5 rounded-lg border border-slate-300 bg-white text-xs font-semibold text-slate-700 focus:outline-hidden focus:border-amber-500 cursor-pointer"
+            >
+              <option value="nombre">Ordenar: A–Z</option>
+              <option value="precio_asc">Precio: menor a mayor</option>
+              <option value="precio_desc">Precio: mayor a menor</option>
+            </select>
+
+            <button
+              type="button"
+              onClick={() => void handleCopyCatalogLink()}
+              className={`h-8 inline-flex items-center gap-1.5 px-2.5 rounded-lg border text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+                copiedCatalogLink
+                  ? 'bg-emerald-50 border-emerald-300 text-emerald-800'
+                  : 'bg-white border-slate-300 text-slate-700 hover:bg-amber-50 hover:border-amber-400 hover:text-amber-950'
+              }`}
+              title="Copiar enlace directo del catálogo actual para WhatsApp"
+            >
+              {copiedCatalogLink ? (
+                <>
+                  <Check className="w-3.5 h-3.5 text-emerald-600" />
+                  <span>¡Enlace copiado!</span>
+                </>
+              ) : (
+                <>
+                  <Link2 className="w-3.5 h-3.5" />
+                  <span>Copiar enlace</span>
+                </>
+              )}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => onOpenCart('cart')}
+              className="text-xs font-semibold text-amber-600 hover:text-amber-700 flex items-center gap-1 cursor-pointer whitespace-nowrap shrink-0 pl-1"
+            >
+              <span>Ver Carrito</span>
+              <ChevronRight className="w-3.5 h-3.5" />
+            </button>
+          </div>
         </div>
 
         {/* Product Grid */}
@@ -1149,14 +1520,11 @@ export const Storefront: React.FC<StorefrontProps> = ({ onOpenCart }) => {
               No hay productos con stock disponible para los filtros seleccionados
               {selectedModelCategory !== 'all' ? ` (Modelo: ${selectedModelCategory})` : ''}
               {selectedCategory !== 'all' ? ` (Categoría: ${selectedCategory})` : ''}
+              {selectedBrand !== 'all' ? ` (Marca: ${selectedBrand})` : ''}
               {searchTerm.trim() ? ` o la búsqueda "${searchTerm}"` : ''}.
             </p>
             <button
-              onClick={() => {
-                setSearchTerm('');
-                setSelectedCategory('all');
-                setSelectedModelCategory('all');
-              }}
+              onClick={clearAllCatalogFilters}
               className="mt-4 px-4 py-2 bg-slate-900 text-white text-xs font-semibold rounded-lg hover:bg-slate-800 transition-colors cursor-pointer"
             >
               Restablecer filtros

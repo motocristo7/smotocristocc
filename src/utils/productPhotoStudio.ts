@@ -20,20 +20,26 @@ export const STUDIO_CONTENT_MAX_SIZE = Math.round(
 
 export type StudioOutputFormat = 'image/webp' | 'image/jpeg';
 
+export type StudioMaterialPresetId = 'metal_holes' | 'dark_rubber' | 'light_plastic';
+
 export interface StudioProcessingOptions {
   /** Remove background automatically so the spare part rests on pure #FFFFFF. */
   removeBackground: boolean;
-  /** Sensitivity from 10 (strict) to 85 (aggressive). Default 38. */
+  /** Sensitivity from 10 (strict) to 85 (aggressive). Default 36. */
   bgTolerance: number;
-  /** Also clear enclosed background holes (sprockets, brake discs, bearings, rings). */
+  /** Clear true enclosed background holes (sprockets, brake discs, brackets, rings) while keeping chrome glints. */
   removeInteriorHoles: boolean;
+  /** Edge barrier precision (20..95) using Sobel gradients to protect thin metal edges and teeth. */
+  edgePrecision: number;
+  /** Color-unmixing halo reduction strength (0..100) to eliminate gray/tinted rims on #FFFFFF. */
+  haloReduction: number;
   /** Soften contour edges and strip background color halos. */
   featherEdges: boolean;
   /** Apply gentle foreground-only auto-levels brightness/contrast optimization. */
   autoEnhance: boolean;
-  /** Manual brightness shift (-40 to +40). Default 0. */
+  /** Manual brightness shift (-40 to +40). Default 4. */
   brightness: number;
-  /** Manual contrast shift (-40 to +50). Default 6. */
+  /** Manual contrast shift (-40 to +50). Default 10. */
   contrast: number;
   /** Margin ratio on each side inside the 1000×1000 canvas. Default 0.1 (10%). */
   marginRatio?: number;
@@ -41,14 +47,74 @@ export interface StudioProcessingOptions {
 
 export const DEFAULT_STUDIO_OPTIONS: StudioProcessingOptions = {
   removeBackground: true,
-  bgTolerance: 38,
-  removeInteriorHoles: false,
+  bgTolerance: 36,
+  removeInteriorHoles: true,
+  edgePrecision: 68,
+  haloReduction: 80,
   featherEdges: true,
   autoEnhance: true,
   brightness: 4,
-  contrast: 8,
+  contrast: 10,
   marginRatio: STUDIO_MARGIN_RATIO,
 };
+
+export interface StudioMaterialPreset {
+  id: StudioMaterialPresetId;
+  label: string;
+  description: string;
+  options: Partial<StudioProcessingOptions>;
+}
+
+export const STUDIO_MATERIAL_PRESETS: StudioMaterialPreset[] = [
+  {
+    id: 'metal_holes',
+    label: 'Metálicas / Huecos',
+    description: 'Coronas, discos, soportes y piezas con perforaciones',
+    options: {
+      removeBackground: true,
+      bgTolerance: 36,
+      removeInteriorHoles: true,
+      edgePrecision: 68,
+      haloReduction: 80,
+      featherEdges: true,
+      autoEnhance: true,
+      brightness: 4,
+      contrast: 10,
+    },
+  },
+  {
+    id: 'dark_rubber',
+    label: 'Oscuras / Caucho',
+    description: 'Cauchos, gomas, forros y piezas negras sin halo gris',
+    options: {
+      removeBackground: true,
+      bgTolerance: 42,
+      removeInteriorHoles: true,
+      edgePrecision: 58,
+      haloReduction: 88,
+      featherEdges: true,
+      autoEnhance: true,
+      brightness: 6,
+      contrast: 12,
+    },
+  },
+  {
+    id: 'light_plastic',
+    label: 'Claras / Plástico',
+    description: 'Tapas blancas, plateadas o empaques claros',
+    options: {
+      removeBackground: true,
+      bgTolerance: 24,
+      removeInteriorHoles: false,
+      edgePrecision: 82,
+      haloReduction: 65,
+      featherEdges: true,
+      autoEnhance: true,
+      brightness: 2,
+      contrast: 6,
+    },
+  },
+];
 
 export interface ForegroundBounds {
   minX: number;
@@ -76,6 +142,7 @@ export interface StudioRenderResult {
   height: number;
   bounds: ForegroundBounds;
   bgRemovedPercent: number;
+  holesCleanedCount: number;
   fallbackUsed: boolean;
   processingMs: number;
 }
@@ -98,12 +165,14 @@ export interface BackgroundCluster {
 }
 
 export interface BackgroundRemovalResult {
-  /** RGBA byte array with removed background pixels set to alpha=0 (or feathered). */
+  /** RGBA byte array with removed background pixels set to alpha=0 (or feathered/unmixed). */
   rgba: Uint8ClampedArray;
   /** Binary foreground mask (1 = foreground, 0 = background). */
   fgMask: Uint8Array;
   /** Total pixels classified as background (mask=0). */
   removedPixels: number;
+  /** Number of true enclosed background holes cleaned (sprockets, discs, brackets). */
+  holesCleanedCount: number;
   /** Total pixels in the image. */
   totalPixels: number;
   /** Prototypes discovered from image borders. */
@@ -316,8 +385,13 @@ function minDistanceToPrototypes(
 }
 
 /**
- * Removes background from raw RGBA pixels using border-connected flood-fill with
- * local gradient gating, optional enclosed-hole cleanup, speck removal, and feathering.
+ * Removes background from raw RGBA pixels using:
+ *  - Border-clustered CIELAB background modeling
+ *  - Sobel edge-magnitude barrier (protects thin sprocket teeth, brackets & bright metal rims)
+ *  - Gradient-aware edge-connected flood-fill
+ *  - Connected-component uniform enclosed-hole cleanup (punches true holes while keeping chrome glints)
+ *  - Dust/speck removal
+ *  - Two-ring RGB foreground-color unmixing & anti-aliasing (eliminates gray/tinted halos on #FFFFFF)
  */
 export function removeBackgroundFromRgba(
   srcRgba: Uint8ClampedArray,
@@ -326,7 +400,10 @@ export function removeBackgroundFromRgba(
   options: Pick<
     StudioProcessingOptions,
     'bgTolerance' | 'removeInteriorHoles' | 'featherEdges'
-  >
+  > & {
+    edgePrecision?: number;
+    haloReduction?: number;
+  }
 ): BackgroundRemovalResult {
   const totalPixels = width * height;
   const rgba = new Uint8ClampedArray(srcRgba);
@@ -334,7 +411,14 @@ export function removeBackgroundFromRgba(
   fgMask.fill(1);
 
   if (totalPixels === 0) {
-    return { rgba, fgMask, removedPixels: 0, totalPixels: 0, prototypes: [] };
+    return {
+      rgba,
+      fgMask,
+      removedPixels: 0,
+      holesCleanedCount: 0,
+      totalPixels: 0,
+      prototypes: [],
+    };
   }
 
   // Precompute CIELAB buffers for fast neighbor + prototype comparisons
@@ -349,14 +433,57 @@ export function removeBackgroundFromRgba(
     bBuf[i] = b;
   }
 
+  // Precompute Sobel gradient magnitude on luminance + scaled chroma for sharp metallic edge barriers
+  const gradBuf = new Float32Array(totalPixels);
+  for (let y = 1; y < height - 1; y++) {
+    const row = y * width;
+    for (let x = 1; x < width - 1; x++) {
+      const idx = row + x;
+      const gxl =
+        -lBuf[idx - width - 1] +
+        lBuf[idx - width + 1] -
+        2 * lBuf[idx - 1] +
+        2 * lBuf[idx + 1] -
+        lBuf[idx + width - 1] +
+        lBuf[idx + width + 1];
+      const gyl =
+        -lBuf[idx - width - 1] -
+        2 * lBuf[idx - width] -
+        lBuf[idx - width + 1] +
+        lBuf[idx + width - 1] +
+        2 * lBuf[idx + width] +
+        lBuf[idx + width + 1];
+      const gxa = aBuf[idx + 1] - aBuf[idx - 1];
+      const gya = aBuf[idx + width] - aBuf[idx - width];
+      const gxb = bBuf[idx + 1] - bBuf[idx - 1];
+      const gyb = bBuf[idx + width] - bBuf[idx - width];
+      // Normalize Sobel 3x3 factor (~1/4) + chroma edge weight
+      const lMag = Math.sqrt(gxl * gxl + gyl * gyl) * 0.25;
+      const cMag = Math.sqrt(gxa * gxa + gya * gya + gxb * gxb + gyb * gyb) * 1.1;
+      gradBuf[idx] = lMag + cMag;
+    }
+  }
+
   const prototypes = sampleBackgroundPrototypes(rgba, width, height);
   if (prototypes.length === 0) {
-    return { rgba, fgMask, removedPixels: 0, totalPixels, prototypes: [] };
+    return {
+      rgba,
+      fgMask,
+      removedPixels: 0,
+      holesCleanedCount: 0,
+      totalPixels,
+      prototypes: [],
+    };
   }
+
+  const edgePrecision = Math.max(20, Math.min(95, options.edgePrecision ?? 68));
+  const haloReduction = Math.max(0, Math.min(100, options.haloReduction ?? 80)) / 100;
 
   const baseThreshold = toleranceToDeltaE(options.bgTolerance);
   // Strict local edge jump prevents leaking across crisp white/silver object edges
-  const localEdgeThreshold = Math.max(7, baseThreshold * 0.52);
+  const localEdgeThreshold = Math.max(6, baseThreshold * (0.72 - edgePrecision * 0.004));
+  // Sobel edge barrier strength (higher edgePrecision -> lower barrier threshold -> sharper stop on metal teeth)
+  const edgeBarrier = Math.max(7.5, 29 - edgePrecision * 0.22);
   // Seeds along borders are checked with slightly looser margin to catch soft corners
   const seedThreshold = baseThreshold * 1.15;
 
@@ -408,9 +535,13 @@ export function removeBackgroundFromRgba(
     if (dist > baseThreshold * 1.08) return;
 
     const localJump = deltaE(lBuf[curIdx], aBuf[curIdx], bBuf[curIdx], nl, na, nb);
-    // Allow pixel into background if it's either clearly very close to a background
-    // prototype OR transitions smoothly from an already-confirmed background pixel.
-    if (dist <= baseThreshold * 0.62 || localJump <= localEdgeThreshold) {
+    const onStrongEdge = gradBuf[nIdx] >= edgeBarrier;
+
+    // Never cross a sharp metallic edge unless the pixel itself matches the background
+    // prototype extremely closely (avoids eating into steel teeth or chrome faces).
+    if (onStrongEdge && dist > baseThreshold * 0.42) return;
+
+    if (dist <= baseThreshold * 0.56 || (localJump <= localEdgeThreshold && !onStrongEdge)) {
       isBg[nIdx] = 1;
       queue[tail++] = nIdx;
     }
@@ -428,20 +559,119 @@ export function removeBackgroundFromRgba(
     if (y < height - 1) checkNeighbor(idx, idx + width);
   }
 
-  // Optional pass: clear enclosed background holes (e.g. center hole of a sprocket,
-  // bearing, brake disc, or gasket) matching the dominant border prototype tightly.
+  // Smart enclosed-hole detection for sprockets, brake discs, brackets, bearings & rings.
+  // Evaluates each enclosed background-like region as a connected component:
+  // real holes show the flat tabletop/wall color (low internal variance + close chroma/L match),
+  // whereas metallic specular highlights & labels have strong variance or brightness shifts.
+  let holesCleanedCount = 0;
   if (options.removeInteriorHoles && prototypes.length > 0) {
-    const holeThreshold = baseThreshold * 0.72;
-    const primaryProtos = prototypes.slice(0, 2);
+    const holeDistThreshold = Math.min(14, Math.max(7, baseThreshold * 0.62));
+    const maxHoleBrighterL = 5.0; // Reject bright chrome/specular glints above background luminance
+    const holeProtoLimit = Math.min(3, prototypes.length);
+    const primaryProtos = prototypes.slice(0, holeProtoLimit);
+    const candidateMask = new Uint8Array(totalPixels);
+
     for (let i = 0; i < totalPixels; i++) {
       if (isBg[i]) continue;
       if (rgba[i * 4 + 3] < 24) {
         isBg[i] = 1;
         continue;
       }
-      const { dist } = minDistanceToPrototypes(lBuf[i], aBuf[i], bBuf[i], primaryProtos);
-      if (dist <= holeThreshold) {
-        isBg[i] = 1;
+      const { dist, cluster } = minDistanceToPrototypes(lBuf[i], aBuf[i], bBuf[i], primaryProtos);
+      const brighterL = lBuf[i] - cluster.l;
+      if (dist <= holeDistThreshold && brighterL <= maxHoleBrighterL + 1.5) {
+        candidateMask[i] = 1;
+      }
+    }
+
+    const minHoleArea = Math.max(8, Math.floor(totalPixels * 0.00012));
+    const maxHoleVarianceL = 11.5; // Flat background surface showing through a real hole
+    const holeVisited = new Uint8Array(totalPixels);
+    const holeStack: number[] = [];
+    const holePixels: number[] = [];
+
+    for (let i = 0; i < totalPixels; i++) {
+      if (!candidateMask[i] || holeVisited[i]) continue;
+      holeVisited[i] = 1;
+      holeStack.length = 0;
+      holePixels.length = 0;
+      holeStack.push(i);
+
+      let sumL = 0;
+      let sumL2 = 0;
+      let sumA = 0;
+      let sumB = 0;
+      let touchesBorder = false;
+      let coreMatches = 0;
+
+      while (holeStack.length > 0) {
+        const cur = holeStack.pop()!;
+        holePixels.push(cur);
+        const l = lBuf[cur];
+        const a = aBuf[cur];
+        const b = bBuf[cur];
+        sumL += l;
+        sumL2 += l * l;
+        sumA += a;
+        sumB += b;
+
+        const { dist, cluster } = minDistanceToPrototypes(l, a, b, primaryProtos);
+        if (dist <= holeDistThreshold * 0.78 && l - cluster.l <= maxHoleBrighterL) {
+          coreMatches++;
+        }
+
+        const x = cur % width;
+        const y = (cur - x) / width;
+        if (x === 0 || x === width - 1 || y === 0 || y === height - 1) {
+          touchesBorder = true;
+        }
+
+        if (x > 0 && candidateMask[cur - 1] && !holeVisited[cur - 1]) {
+          holeVisited[cur - 1] = 1;
+          holeStack.push(cur - 1);
+        }
+        if (x < width - 1 && candidateMask[cur + 1] && !holeVisited[cur + 1]) {
+          holeVisited[cur + 1] = 1;
+          holeStack.push(cur + 1);
+        }
+        if (y > 0 && candidateMask[cur - width] && !holeVisited[cur - width]) {
+          holeVisited[cur - width] = 1;
+          holeStack.push(cur - width);
+        }
+        if (y < height - 1 && candidateMask[cur + width] && !holeVisited[cur + width]) {
+          holeVisited[cur + width] = 1;
+          holeStack.push(cur + width);
+        }
+      }
+
+      const area = holePixels.length;
+      if (touchesBorder || area < minHoleArea) continue;
+
+      const meanL = sumL / area;
+      const meanA = sumA / area;
+      const meanB = sumB / area;
+      const varianceL = Math.max(0, sumL2 / area - meanL * meanL);
+      const stdDevL = Math.sqrt(varianceL);
+      const meanMatch = minDistanceToPrototypes(meanL, meanA, meanB, primaryProtos);
+      const meanBrighterL = meanL - meanMatch.cluster.l;
+
+      // Verify chroma (a, b) consistency and ensure the region isn't a brighter specular glint
+      const chromaDiff = Math.sqrt(
+        Math.pow(meanA - meanMatch.cluster.a, 2) +
+          Math.pow(meanB - meanMatch.cluster.b, 2)
+      );
+      const isTrueUniformHole =
+        meanMatch.dist <= holeDistThreshold * 0.88 &&
+        meanBrighterL <= maxHoleBrighterL &&
+        chromaDiff <= Math.max(6.5, holeDistThreshold * 0.45) &&
+        stdDevL <= maxHoleVarianceL &&
+        coreMatches >= area * 0.45;
+
+      if (isTrueUniformHole) {
+        for (let k = 0; k < area; k++) {
+          isBg[holePixels[k]] = 1;
+        }
+        holesCleanedCount++;
       }
     }
   }
@@ -453,7 +683,7 @@ export function removeBackgroundFromRgba(
 
   // Remove tiny isolated foreground specks (dust/crumbs) via connected components
   // so stray noise on the table doesn't distort bounding-box centering.
-  const minSpeckArea = Math.max(12, Math.floor(totalPixels * 0.0006));
+  const minSpeckArea = Math.max(12, Math.floor(totalPixels * 0.00055));
   const compVisited = new Uint8Array(totalPixels);
   const compStack: number[] = [];
   const compPixels: number[] = [];
@@ -499,7 +729,6 @@ export function removeBackgroundFromRgba(
         isBg[compPixels[k]] = 1;
       }
     } else if (area < totalPixels * 0.004) {
-      // Track small secondary fragments so we can discard isolated dust far from the part
       components.push({ area, pixels: compPixels.slice() });
     }
   }
@@ -516,24 +745,34 @@ export function removeBackgroundFromRgba(
     }
   }
 
-  // Apply transparency and optional soft contour feathering / color halo removal
-  let removedPixels = 0;
-  for (let i = 0; i < totalPixels; i++) {
-    if (!fgMask[i]) {
-      rgba[i * 4 + 3] = 0;
-      removedPixels++;
+  // Build solid interior indicator (foreground pixels NOT touching background)
+  // so anti-halo color unmixing pulls true metal/rubber colors from inside the part.
+  const isSolidInterior = new Uint8Array(totalPixels);
+  for (let y = 1; y < height - 1; y++) {
+    const row = y * width;
+    for (let x = 1; x < width - 1; x++) {
+      const idx = row + x;
+      if (
+        fgMask[idx] &&
+        fgMask[idx - 1] &&
+        fgMask[idx + 1] &&
+        fgMask[idx - width] &&
+        fgMask[idx + width]
+      ) {
+        isSolidInterior[idx] = 1;
+      }
     }
   }
 
-  if (options.featherEdges) {
-    const alphaCopy = new Uint8Array(totalPixels);
-    for (let i = 0; i < totalPixels; i++) alphaCopy[i] = rgba[i * 4 + 3];
-
+  // Trim weak single-pixel gray overhang fringes that cling to outer/hole contours
+  if (haloReduction > 0.25) {
+    const trimList: number[] = [];
+    const fringeDistLimit = baseThreshold * (0.95 + haloReduction * 0.25);
     for (let y = 1; y < height - 1; y++) {
       const row = y * width;
       for (let x = 1; x < width - 1; x++) {
         const idx = row + x;
-        if (!fgMask[idx]) continue;
+        if (!fgMask[idx] || isSolidInterior[idx]) continue;
 
         let bgNeighbors = 0;
         if (!fgMask[idx - 1]) bgNeighbors++;
@@ -545,30 +784,196 @@ export function removeBackgroundFromRgba(
         if (!fgMask[idx + width - 1]) bgNeighbors++;
         if (!fgMask[idx + width + 1]) bgNeighbors++;
 
-        if (bgNeighbors === 0) continue;
+        if (bgNeighbors >= 5) {
+          const { dist } = minDistanceToPrototypes(lBuf[idx], aBuf[idx], bBuf[idx], prototypes);
+          if (dist <= fringeDistLimit) {
+            trimList.push(idx);
+          }
+        }
+      }
+    }
+    for (let k = 0; k < trimList.length; k++) {
+      const idx = trimList[k];
+      fgMask[idx] = 0;
+      isBg[idx] = 1;
+    }
+  }
 
-        const { dist } = minDistanceToPrototypes(lBuf[idx], aBuf[idx], bBuf[idx], prototypes);
-        // Smooth edge alpha proportional to distance from background color & neighbor count
-        const closeness = Math.max(0, 1 - dist / Math.max(12, baseThreshold * 1.45));
-        const neighborFactor = bgNeighbors / 8;
-        const fade = Math.min(0.82, closeness * 0.65 + neighborFactor * 0.35);
+  // Apply transparency to background pixels
+  let removedPixels = 0;
+  for (let i = 0; i < totalPixels; i++) {
+    if (!fgMask[i]) {
+      rgba[i * 4 + 3] = 0;
+      removedPixels++;
+    }
+  }
+
+  // Anti-halo color unmixing + smooth contour alpha matting (removes gray/tabletop halos on #FFFFFF)
+  if (options.featherEdges || haloReduction > 0) {
+    const origCopy = new Uint8ClampedArray(rgba);
+
+    // Mark contour band: ring 1 (touches bg) and ring 2 (touches ring 1) for true 2-ring anti-halo unmixing
+    const isHaloRing = new Uint8Array(totalPixels);
+    for (let y = 1; y < height - 1; y++) {
+      const row = y * width;
+      for (let x = 1; x < width - 1; x++) {
+        const idx = row + x;
+        if (!fgMask[idx]) continue;
+        if (
+          !fgMask[idx - 1] ||
+          !fgMask[idx + 1] ||
+          !fgMask[idx - width] ||
+          !fgMask[idx + width] ||
+          !fgMask[idx - width - 1] ||
+          !fgMask[idx - width + 1] ||
+          !fgMask[idx + width - 1] ||
+          !fgMask[idx + width + 1]
+        ) {
+          isHaloRing[idx] = 1;
+        }
+      }
+    }
+    if (haloReduction > 0.25) {
+      for (let y = 1; y < height - 1; y++) {
+        const row = y * width;
+        for (let x = 1; x < width - 1; x++) {
+          const idx = row + x;
+          if (!fgMask[idx] || isHaloRing[idx]) continue;
+          if (
+            isHaloRing[idx - 1] === 1 ||
+            isHaloRing[idx + 1] === 1 ||
+            isHaloRing[idx - width] === 1 ||
+            isHaloRing[idx + width] === 1
+          ) {
+            isHaloRing[idx] = 2;
+          }
+        }
+      }
+    }
+
+    for (let y = 2; y < height - 2; y++) {
+      const row = y * width;
+      for (let x = 2; x < width - 2; x++) {
+        const idx = row + x;
+        const ring = isHaloRing[idx];
+        if (!fgMask[idx] || ring === 0) continue;
+
+        let bgNeighbors = 0;
+        if (!fgMask[idx - 1]) bgNeighbors++;
+        if (!fgMask[idx + 1]) bgNeighbors++;
+        if (!fgMask[idx - width]) bgNeighbors++;
+        if (!fgMask[idx + width]) bgNeighbors++;
+        if (!fgMask[idx - width - 1]) bgNeighbors++;
+        if (!fgMask[idx - width + 1]) bgNeighbors++;
+        if (!fgMask[idx + width - 1]) bgNeighbors++;
+        if (!fgMask[idx + width + 1]) bgNeighbors++;
+
         const o = idx * 4;
-        rgba[o + 3] = Math.round(alphaCopy[idx] * (1 - fade));
+        const pR = origCopy[o];
+        const pG = origCopy[o + 1];
+        const pB = origCopy[o + 2];
+        const { dist, cluster } = minDistanceToPrototypes(
+          lBuf[idx],
+          aBuf[idx],
+          bBuf[idx],
+          prototypes
+        );
 
-        // Mild neutral de-fringing so colored tabletops don't leave a tinted rim on #FFFFFF
-        const r = rgba[o];
-        const g = rgba[o + 1];
-        const b = rgba[o + 2];
-        const luma = 0.299 * r + 0.587 * g + 0.114 * b;
-        const desat = Math.min(0.45, neighborFactor * 0.5);
-        rgba[o] = Math.round(r + (luma - r) * desat);
-        rgba[o + 1] = Math.round(g + (luma - g) * desat);
-        rgba[o + 2] = Math.round(b + (luma - b) * desat);
+        // Average nearby deep interior foreground color in 7x7 window, preferring
+        // pixels completely outside the contour halo band.
+        let sumDeepR = 0;
+        let sumDeepG = 0;
+        let sumDeepB = 0;
+        let deepCount = 0;
+        let sumFgR = 0;
+        let sumFgG = 0;
+        let sumFgB = 0;
+        let fgCount = 0;
+        const minDeepDelta = Math.max(baseThreshold * 1.45, 32);
+        for (let dy = -3; dy <= 3; dy++) {
+          const ny = y + dy;
+          if (ny < 0 || ny >= height) continue;
+          const rOff = ny * width;
+          for (let dx = -3; dx <= 3; dx++) {
+            const nx = x + dx;
+            if (nx < 0 || nx >= width || (dx === 0 && dy === 0)) continue;
+            const nIdx = rOff + nx;
+            if (isSolidInterior[nIdx]) {
+              const no = nIdx * 4;
+              const nr = origCopy[no];
+              const ng = origCopy[no + 1];
+              const nb = origCopy[no + 2];
+              sumFgR += nr;
+              sumFgG += ng;
+              sumFgB += nb;
+              fgCount++;
+              const nDist = deltaE(lBuf[nIdx], aBuf[nIdx], bBuf[nIdx], cluster.l, cluster.a, cluster.b);
+              if (isHaloRing[nIdx] === 0 && nDist > minDeepDelta) {
+                sumDeepR += nr;
+                sumDeepG += ng;
+                sumDeepB += nb;
+                deepCount++;
+              }
+            }
+          }
+        }
+        if (deepCount > 0) {
+          sumFgR = sumDeepR;
+          sumFgG = sumDeepG;
+          sumFgB = sumDeepB;
+          fgCount = deepCount;
+        }
+
+        let estAlpha = 1;
+        if (fgCount > 0) {
+          const fgR = sumFgR / fgCount;
+          const fgG = sumFgG / fgCount;
+          const fgB = sumFgB / fgCount;
+
+          // Project observed edge pixel onto the Bg -> Fg line segment for true alpha estimate
+          const vR = fgR - cluster.r;
+          const vG = fgG - cluster.g;
+          const vB = fgB - cluster.bl;
+          const vLen2 = vR * vR + vG * vG + vB * vB;
+          if (vLen2 > 45) {
+            const wR = pR - cluster.r;
+            const wG = pG - cluster.g;
+            const wB = pB - cluster.bl;
+            const proj = (wR * vR + wG * vG + wB * vB) / vLen2;
+            estAlpha = Math.max(0.08, Math.min(1, proj));
+          }
+
+          // Decontaminate edge RGB by pulling away from background color toward true interior color
+          if (haloReduction > 0 && estAlpha < 0.98) {
+            const pull = Math.min(1, (1 - estAlpha * 0.25) * haloReduction * 1.15);
+            rgba[o] = Math.round(pR + (fgR - pR) * pull);
+            rgba[o + 1] = Math.round(pG + (fgG - pG) * pull);
+            rgba[o + 2] = Math.round(pB + (fgB - pB) * pull);
+          }
+        }
+
+        if (options.featherEdges) {
+          const closeness = Math.max(0, 1 - dist / Math.max(12, baseThreshold * 1.38));
+          const neighborFactor = bgNeighbors / 8;
+          const alphaFromDist = Math.max(0.1, 1 - Math.min(0.88, closeness * 0.72 + neighborFactor * 0.28));
+          const blendedAlpha =
+            fgCount > 0
+              ? Math.min(alphaFromDist, estAlpha * 0.85 + 0.15)
+              : alphaFromDist;
+          rgba[o + 3] = Math.round(origCopy[o + 3] * blendedAlpha);
+        }
       }
     }
   }
 
-  return { rgba, fgMask, removedPixels, totalPixels, prototypes };
+  return {
+    rgba,
+    fgMask,
+    removedPixels,
+    holesCleanedCount,
+    totalPixels,
+    prototypes,
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -812,12 +1217,15 @@ export function renderStudioPhotoCanvas(
   let processedRgba: Uint8ClampedArray;
   let fgMask: Uint8Array | null = null;
   let bgRemovedPercent = 0;
+  let holesCleanedCount = 0;
   let fallbackUsed = false;
 
   if (options.removeBackground) {
     const removal = removeBackgroundFromRgba(srcImageData.data, srcW, srcH, {
       bgTolerance: options.bgTolerance,
       removeInteriorHoles: options.removeInteriorHoles,
+      edgePrecision: options.edgePrecision,
+      haloReduction: options.haloReduction,
       featherEdges: options.featherEdges,
     });
     const boundsCheck = findForegroundBounds(removal.rgba, srcW, srcH, 30);
@@ -828,11 +1236,13 @@ export function renderStudioPhotoCanvas(
       processedRgba = new Uint8ClampedArray(srcImageData.data);
       fgMask = null;
       bgRemovedPercent = 0;
+      holesCleanedCount = 0;
       fallbackUsed = true;
     } else {
       processedRgba = removal.rgba;
       fgMask = removal.fgMask;
       bgRemovedPercent = Math.round((removal.removedPixels / Math.max(1, removal.totalPixels)) * 100);
+      holesCleanedCount = removal.holesCleanedCount;
     }
   } else {
     processedRgba = new Uint8ClampedArray(srcImageData.data);
@@ -909,6 +1319,7 @@ export function renderStudioPhotoCanvas(
     height: STUDIO_CANVAS_SIZE,
     bounds,
     bgRemovedPercent,
+    holesCleanedCount,
     fallbackUsed,
     processingMs: Math.max(1, Math.round(endMs - startMs)),
   };

@@ -262,6 +262,7 @@ import {
   isAdminHashRoute,
   buildUrlWithHash,
 } from '../utils/adminRoutes';
+import { isCatalogHashRoute } from '../utils/catalogRoutes';
 import { safeSetStorageItem } from '../utils/safeStorage';
 import {
   getVenezuelaDateYMD,
@@ -1663,7 +1664,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       search.includes('tienda=mercadomotocc') ||
       search.includes('repuesto=') ||
       search.includes('producto=') ||
-      hash.includes('mercadomotocc')
+      hash.includes('mercadomotocc') ||
+      isCatalogHashRoute(window.location.hash)
     ) {
       return true;
     }
@@ -2245,7 +2247,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           search.includes('tienda=mercadomotocc') ||
           search.includes('repuesto=') ||
           search.includes('producto=') ||
-          hash.includes('mercadomotocc'))
+          hash.includes('mercadomotocc') ||
+          isCatalogHashRoute(window.location.hash))
       ) {
         return 'tienda';
       }
@@ -2412,7 +2415,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         search.includes('mercadomotocc') ||
         search.includes('repuesto=') ||
         search.includes('producto=') ||
-        hash.includes('mercadomotocc');
+        hash.includes('mercadomotocc') ||
+        isCatalogHashRoute(window.location.hash);
       const isAdminPath =
         path.includes('admin') ||
         search.includes('admin') ||

@@ -60,6 +60,7 @@ import {
   Truck,
   Printer,
   Calendar,
+  RotateCcw,
 } from 'lucide-react';
 import {
   normalizeImageUrl,
@@ -108,6 +109,7 @@ import {
 } from './ThermalLabelModal';
 import { findLatestProductInvoiceDate } from '../../utils/thermalLabel';
 import { ProductPhotoStudioModal } from './ProductPhotoStudioModal';
+import { detectCategoryFromText } from '../../utils/categoryAutoDetect';
 
 export type CategoryMutationEvent =
   | { type: 'rename'; oldName: string; newName: string; seq: number }
@@ -264,6 +266,8 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
   const [targetProfitInput, setTargetProfitInput] = useState<string>('30');
   const [isAddingCategory, setIsAddingCategory] = useState(false);
   const [newCategoryName, setNewCategoryName] = useState('');
+  const [categoryManualOverride, setCategoryManualOverride] = useState(false);
+  const [isCategoryAutoApplied, setIsCategoryAutoApplied] = useState(false);
   const [isAddingInlineModel, setIsAddingInlineModel] = useState(false);
   const [newInlineModelName, setNewInlineModelName] = useState('');
 
@@ -575,6 +579,13 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
         : [];
       const existingCats = getProductCategories(baseProd);
       const finalCats = existingCats.length > 0 ? existingCats : [defaultCat];
+      const hadExplicitCategory = Boolean(
+        (initialProduct.category || '').trim() ||
+          (Array.isArray(initialProduct.categories) &&
+            initialProduct.categories.some((c) => Boolean((c || '').trim())))
+      );
+      setCategoryManualOverride(hadExplicitCategory);
+      setIsCategoryAutoApplied(false);
       const tracksInv = productTracksInventory(baseProd);
       const initialStockVal =
         normalizedExistingVariants.length > 0 && tracksInv
@@ -634,6 +645,8 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
       setSyncBsWithGap(true);
       setTargetProfitInput('30');
       setPurchaseQuantity(String(initialPurchaseQuantity && initialPurchaseQuantity > 0 ? initialPurchaseQuantity : 1));
+      setCategoryManualOverride(false);
+      setIsCategoryAutoApplied(false);
       setFormData(buildInitialFormState(defaultCat, resolvedDefaultStock));
     }
 
@@ -649,6 +662,14 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
       if (existingDraft) {
         if (!initialPrefillNameRef.current) {
           applyStoredProductDraft(existingDraft, defaultCat);
+          setCategoryManualOverride(
+            Boolean(
+              (existingDraft.formData?.category || '').trim() ||
+                (Array.isArray(existingDraft.formData?.categories) &&
+                  existingDraft.formData!.categories!.some((c) => Boolean((c || '').trim())))
+            )
+          );
+          setIsCategoryAutoApplied(false);
           draftOwnedRef.current = true;
           setRestoredDraftNotice(true);
           setProductDraftSaved(true);
@@ -747,6 +768,58 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
     }
   }, [categoryMutationEvent, isOpen]);
 
+  const categoryDetection = useMemo(
+    () => detectCategoryFromText(formData.name, formData.description, categories),
+    [formData.name, formData.description, categories]
+  );
+  const suggestedCategory = categoryDetection.category;
+
+  useEffect(() => {
+    if (!isOpen) return;
+    if (!suggestedCategory) {
+      if (isCategoryAutoApplied) {
+        setIsCategoryAutoApplied(false);
+      }
+      return;
+    }
+    if (categoryManualOverride) return;
+
+    const currentCats = Array.isArray(formData.categories) ? formData.categories : [];
+    const isEmpty = currentCats.length === 0;
+    const canAutoReplace = isEmpty || isCategoryAutoApplied || (!isEditing && currentCats.length === 1);
+    if (!canAutoReplace) return;
+
+    const targetLower = suggestedCategory.trim().toLowerCase();
+    const alreadyExact =
+      currentCats.length === 1 && currentCats[0].trim().toLowerCase() === targetLower;
+    if (alreadyExact) {
+      if (!isCategoryAutoApplied) setIsCategoryAutoApplied(true);
+      return;
+    }
+
+    setFormData((prev) => ({
+      ...prev,
+      category: suggestedCategory,
+      categories: [suggestedCategory],
+    }));
+    setIsCategoryAutoApplied(true);
+    if (formError) setFormError(null);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isOpen, suggestedCategory, categoryManualOverride, isEditing]);
+
+  const handleRestoreSuggestedCategory = () => {
+    if (!suggestedCategory) return;
+    setFormData((prev) => ({
+      ...prev,
+      category: suggestedCategory,
+      categories: [suggestedCategory],
+    }));
+    setCategoryManualOverride(false);
+    setIsCategoryAutoApplied(true);
+    if (formError) setFormError(null);
+    showToast(`✓ Categoría sugerida aplicada: ${suggestedCategory}`);
+  };
+
   const handleClearProductDraft = () => {
     if (draftStorageKey) {
       removeStoredProductDraft(draftStorageKey);
@@ -764,6 +837,8 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
     setTargetProfitInput('30');
     setApplyFreight(initialApplyFreight !== false);
     setPurchaseQuantity(String(initialPurchaseQuantity && initialPurchaseQuantity > 0 ? initialPurchaseQuantity : 1));
+    setCategoryManualOverride(false);
+    setIsCategoryAutoApplied(false);
     setFormData(buildInitialFormState(defaultCat, resolvedDefaultStock));
   };
 
@@ -1563,6 +1638,8 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
     const trimmed = newCategoryName.trim();
     if (!trimmed) return;
     const result = addCategory(trimmed);
+    setCategoryManualOverride(true);
+    setIsCategoryAutoApplied(false);
     setFormData((prev) => {
       const current = Array.isArray(prev.categories) ? prev.categories : [];
       const nextCats = normalizeProductCategories([...current, result.category]);
@@ -1582,6 +1659,8 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
   };
 
   const handleToggleFormCategory = (catName: string) => {
+    setCategoryManualOverride(true);
+    setIsCategoryAutoApplied(false);
     setFormData((prev) => {
       const current = Array.isArray(prev.categories) ? prev.categories : [];
       const targetLower = catName.trim().toLowerCase();
@@ -2367,12 +2446,44 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
               <div className="rounded-xl border border-indigo-200/90 bg-indigo-50/40 p-3.5 space-y-2.5">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div>
-                    <label className="font-bold text-slate-800 text-xs flex items-center gap-1.5">
+                    <label className="font-bold text-slate-800 text-xs flex flex-wrap items-center gap-1.5">
                       <Tag className="w-3.5 h-3.5 text-indigo-600" />
                       <span>Categorías del Artículo *</span>
                       <span className="text-[10px] font-semibold text-indigo-700 bg-indigo-100 px-1.5 py-0.5 rounded">
                         {(formData.categories || []).length} seleccionada{(formData.categories || []).length === 1 ? '' : 's'}
                       </span>
+                      {suggestedCategory &&
+                        isCategoryAutoApplied &&
+                        (formData.categories || []).some(
+                          (c) => c.trim().toLowerCase() === suggestedCategory.trim().toLowerCase()
+                        ) && (
+                          <span
+                            className="inline-flex items-center gap-1 text-[10px] font-semibold text-amber-800 bg-amber-100 border border-amber-200 px-1.5 py-0.5 rounded"
+                            title={
+                              categoryDetection.matchedKeywords.length > 0
+                                ? `Detectada automáticamente por: ${categoryDetection.matchedKeywords.join(', ')}`
+                                : 'Categoría detectada automáticamente'
+                            }
+                          >
+                            <Sparkles className="w-2.5 h-2.5 text-amber-600" />
+                            <span>Sugerida</span>
+                          </span>
+                        )}
+                      {suggestedCategory &&
+                        (categoryManualOverride || !isCategoryAutoApplied) &&
+                        !(formData.categories || []).some(
+                          (c) => c.trim().toLowerCase() === suggestedCategory.trim().toLowerCase()
+                        ) && (
+                          <button
+                            type="button"
+                            onClick={handleRestoreSuggestedCategory}
+                            className="inline-flex items-center gap-1 text-[10px] font-semibold text-indigo-700 bg-white hover:bg-indigo-100 border border-indigo-200 px-1.5 py-0.5 rounded transition-colors cursor-pointer"
+                            title={`Restaurar la categoría sugerida automáticamente (${suggestedCategory})`}
+                          >
+                            <RotateCcw className="w-2.5 h-2.5" />
+                            <span>Sugerida: {suggestedCategory}</span>
+                          </button>
+                        )}
                     </label>
                     <p className="text-[11px] text-slate-500 mt-0.5">
                       Elige una o varias categorías para este artículo, o crea/edita tus categorías al instante.

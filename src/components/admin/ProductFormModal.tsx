@@ -58,6 +58,7 @@ import {
   Tag,
   Sparkles,
   Truck,
+  Printer,
 } from 'lucide-react';
 import {
   normalizeImageUrl,
@@ -99,6 +100,11 @@ import {
   isValidEanBarcode,
 } from '../../utils/codeGenerator';
 import { BarcodePreview } from './BarcodePreview';
+import {
+  mapProductVariantsForLabel,
+  ThermalLabelModal,
+} from './ThermalLabelModal';
+import { findLatestProductInvoiceDate } from '../../utils/thermalLabel';
 
 export type CategoryMutationEvent =
   | { type: 'rename'; oldName: string; newName: string; seq: number }
@@ -223,6 +229,7 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
     addModelCategory,
     settings,
     exchangeGap,
+    purchaseOrders,
   } = useApp();
 
   const isPurchaseOrder = mode === 'purchase_order';
@@ -273,6 +280,7 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
   const [variantMatrixDefaultStock, setVariantMatrixDefaultStock] = useState<number>(1);
   const [copiedCodeKey, setCopiedCodeKey] = useState<string | null>(null);
   const [expandedVariantBarcodeId, setExpandedVariantBarcodeId] = useState<string | null>(null);
+  const [isLabelModalOpen, setIsLabelModalOpen] = useState(false);
 
   const variantsSectionRef = useRef<HTMLDivElement | null>(null);
   const scrollBodyRef = useRef<HTMLDivElement | null>(null);
@@ -1841,6 +1849,16 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
                 )}
               </div>
               <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setIsLabelModalOpen(true)}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 border border-amber-400 text-xs font-bold transition-colors cursor-pointer whitespace-nowrap shadow-xs"
+                  title="Generar vista previa, descargar PNG 300 DPI o imprimir etiqueta térmica 50x30mm"
+                >
+                  <Printer className="w-3.5 h-3.5 shrink-0" />
+                  <span className="hidden md:inline">Generar Etiqueta (50x30mm)</span>
+                  <span className="md:hidden">Etiqueta</span>
+                </button>
                 {!isPurchaseOrder && isEditing && fullInitialProduct && onCopyProductLink && (
                   <button
                     type="button"
@@ -2212,14 +2230,25 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
                         ? 'Puedes generar un SKU de hasta 5 letras y números y un código corto EAN-8.'
                         : 'Escribe primero el nombre o descripción del artículo para un SKU más preciso.'}
                     </span>
-                    <button
-                      type="button"
-                      onClick={handleGenerateMainBoth}
-                      className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-slate-800 text-[11px] font-bold cursor-pointer shrink-0 transition-colors"
-                    >
-                      <Sparkles className="w-3 h-3 text-amber-600 shrink-0" />
-                      <span>Generar SKU y Barra</span>
-                    </button>
+                    <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                      <button
+                        type="button"
+                        onClick={handleGenerateMainBoth}
+                        className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-slate-800 text-[11px] font-bold cursor-pointer shrink-0 transition-colors"
+                      >
+                        <Sparkles className="w-3 h-3 text-amber-600 shrink-0" />
+                        <span>Generar SKU y Barra</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setIsLabelModalOpen(true)}
+                        className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-amber-300 bg-amber-50 hover:bg-amber-100 text-amber-950 text-[11px] font-bold cursor-pointer shrink-0 transition-colors"
+                        title="Abrir vista previa para descargar o imprimir etiqueta térmica de 50x30mm"
+                      >
+                        <Printer className="w-3 h-3 text-amber-700 shrink-0" />
+                        <span>Generar Etiqueta (50x30mm)</span>
+                      </button>
+                    </div>
                   </div>
 
                   {isValidEanBarcode(formData.barcode) && (
@@ -5470,6 +5499,63 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
               </div>
             </form>
           </div>
+
+          <ThermalLabelModal
+            isOpen={isLabelModalOpen}
+            onClose={() => setIsLabelModalOpen(false)}
+            sku={formData.sku}
+            description={formData.name || formData.description || 'Repuesto'}
+            barcode={formData.barcode}
+            costUSD={formPricing.costUSD}
+            salePriceRefUSD={formPricing.analysis.salePriceRefUSD}
+            warehouseLocation={formData.warehouseLocation}
+            defaultInvoiceDateYmd={findLatestProductInvoiceDate(
+              {
+                id: fullInitialProduct?.id || '',
+                sku: formData.sku,
+                variants: formData.hasVariants ? formData.variants : undefined,
+              },
+              purchaseOrders
+            )}
+            variants={
+              formData.hasVariants
+                ? mapProductVariantsForLabel(
+                    formData.variants,
+                    formPricing.costUSD,
+                    formPricing.analysis.salePriceRefUSD,
+                    (v) => {
+                      const vCost =
+                        typeof v.costPrice === 'number' && v.costPrice > 0
+                          ? v.costPrice
+                          : formPricing.costUSD;
+                      const vSaleBcv =
+                        typeof v.salePrice === 'number' && v.salePrice > 0
+                          ? v.salePrice
+                          : Math.max(0, Number(formData.salePrice) || 0);
+                      const vRef =
+                        typeof v.salePriceRefUSD === 'number' && v.salePriceRefUSD > 0
+                          ? v.salePriceRefUSD
+                          : formPricing.analysis.salePriceRefUSD;
+                      return calculateProductPricing(
+                        {
+                          costPrice: vCost,
+                          costCurrencyOrigin: 'DIVISAS',
+                          costPriceBs: round2(vCost * usdtRate),
+                          referenceCostUSD: vCost,
+                          salePrice: vSaleBcv,
+                          salePriceRefUSD: vRef,
+                          salePriceBsBcv: round2(vSaleBcv * rate),
+                        },
+                        rate,
+                        usdtRate
+                      ).salePriceRefUSD;
+                    }
+                  )
+                : []
+            }
+            zIndexClass="z-[80]"
+            onToast={(msg) => showToast(`✓ ${msg}`)}
+          />
         </div>
   );
 };

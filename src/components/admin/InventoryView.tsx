@@ -63,6 +63,7 @@ import {
   Palette,
   Copy,
   Tag,
+  Printer,
 } from 'lucide-react';
 import {
   normalizeImageUrl,
@@ -87,6 +88,11 @@ import { doesProductMatchModelCategory } from '../../utils/modelCategories';
 import { downloadInventoryTemplate, exportInventoryToExcel, ParsedProductRow } from '../../utils/excelInventory';
 import { ImportExcelModal } from './ImportExcelModal';
 import { ProductFormModal, CategoryMutationEvent } from './ProductFormModal';
+import {
+  mapProductVariantsForLabel,
+  ThermalLabelModal,
+} from './ThermalLabelModal';
+import { findLatestProductInvoiceDate } from '../../utils/thermalLabel';
 import {
   normalizeWholesaleTiers,
   productHasWholesaleTiers,
@@ -132,6 +138,7 @@ export const InventoryView: React.FC = () => {
     exchangeGap,
     setCurrentView,
     publicStoreUrl,
+    purchaseOrders,
   } = useApp();
 
   const [searchTerm, setSearchTerm] = useState('');
@@ -144,6 +151,7 @@ export const InventoryView: React.FC = () => {
   const [isAddModalOpen, setIsAddModalOpen] = useState(false);
   const [isImportModalOpen, setIsImportModalOpen] = useState(false);
   const [editingProduct, setEditingProduct] = useState<Product | null>(null);
+  const [labelProduct, setLabelProduct] = useState<Product | null>(null);
   const [productToDelete, setProductToDelete] = useState<Product | null>(null);
   const [selectedProductIds, setSelectedProductIds] = useState<string[]>([]);
   const [isBatchDeleteModalOpen, setIsBatchDeleteModalOpen] = useState(false);
@@ -1695,8 +1703,17 @@ export const InventoryView: React.FC = () => {
                         )}
                       </div>
 
-                      {/* Copiar Link, Editar y Eliminar siempre visibles a simple vista */}
+                      {/* Etiqueta térmica, Copiar Link, Editar y Eliminar siempre visibles a simple vista */}
                       <div className="flex items-center gap-1.5 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => setLabelProduct(product)}
+                          className="inline-flex items-center gap-1 px-2 py-1.5 text-xs font-semibold text-amber-900 bg-amber-50 hover:bg-amber-100 border border-amber-200 hover:border-amber-400 rounded-lg transition-colors cursor-pointer whitespace-nowrap"
+                          title="Generar Etiqueta (50x30mm)"
+                        >
+                          <Printer className="w-3.5 h-3.5 shrink-0" />
+                          <span className="hidden sm:inline lg:hidden xl:inline">Etiqueta</span>
+                        </button>
                         <button
                           type="button"
                           onClick={() => void handleCopyProductLink(product)}
@@ -1867,6 +1884,37 @@ export const InventoryView: React.FC = () => {
         }}
         categoryMutationEvent={categoryMutationEvent}
       />
+
+      {/* Quick Thermal Label 50x30mm Reprint Modal */}
+      {labelProduct && (() => {
+        const lPricing = calculateProductPricing(labelProduct, rate, usdtRate);
+        const lHasVars = productHasVariants(labelProduct);
+        return (
+          <ThermalLabelModal
+            isOpen={true}
+            onClose={() => setLabelProduct(null)}
+            sku={labelProduct.sku}
+            description={labelProduct.name || labelProduct.description || 'Repuesto'}
+            barcode={labelProduct.barcode}
+            costUSD={lPricing.referenceCostUSD > 0 ? lPricing.referenceCostUSD : labelProduct.costPrice}
+            salePriceRefUSD={lPricing.salePriceRefUSD}
+            warehouseLocation={labelProduct.warehouseLocation}
+            defaultInvoiceDateYmd={findLatestProductInvoiceDate(labelProduct, purchaseOrders)}
+            variants={
+              lHasVars
+                ? mapProductVariantsForLabel(
+                    labelProduct.variants,
+                    lPricing.referenceCostUSD > 0 ? lPricing.referenceCostUSD : labelProduct.costPrice,
+                    lPricing.salePriceRefUSD,
+                    (v) => getVariantPricingAnalysis(labelProduct, v, rate, usdtRate).salePriceRefUSD
+                  )
+                : []
+            }
+            zIndexClass="z-[75]"
+            onToast={(msg) => showToast(`✓ ${msg}`)}
+          />
+        );
+      })()}
 
       {/* Single Product Delete Modal */}
       {productToDelete && (

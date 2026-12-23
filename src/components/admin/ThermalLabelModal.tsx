@@ -247,16 +247,18 @@ export const ThermalLabelModal: React.FC<ThermalLabelModalProps> = ({
   const handleSendWhatsApp = async () => {
     setIsSendingWhatsApp(true);
     try {
-      const result = await sendThermalLabelToWhatsApp(effectiveLabelData, parsedCopies);
+      const result = await sendThermalLabelToWhatsApp(effectiveLabelData);
       if (!result.ok) {
-        onToast?.('No se pudo preparar la etiqueta para WhatsApp.', 'error');
+        onToast?.('No se pudo preparar la imagen de la etiqueta para WhatsApp.', 'error');
+      } else if (result.sharedFile) {
+        onToast?.(`Imagen de etiqueta lista para enviar a WhatsApp (${COMPANY_WHATSAPP_DISPLAY})`);
       } else if (result.imageCopied) {
         onToast?.(
-          `Imagen copiada y abriendo WhatsApp (${COMPANY_WHATSAPP_DISPLAY}): pégala en el chat`
+          `Imagen copiada sin texto. En WhatsApp (${COMPANY_WHATSAPP_DISPLAY}) solo presiona Ctrl+V y Enviar.`
         );
       } else {
         onToast?.(
-          `Abriendo WhatsApp de la empresa (${COMPANY_WHATSAPP_DISPLAY}) con los datos de la etiqueta`
+          `Abriendo WhatsApp de la empresa (${COMPANY_WHATSAPP_DISPLAY}) sin texto.`
         );
       }
     } finally {

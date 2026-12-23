@@ -588,34 +588,6 @@ export const renderThermalLabelToCanvas = (
 export const COMPANY_WHATSAPP_DISPLAY = '04127860509';
 export const COMPANY_WHATSAPP_E164 = '584127860509';
 
-export const buildThermalLabelWhatsAppMessage = (
-  data: ThermalLabelData,
-  copies = 1
-): string => {
-  const safeCopies = Math.max(1, Math.min(50, Math.floor(Number(copies) || 1)));
-  const skuClean = (data.sku || 'S/C').trim().toUpperCase();
-  const dateShort = formatShortDateDDMMYY(data.invoiceDateYmd);
-  const costCode = encodeCostToLetters(data.costUSD);
-  const priceCode = encodeCostToLetters(data.salePriceRefUSD);
-  const ubicClean = (data.warehouseLocation || '').trim() || 'S/U';
-  const encoding = resolveBarcodeEncoding(data.barcode);
-  const barcodeLine = encoding
-    ? `${encoding.displayText} (${encoding.type})`
-    : (data.barcode || '').trim() || 'Sin código';
-
-  return [
-    '🏷️ *ETIQUETA TÉRMICA (50×30mm)*',
-    `📦 *Repuesto:* ${(data.description || 'Repuesto').trim()}`,
-    `🔖 *SKU:* ${skuClean} · *Fecha:* ${dateShort}`,
-    `🔐 *C:* ${costCode} · *Ref:* "${priceCode}"`,
-    `📍 *Ubic:* ${ubicClean}`,
-    `║▌ *Barra:* ${barcodeLine}`,
-    `🖨️ *Copias:* ${safeCopies}`,
-    '',
-    '_(Imagen 300 DPI copiada al portapapeles: pégala aquí para imprimir)_',
-  ].join('\n');
-};
-
 const canvasToPngBlob = (canvas: HTMLCanvasElement): Promise<Blob | null> =>
   new Promise((resolve) => {
     try {
@@ -626,36 +598,63 @@ const canvasToPngBlob = (canvas: HTMLCanvasElement): Promise<Blob | null> =>
   });
 
 /**
- * Copia la imagen PNG (300 DPI) al portapapeles (si el navegador lo permite)
- * y abre el WhatsApp de la empresa (04127860509) con los datos de la etiqueta.
+ * Envía la imagen PNG de la etiqueta (300 DPI, sin texto):
+ * - En móviles con soporte Web Share de archivos: abre el selector nativo con la imagen ya adjunta.
+ * - En PC: copia la imagen al portapapeles y abre el chat limpio de WhatsApp (04127860509) sin texto
+ *   para solo presionar Ctrl+V y Enter (los navegadores no permiten pegar/enviar automáticamente en otra app).
  */
 export const sendThermalLabelToWhatsApp = async (
-  data: ThermalLabelData,
-  copies = 1
-): Promise<{ ok: boolean; imageCopied: boolean }> => {
+  data: ThermalLabelData
+): Promise<{ ok: boolean; imageCopied: boolean; sharedFile: boolean }> => {
   const canvas = renderThermalLabelToCanvas(data);
-  if (!canvas) return { ok: false, imageCopied: false };
+  if (!canvas) return { ok: false, imageCopied: false, sharedFile: false };
 
+  const blob = await canvasToPngBlob(canvas);
+  const safeSku = (data.sku || 'repuesto').trim().replace(/[^A-Za-z0-9_-]+/g, '_');
+
+  // En móviles, compartir el archivo PNG directamente (sin texto)
+  const isMobile =
+    typeof navigator !== 'undefined' && /Android|iPhone|iPad|iPod/i.test(navigator.userAgent || '');
+  if (
+    isMobile &&
+    blob &&
+    typeof File !== 'undefined' &&
+    typeof navigator.share === 'function' &&
+    typeof navigator.canShare === 'function'
+  ) {
+    try {
+      const file = new File([blob], `etiqueta-50x30-${safeSku}.png`, { type: 'image/png' });
+      if (navigator.canShare({ files: [file] })) {
+        await navigator.share({ files: [file] });
+        return { ok: true, imageCopied: false, sharedFile: true };
+      }
+    } catch (err) {
+      // Si el usuario cancela el panel nativo, no abrir otro enlace por encima
+      if (err instanceof Error && err.name === 'AbortError') {
+        return { ok: true, imageCopied: false, sharedFile: false };
+      }
+    }
+  }
+
+  // En PC / respaldo: copiar la imagen al portapapeles
   let imageCopied = false;
   try {
     if (
+      blob &&
       typeof navigator !== 'undefined' &&
       navigator.clipboard &&
       typeof navigator.clipboard.write === 'function' &&
       typeof ClipboardItem !== 'undefined'
     ) {
-      const blob = await canvasToPngBlob(canvas);
-      if (blob) {
-        await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]);
-        imageCopied = true;
-      }
+      await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]);
+      imageCopied = true;
     }
   } catch {
     imageCopied = false;
   }
 
-  const message = buildThermalLabelWhatsAppMessage(data, copies);
-  const waUrl = `https://wa.me/${COMPANY_WHATSAPP_E164}?text=${encodeURIComponent(message)}`;
+  // Abrir chat de WhatsApp de la empresa SIN texto ni emojis
+  const waUrl = `https://wa.me/${COMPANY_WHATSAPP_E164}`;
 
   const anchor = document.createElement('a');
   anchor.href = waUrl;
@@ -666,7 +665,7 @@ export const sendThermalLabelToWhatsApp = async (
   anchor.click();
   document.body.removeChild(anchor);
 
-  return { ok: true, imageCopied };
+  return { ok: true, imageCopied, sharedFile: false };
 };
 
 /**

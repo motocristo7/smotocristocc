@@ -8,6 +8,7 @@ import {
   TechnicianPayout,
   TechnicianPayoutItem,
   TreasuryAccount,
+  getServiceOrderLaborCommissionBaseUSD,
 } from '../../types';
 import {
   buildTechnicianPayoutWhatsAppMessage,
@@ -223,10 +224,7 @@ export const CommissionsView: React.FC = () => {
     return serviceOrders.filter((o) => {
       if (o.skipCommissionSync) return false;
       if (linkedIds.has(o.id)) return false;
-      const servicesSum = Array.isArray(o.servicesList)
-        ? o.servicesList.reduce((acc, s) => acc + (Number(s.cost) || 0), 0)
-        : 0;
-      const base = Math.max(Number(o.laborCost) || 0, servicesSum);
+      const base = getServiceOrderLaborCommissionBaseUSD(o);
       return base > 0;
     });
   }, [serviceOrders, serviceCommissions]);
@@ -474,12 +472,7 @@ export const CommissionsView: React.FC = () => {
       technicians[0];
 
     const firstUnreg = unregisteredOrders[0];
-    const orderBase = firstUnreg
-      ? Math.max(
-          Number(firstUnreg.laborCost) || 0,
-          (firstUnreg.servicesList || []).reduce((acc, s) => acc + (Number(s.cost) || 0), 0)
-        )
-      : 0;
+    const orderBase = firstUnreg ? getServiceOrderLaborCommissionBaseUSD(firstUnreg) : 0;
 
     setCommForm({
       sourceType: unregisteredOrders.length > 0 ? 'ORDER' : 'MANUAL',
@@ -492,7 +485,10 @@ export const CommissionsView: React.FC = () => {
       customerName: firstUnreg ? firstUnreg.customerName : '',
       serviceDescription: firstUnreg
         ? (firstUnreg.servicesList && firstUnreg.servicesList.length > 0
-            ? firstUnreg.servicesList.map((s) => s.name).join(', ')
+            ? (firstUnreg.servicesList.some((s) => !s.isExternal)
+                ? firstUnreg.servicesList.filter((s) => !s.isExternal)
+                : firstUnreg.servicesList
+              ).map((s) => s.name).join(', ')
             : firstUnreg.reportedIssue)
         : '',
       baseAmountUSD: firstUnreg && orderBase > 0 ? String(orderBase) : '',
@@ -558,10 +554,7 @@ export const CommissionsView: React.FC = () => {
       setCommForm((prev) => ({ ...prev, serviceOrderId: orderId }));
       return;
     }
-    const base = Math.max(
-      Number(ord.laborCost) || 0,
-      (ord.servicesList || []).reduce((acc, s) => acc + (Number(s.cost) || 0), 0)
-    );
+    const base = getServiceOrderLaborCommissionBaseUSD(ord);
     const matchedTech = technicians.find(
       (t) => t.name.trim().toLowerCase() === (ord.assignedTechnician || '').trim().toLowerCase()
     );
@@ -575,7 +568,10 @@ export const CommissionsView: React.FC = () => {
       customerName: ord.customerName,
       serviceDescription:
         ord.servicesList && ord.servicesList.length > 0
-          ? ord.servicesList.map((s) => s.name).join(', ')
+          ? (ord.servicesList.some((s) => !s.isExternal)
+              ? ord.servicesList.filter((s) => !s.isExternal)
+              : ord.servicesList
+            ).map((s) => s.name).join(', ')
           : ord.reportedIssue || ord.serviceType,
       baseAmountUSD: String(base),
       workDate: (ord.updatedAt || ord.createdAt).split('T')[0],
@@ -1241,10 +1237,7 @@ export const CommissionsView: React.FC = () => {
 
           <div className="grid grid-cols-1 md:grid-cols-2 gap-2 pt-1">
             {unregisteredOrders.slice(0, 4).map((ord) => {
-              const servicesSum = Array.isArray(ord.servicesList)
-                ? ord.servicesList.reduce((acc, s) => acc + (Number(s.cost) || 0), 0)
-                : 0;
-              const base = Math.max(Number(ord.laborCost) || 0, servicesSum);
+              const base = getServiceOrderLaborCommissionBaseUSD(ord);
               return (
                 <div
                   key={ord.id}
@@ -2192,10 +2185,7 @@ export const CommissionsView: React.FC = () => {
                   >
                     <option value="">-- Selecciona una orden --</option>
                     {unregisteredOrders.map((o) => {
-                      const base = Math.max(
-                        Number(o.laborCost) || 0,
-                        (o.servicesList || []).reduce((a, s) => a + (Number(s.cost) || 0), 0)
-                      );
+                      const base = getServiceOrderLaborCommissionBaseUSD(o);
                       return (
                         <option key={o.id} value={o.id}>
                           {o.orderNumber} · {o.motorcycle.brand} {o.motorcycle.model} · {o.assignedTechnician || 'Sin técnico'} · Base {formatUSD(base)}

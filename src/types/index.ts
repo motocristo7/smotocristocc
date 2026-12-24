@@ -777,6 +777,22 @@ export type ServiceOrderStatus =
   | 'CULMINADA' // Culminado / Listo para entrega
   | 'ENTREGADA'; // Entregado / Finalizado
 
+export type ExternalServicePaymentReceiverType =
+  | 'EMPRESA'
+  | 'PROVEEDOR_EXTERNO'
+  | 'TECNICO'
+  | 'OTRO';
+
+export const EXTERNAL_SERVICE_PAYMENT_RECEIVER_LABELS: Record<
+  ExternalServicePaymentReceiverType,
+  string
+> = {
+  EMPRESA: 'Nuestra empresa / Caja',
+  PROVEEDOR_EXTERNO: 'Proveedor externo',
+  TECNICO: 'Técnico / Mecánico',
+  OTRO: 'Otro',
+};
+
 export interface ServiceItem {
   id: string;
   name: string;
@@ -784,6 +800,57 @@ export interface ServiceItem {
   technician?: string;
   technicianId?: string;
   notes?: string;
+  isExternal?: boolean; // Servicio externo (tercerizado fuera de la empresa)
+  externalProvider?: string; // Nombre del taller o proveedor externo
+  externalPaymentReceiverType?: ExternalServicePaymentReceiverType; // Quién recibió el pago del servicio externo
+  externalPaymentReceiverName?: string; // Nombre específico de quien recibió el pago
+}
+
+/**
+ * Devuelve una etiqueta legible de quién recibió el pago de un servicio externo.
+ */
+export function formatExternalServicePaymentReceiver(
+  item: Pick<
+    ServiceItem,
+    | 'isExternal'
+    | 'externalProvider'
+    | 'externalPaymentReceiverType'
+    | 'externalPaymentReceiverName'
+  >
+): string {
+  if (!item.isExternal) return '';
+  const type = item.externalPaymentReceiverType;
+  const typeLabel = type ? EXTERNAL_SERVICE_PAYMENT_RECEIVER_LABELS[type] : '';
+  const cleanName = (item.externalPaymentReceiverName || '').trim();
+  const cleanProvider = (item.externalProvider || '').trim();
+
+  if (cleanName) {
+    return typeLabel && type !== 'OTRO' ? `${typeLabel}: ${cleanName}` : cleanName;
+  }
+  if (type === 'PROVEEDOR_EXTERNO' && cleanProvider) {
+    return `${typeLabel}: ${cleanProvider}`;
+  }
+  if (typeLabel) return typeLabel;
+  if (cleanProvider) return cleanProvider;
+  return 'Sin especificar';
+}
+
+/**
+ * Calcula la base de mano de obra comisionable excluyendo servicios externos.
+ * Si la orden no tiene `servicesList`, usa `laborCost`.
+ */
+export function getServiceOrderLaborCommissionBaseUSD(
+  order: Pick<ServiceOrder, 'laborCost' | 'servicesList'>
+): number {
+  const list = Array.isArray(order.servicesList) ? order.servicesList : [];
+  if (list.length > 0) {
+    const internalSum = list.reduce(
+      (acc, s) => acc + (s.isExternal ? 0 : Number(s.cost) || 0),
+      0
+    );
+    return Math.round(internalSum * 100) / 100;
+  }
+  return Math.round((Number(order.laborCost) || 0) * 100) / 100;
 }
 
 export interface WorkshopServicePreset {

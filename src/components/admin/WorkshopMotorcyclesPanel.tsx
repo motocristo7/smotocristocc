@@ -523,7 +523,11 @@ export const MotorcycleHistoryModal: React.FC<MotorcycleHistoryModalProps> = ({
                             >
                               <span className="truncate">
                                 {srv.name}
-                                {srv.technician ? ` (${srv.technician})` : ''}
+                                {srv.isExternal
+                                  ? ` [Externo${srv.externalProvider ? ` · ${srv.externalProvider}` : ''}${srv.externalPaymentReceiverName ? ` · Recibió: ${srv.externalPaymentReceiverName}` : ''}]`
+                                  : srv.technician
+                                    ? ` (${srv.technician})`
+                                    : ''}
                               </span>
                               <span className="font-mono font-semibold shrink-0">
                                 {formatUSD(srv.cost)}

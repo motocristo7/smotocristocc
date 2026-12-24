@@ -11,6 +11,9 @@ import {
   Motorcycle,
   SaleItem,
   ServiceItem,
+  ExternalServicePaymentReceiverType,
+  EXTERNAL_SERVICE_PAYMENT_RECEIVER_LABELS,
+  formatExternalServicePaymentReceiver,
   Customer,
   FuelLevel,
   Product,
@@ -2690,6 +2693,11 @@ export const ServiceOrdersView: React.FC<ServiceOrdersViewProps> = ({ mode = 'AL
   const [newServiceTech, setNewServiceTech] = useState('');
   const [newServiceTechId, setNewServiceTechId] = useState('');
   const [newServiceSavePreset, setNewServiceSavePreset] = useState(false);
+  const [newServiceIsExternal, setNewServiceIsExternal] = useState(false);
+  const [newServiceExternalProvider, setNewServiceExternalProvider] = useState('');
+  const [newServicePaymentReceiverType, setNewServicePaymentReceiverType] =
+    useState<ExternalServicePaymentReceiverType>('PROVEEDOR_EXTERNO');
+  const [newServicePaymentReceiverName, setNewServicePaymentReceiverName] = useState('');
 
   // Edit Services controls
   const [editServiceName, setEditServiceName] = useState('');
@@ -2697,6 +2705,11 @@ export const ServiceOrdersView: React.FC<ServiceOrdersViewProps> = ({ mode = 'AL
   const [editServiceTech, setEditServiceTech] = useState('');
   const [editServiceTechId, setEditServiceTechId] = useState('');
   const [editServiceSavePreset, setEditServiceSavePreset] = useState(false);
+  const [editServiceIsExternal, setEditServiceIsExternal] = useState(false);
+  const [editServiceExternalProvider, setEditServiceExternalProvider] = useState('');
+  const [editServicePaymentReceiverType, setEditServicePaymentReceiverType] =
+    useState<ExternalServicePaymentReceiverType>('PROVEEDOR_EXTERNO');
+  const [editServicePaymentReceiverName, setEditServicePaymentReceiverName] = useState('');
 
   // Built-in presets for Seat / Upholstery orders
   const SEAT_SERVICE_PRESETS: Array<{ name: string; cost: number }> = [
@@ -3916,17 +3929,44 @@ export const ServiceOrdersView: React.FC<ServiceOrdersViewProps> = ({ mode = 'AL
       );
     }
 
-    const pickedTech = resolveTechnicianForOrder({
-      assignedTechnicianId: newServiceTechId || orderForm.assignedTechnicianId,
-      assignedTechnician: newServiceTech || orderForm.assignedTechnician,
-    });
+    const isExternalEntry = isManualEntry && newServiceIsExternal;
+    const pickedTech = isExternalEntry
+      ? newServiceTechId || newServiceTech
+        ? resolveTechnicianForOrder({
+            assignedTechnicianId: newServiceTechId,
+            assignedTechnician: newServiceTech,
+          })
+        : null
+      : resolveTechnicianForOrder({
+          assignedTechnicianId: newServiceTechId || orderForm.assignedTechnicianId,
+          assignedTechnician: newServiceTech || orderForm.assignedTechnician,
+        });
+
+    const cleanExternalProvider = newServiceExternalProvider.trim();
+    const cleanReceiverName = newServicePaymentReceiverName.trim();
+    const resolvedReceiverName =
+      cleanReceiverName ||
+      (newServicePaymentReceiverType === 'PROVEEDOR_EXTERNO' ? cleanExternalProvider : '') ||
+      (newServicePaymentReceiverType === 'TECNICO' ? pickedTech?.name || newServiceTech.trim() : '');
 
     const newService: ServiceItem = {
       id: `srv-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
       name: sName,
       cost: sCost,
-      technician: pickedTech?.name || newServiceTech.trim() || orderForm.assignedTechnician || undefined,
-      technicianId: pickedTech?.id || newServiceTechId || orderForm.assignedTechnicianId || undefined,
+      technician: isExternalEntry
+        ? pickedTech?.name || newServiceTech.trim() || undefined
+        : pickedTech?.name || newServiceTech.trim() || orderForm.assignedTechnician || undefined,
+      technicianId: isExternalEntry
+        ? pickedTech?.id || newServiceTechId || undefined
+        : pickedTech?.id || newServiceTechId || orderForm.assignedTechnicianId || undefined,
+      ...(isExternalEntry
+        ? {
+            isExternal: true,
+            externalProvider: cleanExternalProvider || undefined,
+            externalPaymentReceiverType: newServicePaymentReceiverType,
+            externalPaymentReceiverName: resolvedReceiverName || undefined,
+          }
+        : {}),
     };
 
     setOrderForm((prev) => {
@@ -3943,6 +3983,14 @@ export const ServiceOrdersView: React.FC<ServiceOrdersViewProps> = ({ mode = 'AL
       setNewServiceName('');
       setNewServiceCost('');
       setNewServiceSavePreset(false);
+      setNewServiceIsExternal(false);
+      setNewServiceExternalProvider('');
+      setNewServicePaymentReceiverType('PROVEEDOR_EXTERNO');
+      setNewServicePaymentReceiverName('');
+      if (isExternalEntry) {
+        setNewServiceTech('');
+        setNewServiceTechId('');
+      }
     }
   };
 
@@ -3983,6 +4031,41 @@ export const ServiceOrdersView: React.FC<ServiceOrdersViewProps> = ({ mode = 'AL
         technician: tech ? tech.name : undefined,
         technicianId: tech ? tech.id : undefined,
       };
+      return {
+        ...prev,
+        servicesList: nextServices,
+      };
+    });
+  };
+
+  const handleUpdateServiceExternalInNewOrder = (
+    index: number,
+    updates: Partial<
+      Pick<
+        ServiceItem,
+        | 'isExternal'
+        | 'externalProvider'
+        | 'externalPaymentReceiverType'
+        | 'externalPaymentReceiverName'
+      >
+    >
+  ) => {
+    setOrderForm((prev) => {
+      const nextServices = [...prev.servicesList];
+      const current = nextServices[index];
+      if (!current) return prev;
+      const merged: ServiceItem = {
+        ...current,
+        ...updates,
+      };
+      if (!merged.isExternal) {
+        delete merged.externalProvider;
+        delete merged.externalPaymentReceiverType;
+        delete merged.externalPaymentReceiverName;
+      } else if (!merged.externalPaymentReceiverType) {
+        merged.externalPaymentReceiverType = 'PROVEEDOR_EXTERNO';
+      }
+      nextServices[index] = merged;
       return {
         ...prev,
         servicesList: nextServices,
@@ -4530,17 +4613,44 @@ export const ServiceOrdersView: React.FC<ServiceOrdersViewProps> = ({ mode = 'AL
       );
     }
 
-    const pickedTech = resolveTechnicianForOrder({
-      assignedTechnicianId: editServiceTechId || editForm.assignedTechnicianId,
-      assignedTechnician: editServiceTech || editForm.assignedTechnician,
-    });
+    const isExternalEntry = isManualEntry && editServiceIsExternal;
+    const pickedTech = isExternalEntry
+      ? editServiceTechId || editServiceTech
+        ? resolveTechnicianForOrder({
+            assignedTechnicianId: editServiceTechId,
+            assignedTechnician: editServiceTech,
+          })
+        : null
+      : resolveTechnicianForOrder({
+          assignedTechnicianId: editServiceTechId || editForm.assignedTechnicianId,
+          assignedTechnician: editServiceTech || editForm.assignedTechnician,
+        });
+
+    const cleanExternalProvider = editServiceExternalProvider.trim();
+    const cleanReceiverName = editServicePaymentReceiverName.trim();
+    const resolvedReceiverName =
+      cleanReceiverName ||
+      (editServicePaymentReceiverType === 'PROVEEDOR_EXTERNO' ? cleanExternalProvider : '') ||
+      (editServicePaymentReceiverType === 'TECNICO' ? pickedTech?.name || editServiceTech.trim() : '');
 
     const newService: ServiceItem = {
       id: `srv-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
       name: sName,
       cost: sCost,
-      technician: pickedTech?.name || editServiceTech.trim() || editForm.assignedTechnician || undefined,
-      technicianId: pickedTech?.id || editServiceTechId || editForm.assignedTechnicianId || undefined,
+      technician: isExternalEntry
+        ? pickedTech?.name || editServiceTech.trim() || undefined
+        : pickedTech?.name || editServiceTech.trim() || editForm.assignedTechnician || undefined,
+      technicianId: isExternalEntry
+        ? pickedTech?.id || editServiceTechId || undefined
+        : pickedTech?.id || editServiceTechId || editForm.assignedTechnicianId || undefined,
+      ...(isExternalEntry
+        ? {
+            isExternal: true,
+            externalProvider: cleanExternalProvider || undefined,
+            externalPaymentReceiverType: editServicePaymentReceiverType,
+            externalPaymentReceiverName: resolvedReceiverName || undefined,
+          }
+        : {}),
     };
 
     setEditForm((prev) => {
@@ -4557,6 +4667,14 @@ export const ServiceOrdersView: React.FC<ServiceOrdersViewProps> = ({ mode = 'AL
       setEditServiceName('');
       setEditServiceCost('');
       setEditServiceSavePreset(false);
+      setEditServiceIsExternal(false);
+      setEditServiceExternalProvider('');
+      setEditServicePaymentReceiverType('PROVEEDOR_EXTERNO');
+      setEditServicePaymentReceiverName('');
+      if (isExternalEntry) {
+        setEditServiceTech('');
+        setEditServiceTechId('');
+      }
     }
   };
 
@@ -4596,6 +4714,41 @@ export const ServiceOrdersView: React.FC<ServiceOrdersViewProps> = ({ mode = 'AL
         technician: tech ? tech.name : undefined,
         technicianId: tech ? tech.id : undefined,
       };
+      return {
+        ...prev,
+        servicesList: nextServices,
+      };
+    });
+  };
+
+  const handleUpdateServiceExternalInEdit = (
+    index: number,
+    updates: Partial<
+      Pick<
+        ServiceItem,
+        | 'isExternal'
+        | 'externalProvider'
+        | 'externalPaymentReceiverType'
+        | 'externalPaymentReceiverName'
+      >
+    >
+  ) => {
+    setEditForm((prev) => {
+      const nextServices = [...prev.servicesList];
+      const current = nextServices[index];
+      if (!current) return prev;
+      const merged: ServiceItem = {
+        ...current,
+        ...updates,
+      };
+      if (!merged.isExternal) {
+        delete merged.externalProvider;
+        delete merged.externalPaymentReceiverType;
+        delete merged.externalPaymentReceiverName;
+      } else if (!merged.externalPaymentReceiverType) {
+        merged.externalPaymentReceiverType = 'PROVEEDOR_EXTERNO';
+      }
+      nextServices[index] = merged;
       return {
         ...prev,
         servicesList: nextServices,
@@ -5982,16 +6135,35 @@ export const ServiceOrdersView: React.FC<ServiceOrdersViewProps> = ({ mode = 'AL
                         {order.servicesList.map((srv, sIdx) => (
                           <span
                             key={sIdx}
-                            className="inline-flex items-center gap-1 bg-amber-50 text-amber-900 border border-amber-200 px-2 py-0.5 rounded text-[11px] font-medium"
+                            className={`inline-flex flex-wrap items-center gap-1 px-2 py-0.5 rounded text-[11px] font-medium border ${
+                              srv.isExternal
+                                ? 'bg-sky-50 text-sky-900 border-sky-200'
+                                : 'bg-amber-50 text-amber-900 border-amber-200'
+                            }`}
                           >
-                            <Wrench className="w-3 h-3 text-amber-600" />
+                            <Wrench
+                              className={`w-3 h-3 shrink-0 ${
+                                srv.isExternal ? 'text-sky-600' : 'text-amber-600'
+                              }`}
+                            />
+                            {srv.isExternal && (
+                              <span className="px-1 py-px rounded bg-sky-200/80 text-sky-900 text-[9px] font-bold uppercase tracking-wide">
+                                Externo
+                              </span>
+                            )}
                             <span>
                               {srv.name} ({formatUSD(srv.cost)})
                             </span>
-                            {srv.technician && (
-                              <span className="text-amber-700 font-semibold">
-                                · {srv.technician}
+                            {srv.isExternal ? (
+                              <span className="text-sky-700 font-semibold">
+                                · Recibió pago: {formatExternalServicePaymentReceiver(srv)}
                               </span>
+                            ) : (
+                              srv.technician && (
+                                <span className="text-amber-700 font-semibold">
+                                  · {srv.technician}
+                                </span>
+                              )
                             )}
                           </span>
                         ))}
@@ -6887,15 +7059,90 @@ export const ServiceOrdersView: React.FC<ServiceOrdersViewProps> = ({ mode = 'AL
                       </button>
                     </div>
                   </div>
-                  <label className="inline-flex items-center gap-2 text-[11px] font-medium text-slate-600 cursor-pointer select-none pt-0.5">
-                    <input
-                      type="checkbox"
-                      checked={newServiceSavePreset}
-                      onChange={(e) => setNewServiceSavePreset(e.target.checked)}
-                      className="w-3.5 h-3.5 rounded accent-purple-600 cursor-pointer"
-                    />
-                    <span>Guardar también en servicios preguardados para futuras órdenes</span>
-                  </label>
+                  <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 pt-0.5">
+                    <label className="inline-flex items-center gap-2 text-[11px] font-semibold text-sky-800 cursor-pointer select-none">
+                      <input
+                        type="checkbox"
+                        checked={newServiceIsExternal}
+                        onChange={(e) => setNewServiceIsExternal(e.target.checked)}
+                        className="w-3.5 h-3.5 rounded accent-sky-600 cursor-pointer"
+                      />
+                      <span>Servicio externo (fuera de nuestra empresa)</span>
+                    </label>
+                    <label className="inline-flex items-center gap-2 text-[11px] font-medium text-slate-600 cursor-pointer select-none">
+                      <input
+                        type="checkbox"
+                        checked={newServiceSavePreset}
+                        onChange={(e) => setNewServiceSavePreset(e.target.checked)}
+                        className="w-3.5 h-3.5 rounded accent-purple-600 cursor-pointer"
+                      />
+                      <span>Guardar también en servicios preguardados para futuras órdenes</span>
+                    </label>
+                  </div>
+
+                  {newServiceIsExternal && (
+                    <div className="grid grid-cols-1 sm:grid-cols-12 gap-2 p-2.5 rounded-lg bg-sky-50 border border-sky-200">
+                      <div className="sm:col-span-4">
+                        <label className="block text-[10px] font-bold uppercase text-sky-800 mb-1">
+                          Taller / Proveedor externo
+                        </label>
+                        <input
+                          type="text"
+                          value={newServiceExternalProvider}
+                          onChange={(e) => setNewServiceExternalProvider(e.target.value)}
+                          placeholder="Ej. Tornería López, Latonería El Sol..."
+                          className="w-full p-1.5 rounded-lg border border-sky-300 bg-white text-xs text-slate-800"
+                        />
+                      </div>
+                      <div className="sm:col-span-4">
+                        <label className="block text-[10px] font-bold uppercase text-sky-800 mb-1">
+                          ¿Quién recibió el pago?
+                        </label>
+                        <select
+                          value={newServicePaymentReceiverType}
+                          onChange={(e) =>
+                            setNewServicePaymentReceiverType(
+                              e.target.value as ExternalServicePaymentReceiverType
+                            )
+                          }
+                          className="w-full p-1.5 rounded-lg border border-sky-300 bg-white text-xs font-medium text-slate-800"
+                        >
+                          {(
+                            Object.keys(
+                              EXTERNAL_SERVICE_PAYMENT_RECEIVER_LABELS
+                            ) as ExternalServicePaymentReceiverType[]
+                          ).map((key) => (
+                            <option key={key} value={key}>
+                              {EXTERNAL_SERVICE_PAYMENT_RECEIVER_LABELS[key]}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                      <div className="sm:col-span-4">
+                        <label className="block text-[10px] font-bold uppercase text-sky-800 mb-1">
+                          Nombre de quien recibió el pago
+                        </label>
+                        <input
+                          type="text"
+                          value={newServicePaymentReceiverName}
+                          onChange={(e) => setNewServicePaymentReceiverName(e.target.value)}
+                          placeholder={
+                            newServicePaymentReceiverType === 'EMPRESA'
+                              ? 'Ej. Caja principal / Punto de venta'
+                              : newServicePaymentReceiverType === 'PROVEEDOR_EXTERNO'
+                                ? 'Ej. Igual al proveedor o encargado'
+                                : newServicePaymentReceiverType === 'TECNICO'
+                                  ? 'Ej. Nombre del técnico'
+                                  : 'Ej. Nombre de la persona'
+                          }
+                          className="w-full p-1.5 rounded-lg border border-sky-300 bg-white text-xs text-slate-800"
+                        />
+                      </div>
+                      <p className="sm:col-span-12 text-[10px] text-sky-700">
+                        Los servicios externos se suman al total de la orden, pero no generan comisión para los técnicos internos.
+                      </p>
+                    </div>
+                  )}
                 </div>
 
                 {orderForm.servicesList.length > 0 && (
@@ -6911,26 +7158,101 @@ export const ServiceOrdersView: React.FC<ServiceOrdersViewProps> = ({ mode = 'AL
                       </thead>
                       <tbody className="divide-y divide-slate-100">
                         {orderForm.servicesList.map((srv, sIdx) => (
-                          <tr key={srv.id || sIdx} className="hover:bg-slate-50">
-                            <td className="py-2 px-3 font-semibold text-slate-900">{srv.name}</td>
+                          <tr
+                            key={srv.id || sIdx}
+                            className={srv.isExternal ? 'bg-sky-50/40 hover:bg-sky-50/70' : 'hover:bg-slate-50'}
+                          >
                             <td className="py-2 px-3">
-                              <TechnicianSearchPicker
-                                technicians={technicians}
-                                selectedId={srv.technicianId}
-                                selectedName={srv.technician}
-                                placeholder="Buscar técnico..."
-                                emptyOptionLabel="Sin técnico específico"
-                                size="sm"
-                                onSelect={(next) =>
-                                  handleUpdateServiceTechnicianInNewOrder(sIdx, next)
-                                }
-                                onOpenCreateTech={(prefill) =>
-                                  handleOpenCreateTechModal(
-                                    { kind: 'create-service-row', index: sIdx },
-                                    prefill
-                                  )
-                                }
-                              />
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <span className="font-semibold text-slate-900">{srv.name}</span>
+                                {srv.isExternal && (
+                                  <span className="px-1.5 py-0.5 rounded bg-sky-100 text-sky-800 border border-sky-200 text-[9px] font-bold uppercase tracking-wide">
+                                    Externo
+                                  </span>
+                                )}
+                              </div>
+                              <label className="inline-flex items-center gap-1.5 mt-1 text-[10px] text-slate-500 cursor-pointer select-none">
+                                <input
+                                  type="checkbox"
+                                  checked={Boolean(srv.isExternal)}
+                                  onChange={(e) =>
+                                    handleUpdateServiceExternalInNewOrder(sIdx, {
+                                      isExternal: e.target.checked,
+                                      externalPaymentReceiverType: e.target.checked
+                                        ? srv.externalPaymentReceiverType || 'PROVEEDOR_EXTERNO'
+                                        : undefined,
+                                    })
+                                  }
+                                  className="w-3 h-3 rounded accent-sky-600 cursor-pointer"
+                                />
+                                <span>Servicio externo</span>
+                              </label>
+                            </td>
+                            <td className="py-2 px-3">
+                              {srv.isExternal ? (
+                                <div className="space-y-1">
+                                  <input
+                                    type="text"
+                                    value={srv.externalProvider || ''}
+                                    onChange={(e) =>
+                                      handleUpdateServiceExternalInNewOrder(sIdx, {
+                                        externalProvider: e.target.value,
+                                      })
+                                    }
+                                    placeholder="Proveedor externo..."
+                                    className="w-full p-1 rounded border border-sky-200 bg-white text-[11px]"
+                                  />
+                                  <select
+                                    value={srv.externalPaymentReceiverType || 'PROVEEDOR_EXTERNO'}
+                                    onChange={(e) =>
+                                      handleUpdateServiceExternalInNewOrder(sIdx, {
+                                        externalPaymentReceiverType: e.target
+                                          .value as ExternalServicePaymentReceiverType,
+                                      })
+                                    }
+                                    className="w-full p-1 rounded border border-sky-200 bg-white text-[10px] font-medium text-sky-900"
+                                  >
+                                    {(
+                                      Object.keys(
+                                        EXTERNAL_SERVICE_PAYMENT_RECEIVER_LABELS
+                                      ) as ExternalServicePaymentReceiverType[]
+                                    ).map((key) => (
+                                      <option key={key} value={key}>
+                                        Recibió: {EXTERNAL_SERVICE_PAYMENT_RECEIVER_LABELS[key]}
+                                      </option>
+                                    ))}
+                                  </select>
+                                  <input
+                                    type="text"
+                                    value={srv.externalPaymentReceiverName || ''}
+                                    onChange={(e) =>
+                                      handleUpdateServiceExternalInNewOrder(sIdx, {
+                                        externalPaymentReceiverName: e.target.value,
+                                      })
+                                    }
+                                    placeholder="Nombre quien recibió el pago..."
+                                    className="w-full p-1 rounded border border-sky-200 bg-white text-[10px]"
+                                  />
+                                </div>
+                              ) : (
+                                <TechnicianSearchPicker
+                                  technicians={technicians}
+                                  selectedId={srv.technicianId}
+                                  selectedName={srv.technician}
+                                  placeholder="Buscar técnico..."
+                                  emptyOptionLabel="Sin técnico específico"
+                                  size="sm"
+                                  onSelect={(next) =>
+                                    handleUpdateServiceTechnicianInNewOrder(sIdx, next)
+                                  }
+                                  onOpenCreateTech={(prefill) =>
+                                    handleOpenCreateTechModal(
+                                      { kind: 'create-service-row', index: sIdx },
+                                      prefill
+                                    )
+                                  }
+                                />
+                              )}
                             </td>
                             <td className="py-2 px-3 text-right">
                               <div className="inline-flex items-center gap-0.5 justify-end">
@@ -7852,15 +8174,90 @@ export const ServiceOrdersView: React.FC<ServiceOrdersViewProps> = ({ mode = 'AL
                       </button>
                     </div>
                   </div>
-                  <label className="inline-flex items-center gap-2 text-[11px] font-medium text-slate-600 cursor-pointer select-none pt-0.5">
-                    <input
-                      type="checkbox"
-                      checked={editServiceSavePreset}
-                      onChange={(e) => setEditServiceSavePreset(e.target.checked)}
-                      className="w-3.5 h-3.5 rounded accent-purple-600 cursor-pointer"
-                    />
-                    <span>Guardar también en servicios preguardados para futuras órdenes</span>
-                  </label>
+                  <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 pt-0.5">
+                    <label className="inline-flex items-center gap-2 text-[11px] font-semibold text-sky-800 cursor-pointer select-none">
+                      <input
+                        type="checkbox"
+                        checked={editServiceIsExternal}
+                        onChange={(e) => setEditServiceIsExternal(e.target.checked)}
+                        className="w-3.5 h-3.5 rounded accent-sky-600 cursor-pointer"
+                      />
+                      <span>Servicio externo (fuera de nuestra empresa)</span>
+                    </label>
+                    <label className="inline-flex items-center gap-2 text-[11px] font-medium text-slate-600 cursor-pointer select-none">
+                      <input
+                        type="checkbox"
+                        checked={editServiceSavePreset}
+                        onChange={(e) => setEditServiceSavePreset(e.target.checked)}
+                        className="w-3.5 h-3.5 rounded accent-purple-600 cursor-pointer"
+                      />
+                      <span>Guardar también en servicios preguardados para futuras órdenes</span>
+                    </label>
+                  </div>
+
+                  {editServiceIsExternal && (
+                    <div className="grid grid-cols-1 sm:grid-cols-12 gap-2 p-2.5 rounded-lg bg-sky-50 border border-sky-200">
+                      <div className="sm:col-span-4">
+                        <label className="block text-[10px] font-bold uppercase text-sky-800 mb-1">
+                          Taller / Proveedor externo
+                        </label>
+                        <input
+                          type="text"
+                          value={editServiceExternalProvider}
+                          onChange={(e) => setEditServiceExternalProvider(e.target.value)}
+                          placeholder="Ej. Tornería López, Latonería El Sol..."
+                          className="w-full p-1.5 rounded-lg border border-sky-300 bg-white text-xs text-slate-800"
+                        />
+                      </div>
+                      <div className="sm:col-span-4">
+                        <label className="block text-[10px] font-bold uppercase text-sky-800 mb-1">
+                          ¿Quién recibió el pago?
+                        </label>
+                        <select
+                          value={editServicePaymentReceiverType}
+                          onChange={(e) =>
+                            setEditServicePaymentReceiverType(
+                              e.target.value as ExternalServicePaymentReceiverType
+                            )
+                          }
+                          className="w-full p-1.5 rounded-lg border border-sky-300 bg-white text-xs font-medium text-slate-800"
+                        >
+                          {(
+                            Object.keys(
+                              EXTERNAL_SERVICE_PAYMENT_RECEIVER_LABELS
+                            ) as ExternalServicePaymentReceiverType[]
+                          ).map((key) => (
+                            <option key={key} value={key}>
+                              {EXTERNAL_SERVICE_PAYMENT_RECEIVER_LABELS[key]}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                      <div className="sm:col-span-4">
+                        <label className="block text-[10px] font-bold uppercase text-sky-800 mb-1">
+                          Nombre de quien recibió el pago
+                        </label>
+                        <input
+                          type="text"
+                          value={editServicePaymentReceiverName}
+                          onChange={(e) => setEditServicePaymentReceiverName(e.target.value)}
+                          placeholder={
+                            editServicePaymentReceiverType === 'EMPRESA'
+                              ? 'Ej. Caja principal / Punto de venta'
+                              : editServicePaymentReceiverType === 'PROVEEDOR_EXTERNO'
+                                ? 'Ej. Igual al proveedor o encargado'
+                                : editServicePaymentReceiverType === 'TECNICO'
+                                  ? 'Ej. Nombre del técnico'
+                                  : 'Ej. Nombre de la persona'
+                          }
+                          className="w-full p-1.5 rounded-lg border border-sky-300 bg-white text-xs text-slate-800"
+                        />
+                      </div>
+                      <p className="sm:col-span-12 text-[10px] text-sky-700">
+                        Los servicios externos se suman al total de la orden, pero no generan comisión para los técnicos internos.
+                      </p>
+                    </div>
+                  )}
                 </div>
 
                 {/* List of Services in Order */}
@@ -7877,32 +8274,109 @@ export const ServiceOrdersView: React.FC<ServiceOrdersViewProps> = ({ mode = 'AL
                       </thead>
                       <tbody className="divide-y divide-slate-100">
                         {editForm.servicesList.map((srv, sIdx) => (
-                          <tr key={srv.id || sIdx} className="hover:bg-slate-50 transition-colors">
+                          <tr
+                            key={srv.id || sIdx}
+                            className={
+                              srv.isExternal
+                                ? 'bg-sky-50/40 hover:bg-sky-50/70 transition-colors'
+                                : 'hover:bg-slate-50 transition-colors'
+                            }
+                          >
                             <td className="py-2.5 px-3">
-                              <span className="font-semibold text-slate-900">{srv.name}</span>
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <span className="font-semibold text-slate-900">{srv.name}</span>
+                                {srv.isExternal && (
+                                  <span className="px-1.5 py-0.5 rounded bg-sky-100 text-sky-800 border border-sky-200 text-[9px] font-bold uppercase tracking-wide">
+                                    Externo
+                                  </span>
+                                )}
+                              </div>
+                              <label className="inline-flex items-center gap-1.5 mt-1 text-[10px] text-slate-500 cursor-pointer select-none">
+                                <input
+                                  type="checkbox"
+                                  checked={Boolean(srv.isExternal)}
+                                  onChange={(e) =>
+                                    handleUpdateServiceExternalInEdit(sIdx, {
+                                      isExternal: e.target.checked,
+                                      externalPaymentReceiverType: e.target.checked
+                                        ? srv.externalPaymentReceiverType || 'PROVEEDOR_EXTERNO'
+                                        : undefined,
+                                    })
+                                  }
+                                  className="w-3 h-3 rounded accent-sky-600 cursor-pointer"
+                                />
+                                <span>Servicio externo</span>
+                              </label>
                             </td>
                             <td className="py-2.5 px-3">
-                              <TechnicianSearchPicker
-                                technicians={technicians}
-                                selectedId={srv.technicianId}
-                                selectedName={srv.technician}
-                                placeholder={
-                                  editForm.assignedTechnician
-                                    ? `Orden: ${editForm.assignedTechnician}`
-                                    : 'Buscar técnico registrado...'
-                                }
-                                emptyOptionLabel="Sin técnico específico"
-                                size="sm"
-                                onSelect={(next) =>
-                                  handleUpdateServiceTechnicianInEdit(sIdx, next)
-                                }
-                                onOpenCreateTech={(prefill) =>
-                                  handleOpenCreateTechModal(
-                                    { kind: 'edit-service-row', index: sIdx },
-                                    prefill
-                                  )
-                                }
-                              />
+                              {srv.isExternal ? (
+                                <div className="space-y-1">
+                                  <input
+                                    type="text"
+                                    value={srv.externalProvider || ''}
+                                    onChange={(e) =>
+                                      handleUpdateServiceExternalInEdit(sIdx, {
+                                        externalProvider: e.target.value,
+                                      })
+                                    }
+                                    placeholder="Proveedor externo..."
+                                    className="w-full p-1 rounded border border-sky-200 bg-white text-[11px]"
+                                  />
+                                  <select
+                                    value={srv.externalPaymentReceiverType || 'PROVEEDOR_EXTERNO'}
+                                    onChange={(e) =>
+                                      handleUpdateServiceExternalInEdit(sIdx, {
+                                        externalPaymentReceiverType: e.target
+                                          .value as ExternalServicePaymentReceiverType,
+                                      })
+                                    }
+                                    className="w-full p-1 rounded border border-sky-200 bg-white text-[10px] font-medium text-sky-900"
+                                  >
+                                    {(
+                                      Object.keys(
+                                        EXTERNAL_SERVICE_PAYMENT_RECEIVER_LABELS
+                                      ) as ExternalServicePaymentReceiverType[]
+                                    ).map((key) => (
+                                      <option key={key} value={key}>
+                                        Recibió: {EXTERNAL_SERVICE_PAYMENT_RECEIVER_LABELS[key]}
+                                      </option>
+                                    ))}
+                                  </select>
+                                  <input
+                                    type="text"
+                                    value={srv.externalPaymentReceiverName || ''}
+                                    onChange={(e) =>
+                                      handleUpdateServiceExternalInEdit(sIdx, {
+                                        externalPaymentReceiverName: e.target.value,
+                                      })
+                                    }
+                                    placeholder="Nombre quien recibió el pago..."
+                                    className="w-full p-1 rounded border border-sky-200 bg-white text-[10px]"
+                                  />
+                                </div>
+                              ) : (
+                                <TechnicianSearchPicker
+                                  technicians={technicians}
+                                  selectedId={srv.technicianId}
+                                  selectedName={srv.technician}
+                                  placeholder={
+                                    editForm.assignedTechnician
+                                      ? `Orden: ${editForm.assignedTechnician}`
+                                      : 'Buscar técnico registrado...'
+                                  }
+                                  emptyOptionLabel="Sin técnico específico"
+                                  size="sm"
+                                  onSelect={(next) =>
+                                    handleUpdateServiceTechnicianInEdit(sIdx, next)
+                                  }
+                                  onOpenCreateTech={(prefill) =>
+                                    handleOpenCreateTechModal(
+                                      { kind: 'edit-service-row', index: sIdx },
+                                      prefill
+                                    )
+                                  }
+                                />
+                              )}
                             </td>
                             <td className="py-2.5 px-3 text-right">
                               <div className="inline-flex items-center gap-0.5 justify-end">

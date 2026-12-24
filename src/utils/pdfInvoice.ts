@@ -1,6 +1,6 @@
 import { jsPDF } from 'jspdf';
 import QRCode from 'qrcode';
-import { Sale, BusinessSettings, Product, ServiceOrder, TechnicianPayout, PurchaseOrder, isSaleWithCredit, getServiceOrderPaymentSummary } from '../types';
+import { Sale, BusinessSettings, Product, ServiceOrder, TechnicianPayout, PurchaseOrder, isSaleWithCredit, getServiceOrderPaymentSummary, formatExternalServicePaymentReceiver } from '../types';
 import { formatUSD, formatBs, getPublicAppOrigin } from './whatsapp';
 import {
   normalizeImageUrl,
@@ -1868,8 +1868,12 @@ export async function generateServiceOrderInvoicePDF(
   const serviceRows: { name: string; technician: string; cost: number }[] =
     order.servicesList && order.servicesList.length > 0
       ? order.servicesList.map((s) => ({
-          name: s.name,
-          technician: s.technician || order.assignedTechnician || 'Taller',
+          name: s.isExternal
+            ? `${s.name} (Externo${s.externalProvider ? ` - ${s.externalProvider.trim()}` : ''})`
+            : s.name,
+          technician: s.isExternal
+            ? `Pago: ${formatExternalServicePaymentReceiver(s)}`
+            : s.technician || order.assignedTechnician || 'Taller',
           cost: Number(s.cost || 0),
         }))
       : [

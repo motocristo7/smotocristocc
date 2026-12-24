@@ -15,6 +15,8 @@ import {
   TechnicianDebtPaymentRecord,
   TechnicianDirectCollectionData,
   getServiceOrderPaymentSummary,
+  getServiceOrderLaborCommissionBaseUSD,
+  formatExternalServicePaymentReceiver,
   isSeatUpholsteryOrder,
   isSeatCoverOrder,
   SeatCoverFabricationLabor,
@@ -11089,11 +11091,15 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
       Array.isArray(order.servicesList) && order.servicesList.length > 0
         ? order.servicesList.map((srv) => {
             const cost = Math.max(0, Math.round((Number(srv.cost) || 0) * 100) / 100);
+            const baseName =
+              srv.name ||
+              (isUpholstery ? 'Trabajo de Tapicería' : order.serviceType || 'Servicio de Taller');
+            const externalMeta = srv.isExternal
+              ? ` [Externo${srv.externalProvider ? `: ${srv.externalProvider.trim()}` : ''} · Recibió pago: ${formatExternalServicePaymentReceiver(srv)}]`
+              : '';
             return {
-              name:
-                srv.name ||
-                (isUpholstery ? 'Trabajo de Tapicería' : order.serviceType || 'Servicio de Taller'),
-              category: defaultCategory,
+              name: `${baseName}${externalMeta}`,
+              category: srv.isExternal ? 'Servicio Externo' : defaultCategory,
               quantity: 1,
               unitPrice: cost,
               total: cost,
@@ -13161,16 +13167,17 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
   };
 
   const getOrderCommissionBaseUSD = (order: ServiceOrder): number => {
-    const servicesSum = Array.isArray(order.servicesList)
-      ? order.servicesList.reduce((acc, s) => acc + (Number(s.cost) || 0), 0)
-      : 0;
-    const base = Math.max(Number(order.laborCost) || 0, servicesSum);
-    return Math.round(base * 100) / 100;
+    return getServiceOrderLaborCommissionBaseUSD(order);
   };
 
   const getOrderServiceDescription = (order: ServiceOrder): string => {
     if (Array.isArray(order.servicesList) && order.servicesList.length > 0) {
-      return order.servicesList.map((s) => s.name).filter(Boolean).join(', ');
+      const internalServices = order.servicesList.filter((s) => !s.isExternal);
+      const source = internalServices.length > 0 ? internalServices : order.servicesList;
+      return source
+        .map((s) => (s.isExternal ? `${s.name} (Externo)` : s.name))
+        .filter(Boolean)
+        .join(', ');
     }
     return order.reportedIssue || order.serviceType || 'Servicio de taller';
   };

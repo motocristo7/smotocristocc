@@ -13,6 +13,8 @@ import {
   OpenAccount,
   isSaleWithCredit,
   getServiceOrderPaymentSummary,
+  getServiceOrderLaborCommissionBaseUSD,
+  formatExternalServicePaymentReceiver,
   getMercadoLibreDeliveryStatusMeta,
 } from '../types';
 
@@ -472,7 +474,12 @@ export function buildServiceStatusWhatsAppMessage(order: ServiceOrder, settings:
   }
 
   const servicesText = order.servicesList && order.servicesList.length > 0
-    ? `\n🛠️ *Servicios y Mano de Obra:*\n` + order.servicesList.map(s => `▪ ${s.name} (${formatUSD(s.cost)} / ${formatBs(s.cost * rate)})`).join('\n')
+    ? `\n🛠️ *Servicios y Mano de Obra:*\n` + order.servicesList.map((s) => {
+        const ext = s.isExternal
+          ? ` _(Externo${s.externalProvider ? ` · ${s.externalProvider.trim()}` : ''})_`
+          : '';
+        return `▪ ${s.name}${ext} (${formatUSD(s.cost)} / ${formatBs(s.cost * rate)})`;
+      }).join('\n')
     : (order.laborCost > 0 ? `\n🛠️ *Mano de Obra / Servicio:* ${formatUSD(order.laborCost)} (${formatBs(order.laborCost * rate)})` : '');
 
   const partsText = order.partsUsed.length > 0
@@ -961,12 +968,7 @@ export function buildTechnicianAssignedOrderWhatsAppMessage(
   const rate = order.bcvRate || settings.bcvRate;
   const businessName = (settings.commercialName || settings.name || 'MotoCristoc').toUpperCase();
 
-  const laborBaseUSD = Math.max(
-    Number(order.laborCost) || 0,
-    Array.isArray(order.servicesList)
-      ? order.servicesList.reduce((acc, s) => acc + (Number(s.cost) || 0), 0)
-      : 0
-  );
+  const laborBaseUSD = getServiceOrderLaborCommissionBaseUSD(order);
   const commissionRate = Number(technician.commissionRate) || 0;
   const estimatedCommissionUSD =
     commissionRate > 0 ? Math.round(((laborBaseUSD * commissionRate) / 100) * 100) / 100 : 0;
@@ -975,7 +977,11 @@ export function buildTechnicianAssignedOrderWhatsAppMessage(
     order.servicesList && order.servicesList.length > 0
       ? `\n🛠️ *Servicios asignados:*\n` +
         order.servicesList
-          .map((s) => `▪ ${s.name} (${formatUSD(s.cost)})`)
+          .map((s) =>
+            s.isExternal
+              ? `▪ ${s.name} (Externo · Recibió pago: ${formatExternalServicePaymentReceiver(s)}) (${formatUSD(s.cost)})`
+              : `▪ ${s.name} (${formatUSD(s.cost)})`
+          )
           .join('\n')
       : '';
 

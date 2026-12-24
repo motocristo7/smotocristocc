@@ -112,23 +112,18 @@ export function buildMercadoLibreTrackingUrl(sale: Pick<Sale, 'invoiceNumber' | 
   return `${appOrigin}/?trackMl=${encodeURIComponent(lookupToken)}`;
 }
 
+export const CATALOG_SHARE_URL = 'https://www.motocristoc.com/';
+
 /**
  * Builds the WhatsApp message and direct URL for a purchase invoice receipt (in USD & Bs a Tasa BCV)
- * Ultra-compact: only what was bought, condition (contado/crédito/mercadolibre), and payment details.
+ * Clean, compact structure without dividers, emoji clutter, or long promotional blocks.
  */
 export function buildInvoiceWhatsAppMessage(sale: Sale, settings: BusinessSettings): { message: string; url: string } {
   const rate = sale.bcvRate || settings.bcvRate;
+  const brandName = (settings.commercialName || settings.name || 'Servimotos Cristo Centro').trim();
   const itemsText = sale.items
-    .map(item => `▪ ${item.quantity}x ${item.name} (${formatUSD(item.total)})`)
+    .map((item) => `• ${item.quantity}x ${item.name} (${formatUSD(item.total)})`)
     .join('\n');
-
-  const appOrigin = getPublicAppOrigin().replace(/\/+$/, '');
-  const qrImageLink = `${appOrigin}${settings.bankDetails.pagoMovilQrUrl || '/assets/pagomovil_qr.jpeg'}`;
-  const storePromoFooter = `
-───────────────────────
-🔥🛵 *¡ENTRA EN NUESTRA TIENDA ONLINE PARA MÁS REPUESTOS, ACCESORIOS Y OFERTAS!* 🛒💨
-✨ *Explora todo nuestro catálogo en vivo aquí:*
-👉 *${appOrigin}/* 👈`;
 
   const isCredit = sale.paymentType === 'CREDITO';
   const isApartado = sale.paymentType === 'APARTADO';
@@ -137,181 +132,118 @@ export function buildInvoiceWhatsAppMessage(sale: Sale, settings: BusinessSettin
   const isMixtoWithCredit = isMixto && isSaleWithCredit(sale);
   const pendingBalanceUSD = Math.max(0, sale.total - (sale.creditPaidAmount || 0));
   const pendingBalanceBs = pendingBalanceUSD * rate;
-  const businessName = (settings.commercialName || settings.name || 'MotoCristoc').toUpperCase();
+  const totalBs = sale.totalBs || sale.total * rate;
+
+  const isBsMethod = (method?: string) =>
+    method === 'Pago Móvil' ||
+    method === 'Efectivo Bs' ||
+    method === 'Punto de Venta (Bs)' ||
+    method === 'Transferencia Bancaria Bs';
+
   const shippingLine =
     (sale.shippingCostUSD || 0) > 0
-      ? `🚚 *Gastos de Envío (${sale.shippingAgency || 'Encomienda'}${
+      ? `Envío (${sale.shippingAgency || 'Encomienda'}${
           sale.shippingState ? ` · ${sale.shippingState}` : ''
-        }):* *+${formatUSD(sale.shippingCostUSD || 0)}* (${formatBs(
+        }): +${formatUSD(sale.shippingCostUSD || 0)} (${formatBs(
           sale.shippingCostBs || (sale.shippingCostUSD || 0) * rate
-        )})${sale.shippingNotes ? ` — ${sale.shippingNotes}` : ''}\n`
+        )})\n`
       : '';
 
-  let message = '';
+  const pagoMovilLine = `Pago Móvil: ${settings.bankDetails.pagoMovilBank || '0134 - Banesco'} · ${settings.bankDetails.pagoMovilPhone || '0412-2242450'} · ${settings.bankDetails.pagoMovilId || 'V-19996141'}`;
+
+  let docTitle = `Factura #${sale.invoiceNumber}`;
+  let statusLine = '';
+  let extraLines: string[] = [];
 
   if (isApartado) {
-    // Sistema de Apartado: Comprobante con abono inicial, saldo para retirar y datos para futuros abonos
+    docTitle = `Comprobante de Apartado #${sale.invoiceNumber}`;
     const paidUSD = sale.creditPaidAmount || 0;
     const paidBs = sale.creditPaidAmountBs || paidUSD * rate;
     const initialIsBs =
       sale.creditInitialPaymentCurrency === 'BS' ||
-      (!sale.creditInitialPaymentCurrency &&
-        (sale.paymentMethod === 'Pago Móvil' ||
-          sale.paymentMethod === 'Efectivo Bs' ||
-          sale.paymentMethod === 'Punto de Venta (Bs)' ||
-          sale.paymentMethod === 'Transferencia Bancaria Bs'));
-    const abonoLine =
+      (!sale.creditInitialPaymentCurrency && isBsMethod(sale.paymentMethod));
+    const abonoPart =
       paidUSD > 0
-        ? initialIsBs
-          ? `💵 Abono Inicial / Reserva: *${formatBs(paidBs)}* (Equiv. *${formatUSD(paidUSD)}* BCV)\n`
-          : `💵 Abono Inicial / Reserva: *${formatUSD(paidUSD)}* (Equiv. *${formatBs(paidBs)}* BCV)\n`
+        ? `Abonado ${initialIsBs ? formatBs(paidBs) : formatUSD(paidUSD)} · `
         : '';
-
-    message = `🔒 *COMPROBANTE DE APARTADO #${sale.invoiceNumber}* - *${businessName}*
-
-🛒 *Mercancía Apartada:*
-${itemsText}
-
-${shippingLine}💰 *Total del Apartado:* *${formatUSD(sale.total)}* | *${formatBs(sale.totalBs || sale.total * rate)}*
-📌 Condición: *SISTEMA DE APARTADO* (${sale.creditDays || 15} días para retirar)
-⏳ Fecha Límite de Retiro: *${sale.creditDueDate || 'A convenir'}*
-${abonoLine}⚠️ *Saldo Restante para Retirar:* *${formatUSD(pendingBalanceUSD)}* | *${formatBs(pendingBalanceBs)}* (Tasa BCV: ${rate.toFixed(2)})
-
-📲 *Datos para abonos / liquidación:*
-🏦 Banco: ${settings.bankDetails.pagoMovilBank || '0134 - Banesco'}
-📱 Pago Móvil: ${settings.bankDetails.pagoMovilPhone || '0412-2242450'}
-🆔 CI/RIF: ${settings.bankDetails.pagoMovilId || 'V-19996141'}
-🖼️ QR: ${qrImageLink}
-
-📎 Le adjuntamos su Comprobante de Apartado en PDF.${storePromoFooter}`;
+    statusLine = `*Estado:* Apartado (${sale.creditDays || 15} días, retiro: ${sale.creditDueDate || 'A convenir'}) · ${sale.paymentMethod || 'Por definir'}`;
+    extraLines = [
+      `*Saldo:* ${abonoPart}Restante ${formatUSD(pendingBalanceUSD)} (${formatBs(pendingBalanceBs)})`,
+      pagoMovilLine,
+    ];
   } else if (isCredit) {
-    // Venta a Crédito: Nota de Crédito con saldo pendiente y datos para el pago
     const paidUSD = sale.creditPaidAmount || 0;
     const paidBs = sale.creditPaidAmountBs || paidUSD * rate;
     const initialIsBs =
       sale.creditInitialPaymentCurrency === 'BS' ||
-      (!sale.creditInitialPaymentCurrency &&
-        (sale.paymentMethod === 'Pago Móvil' ||
-          sale.paymentMethod === 'Efectivo Bs' ||
-          sale.paymentMethod === 'Punto de Venta (Bs)' ||
-          sale.paymentMethod === 'Transferencia Bancaria Bs'));
-    const abonoLine =
+      (!sale.creditInitialPaymentCurrency && isBsMethod(sale.paymentMethod));
+    const abonoPart =
       paidUSD > 0
-        ? initialIsBs
-          ? `💵 Abono Inicial: *${formatBs(paidBs)}* (Equiv. *${formatUSD(paidUSD)}* BCV)\n`
-          : `💵 Abono Inicial: *${formatUSD(paidUSD)}* (Equiv. *${formatBs(paidBs)}* BCV)\n`
+        ? `Abonado ${initialIsBs ? formatBs(paidBs) : formatUSD(paidUSD)} · `
         : '';
-
-    message = `📋 *NOTA DE CRÉDITO #${sale.invoiceNumber}* - *${businessName}*
-
-🛒 *Detalle de compra:*
-${itemsText}
-
-${shippingLine}💰 *Monto Total:* *${formatUSD(sale.total)}* | *${formatBs(sale.totalBs || sale.total * rate)}*
-📌 Condición: *A CRÉDITO* (${sale.creditDays || 15} días)
-⏳ Fecha de Vencimiento: *${sale.creditDueDate || 'A convenir'}*
-${abonoLine}⚠️ *Saldo Pendiente por Pagar:* *${formatUSD(pendingBalanceUSD)}* | *${formatBs(pendingBalanceBs)}* (Tasa BCV: ${rate.toFixed(2)})
-
-📲 *Datos para el pago:*
-🏦 Banco: ${settings.bankDetails.pagoMovilBank || '0134 - Banesco'}
-📱 Pago Móvil: ${settings.bankDetails.pagoMovilPhone || '0412-2242450'}
-🆔 CI/RIF: ${settings.bankDetails.pagoMovilId || 'V-19996141'}
-🖼️ QR: ${qrImageLink}
-
-📎 Le adjuntamos su Nota de Crédito en PDF.${storePromoFooter}`;
+    statusLine = `*Estado:* Crédito (${sale.creditDays || 15} días, vence: ${sale.creditDueDate || 'A convenir'}) · ${sale.paymentMethod || 'Por definir'}`;
+    extraLines = [
+      `*Saldo:* ${abonoPart}Restante ${formatUSD(pendingBalanceUSD)} (${formatBs(pendingBalanceBs)})`,
+      pagoMovilLine,
+    ];
   } else if (isMixtoWithCredit && sale.creditStatus !== 'PAGADO' && pendingBalanceUSD > 0.01) {
-    // Pago Mixto con parte De Contado y parte A Crédito pendiente
-    const mixtoLines = (sale.paymentSplits || [])
+    const splitSummary = (sale.paymentSplits || [])
       .map((sp) => {
-        const label = sp.splitType === 'CREDITO' ? '⏳ A Crédito' : `✅ Contado (${sp.paymentMethod})`;
-        const spBs = sp.amountBs || sp.amountUSD * rate;
-        const isBsMethod =
-          sp.splitType !== 'CREDITO' &&
-          (sp.paymentMethod === 'Pago Móvil' ||
-            sp.paymentMethod === 'Efectivo Bs' ||
-            sp.paymentMethod === 'Punto de Venta (Bs)' ||
-            sp.paymentMethod === 'Transferencia Bancaria Bs');
-        const amountText = isBsMethod
-          ? `*${formatBs(spBs)}* (Equiv. ${formatUSD(sp.amountUSD)} BCV)`
-          : `*${formatUSD(sp.amountUSD)}* (${formatBs(spBs)})`;
-        return `   • ${label}: ${amountText}${sp.reference ? ` · Ref: ${sp.reference}` : ''}`;
+        const label = sp.splitType === 'CREDITO' ? 'Crédito' : sp.paymentMethod;
+        const amount =
+          sp.splitType !== 'CREDITO' && isBsMethod(sp.paymentMethod)
+            ? formatBs(sp.amountBs || sp.amountUSD * rate)
+            : formatUSD(sp.amountUSD);
+        return `${label} ${amount}`;
       })
-      .join('\n');
-
-    message = `📄 *FACTURA DE COMPRA #${sale.invoiceNumber}* - *${businessName}*
-
-🛒 *Detalle de compra:*
-${itemsText}
-
-${shippingLine}💰 *Monto Total:* *${formatUSD(sale.total)}* | *${formatBs(sale.totalBs || sale.total * rate)}*
-📌 Condición: *PAGO MIXTO (CONTADO + CRÉDITO ${sale.creditDays || 15} días)*
-💳 *Desglose de pago:*
-${mixtoLines}
-💵 Pagado / Abonado: *${formatUSD(sale.creditPaidAmount || 0)}*
-⏳ Fecha de Vencimiento: *${sale.creditDueDate || 'A convenir'}*
-⚠️ *Saldo Pendiente por Pagar:* *${formatUSD(pendingBalanceUSD)}* | *${formatBs(pendingBalanceBs)}* (Tasa BCV: ${rate.toFixed(2)})
-
-📲 *Datos para el pago del saldo:*
-🏦 Banco: ${settings.bankDetails.pagoMovilBank || '0134 - Banesco'}
-📱 Pago Móvil: ${settings.bankDetails.pagoMovilPhone || '0412-2242450'}
-🆔 CI/RIF: ${settings.bankDetails.pagoMovilId || 'V-19996141'}
-🖼️ QR: ${qrImageLink}
-
-📎 Le adjuntamos su Factura en PDF.${storePromoFooter}`;
+      .join(', ');
+    statusLine = `*Estado:* Pago Mixto (Crédito ${sale.creditDays || 15} días, vence: ${sale.creditDueDate || 'A convenir'}) · ${splitSummary}`;
+    extraLines = [
+      `*Saldo pendiente:* ${formatUSD(pendingBalanceUSD)} (${formatBs(pendingBalanceBs)})`,
+      pagoMovilLine,
+    ];
+  } else if (isMercadoLibre) {
+    const mlStatusMeta = getMercadoLibreDeliveryStatusMeta(sale);
+    const mlTrackingUrl = buildMercadoLibreTrackingUrl(sale);
+    const deliveryShort =
+      sale.mercadolibreDeliveryType === 'RETIRO_TIENDA'
+        ? 'Retiro en tienda'
+        : `Envío ${sale.mercadolibreShippingCourier || 'Encomienda'}${
+            sale.mercadolibreTrackingNumber ? ` (Guía: ${sale.mercadolibreTrackingNumber})` : ''
+          }`;
+    statusLine = `*Estado:* MercadoLibre (Pagado) · ${deliveryShort}`;
+    extraLines = [
+      ...(mlStatusMeta ? [`Envío: ${mlStatusMeta.headline}`] : []),
+      `Seguimiento: ${mlTrackingUrl}`,
+    ];
+  } else if (isMixto) {
+    const splitSummary = (sale.paymentSplits || [])
+      .map((sp) => {
+        const label = sp.splitType === 'CREDITO' ? 'Crédito liquidado' : sp.paymentMethod;
+        const amount =
+          sp.splitType !== 'CREDITO' && isBsMethod(sp.paymentMethod)
+            ? formatBs(sp.amountBs || sp.amountUSD * rate)
+            : formatUSD(sp.amountUSD);
+        return `${label} ${amount}${sp.reference ? ` Ref:${sp.reference}` : ''}`;
+      })
+      .join(', ');
+    statusLine = `*Estado:* Pago Mixto (Pagado) · ${splitSummary}`;
   } else {
-    // Venta de Contado, Pago Mixto (pagado en su totalidad) o MercadoLibre
-    const mixtoLines = isMixto
-      ? (sale.paymentSplits || [])
-          .map((sp) => {
-            const spBs = sp.amountBs || sp.amountUSD * rate;
-            const isBsMethod =
-              sp.splitType !== 'CREDITO' &&
-              (sp.paymentMethod === 'Pago Móvil' ||
-                sp.paymentMethod === 'Efectivo Bs' ||
-                sp.paymentMethod === 'Punto de Venta (Bs)' ||
-                sp.paymentMethod === 'Transferencia Bancaria Bs');
-            const amountText = isBsMethod
-              ? `*${formatBs(spBs)}* (Equiv. ${formatUSD(sp.amountUSD)} BCV)`
-              : `*${formatUSD(sp.amountUSD)}* (${formatBs(spBs)})`;
-            return `   • ${sp.splitType === 'CREDITO' ? 'Parte a Crédito (Liquidada)' : sp.paymentMethod}: ${amountText}${sp.reference ? ` · Ref: ${sp.reference}` : ''}`;
-          })
-          .join('\n')
-      : '';
-    const mlStatusMeta = isMercadoLibre ? getMercadoLibreDeliveryStatusMeta(sale) : null;
-    const mlTrackingUrl = isMercadoLibre ? buildMercadoLibreTrackingUrl(sale) : '';
-    const mlDeliveryLines = isMercadoLibre
-      ? `${
-          sale.mercadolibreDeliveryType === 'RETIRO_TIENDA'
-            ? `\n🏪 *Modalidad de Entrega:* Retiro en nuestra Tienda Física`
-            : `\n🚚 *Modalidad de Entrega:* Envío por *${sale.mercadolibreShippingCourier || 'Encomienda'}*${
-                sale.mercadolibreTrackingNumber
-                  ? `\n🔎 *Número de Guía:* *${sale.mercadolibreTrackingNumber}*`
-                  : ''
-              }`
-        }${
-          mlStatusMeta
-            ? `\n📦 *Estado:* ${mlStatusMeta.isDelivered ? '✅' : '⏳'} *${mlStatusMeta.headline}*`
-            : ''
-        }\n🔗 *Haz seguimiento en vivo aquí:*\n${mlTrackingUrl}`
-      : '';
+    statusLine = `*Estado:* Contado (Pagado) · ${sale.paymentMethod || 'Pago Móvil / Divisas'}`;
+  }
 
-    const conditionText = isMercadoLibre
-      ? `📌 Condición: *MERCADOLIBRE* 📦 (Pagado)${mlDeliveryLines}`
-      : isMixto
-      ? `📌 Condición: *PAGO MIXTO (PAGADO)* ✅\n💳 *Desglose de pago:*\n${mixtoLines}`
-      : `📌 Condición: *DE CONTADO (PAGADO)* ✅\n💳 Método: ${sale.paymentMethod || 'Pago Móvil / Divisas'}`;
+  const extraBlock = extraLines.length > 0 ? `\n${extraLines.join('\n')}` : '';
 
-    message = `📄 *FACTURA DE COMPRA #${sale.invoiceNumber}* - *${businessName}*
+  const message = `*${brandName}*
+${docTitle}
 
-🛒 *Detalle de compra:*
 ${itemsText}
 
-${shippingLine}💰 *Total Pagado:* *${formatUSD(sale.total)}* | *${formatBs(sale.totalBs || sale.total * rate)}* (Tasa BCV: ${rate.toFixed(2)})
-${conditionText}
+${shippingLine}*Total:* ${formatUSD(sale.total)} (${formatBs(totalBs)})
+${statusLine}${extraBlock}
 
-📎 Le adjuntamos su Factura de Compra en PDF.
-¡Muchas gracias por su compra en ${settings.commercialName || settings.name}!${storePromoFooter}`;
-  }
+Adjuntamos su factura en PDF. ¡Gracias por su compra!
+Catálogo: ${CATALOG_SHARE_URL}`;
 
   const url = buildWhatsAppSendUrl(sale.customerPhone, message);
 
@@ -444,99 +376,80 @@ export function buildServiceStatusWhatsAppMessage(order: ServiceOrder, settings:
   const rate = order.bcvRate || settings.bcvRate;
   const totalBs = order.totalCostBs || order.totalCost * rate;
   const appOrigin = getPublicAppOrigin();
+  const brandName = (settings.commercialName || settings.name || 'Servimotos Cristo Centro').trim();
   const trackingLink = `${appOrigin}/?trackPhone=${encodeURIComponent(order.customerPhone)}`;
-  const qrImageLink = `${appOrigin}${settings.bankDetails.pagoMovilQrUrl || '/assets/pagomovil_qr.jpeg'}`;
 
   const isSeatOrder = order.entryType === 'ASIENTO';
-  let statusHeader = '';
+  let statusLabel = '';
 
   switch (order.status) {
     case 'CREADA':
-      statusHeader = isSeatOrder
-        ? '📋 *ORDEN DE ASIENTO REGISTRADA (EN ESPERA)*'
-        : '📋 *ORDEN DE SERVICIO REGISTRADA (EN ESPERA)*';
+      statusLabel = 'En espera';
       break;
     case 'EN_PROCESO':
-      statusHeader = isSeatOrder
-        ? '✂️ *TU ASIENTO ESTÁ EN PROCESO DE TRABAJO*'
-        : '🔧 *TU MOTO ESTÁ EN PROCESO DE SERVICIO*';
+      statusLabel = 'En proceso';
       break;
     case 'CULMINADA':
-      statusHeader = isSeatOrder
-        ? '✅ *¡ASIENTO LISTO PARA ENTREGA!*'
-        : '✅ *¡TRABAJO CULMINADO - LISTA PARA ENTREGA!*';
+      statusLabel = 'Listo para entrega';
       break;
     case 'ENTREGADA':
-      statusHeader = isSeatOrder
-        ? '🏁 *ASIENTO ENTREGADO AL CLIENTE*'
-        : '🏁 *VEHÍCULO ENTREGADO AL CLIENTE*';
+      statusLabel = 'Entregado';
       break;
   }
 
-  const servicesText = order.servicesList && order.servicesList.length > 0
-    ? `\n🛠️ *Servicios y Mano de Obra:*\n` + order.servicesList.map((s) => {
-        const ext = s.isExternal
-          ? ` _(Externo${s.externalProvider ? ` · ${s.externalProvider.trim()}` : ''})_`
-          : '';
-        return `▪ ${s.name}${ext} (${formatUSD(s.cost)} / ${formatBs(s.cost * rate)})`;
-      }).join('\n')
-    : (order.laborCost > 0 ? `\n🛠️ *Mano de Obra / Servicio:* ${formatUSD(order.laborCost)} (${formatBs(order.laborCost * rate)})` : '');
+  const detailLines: string[] = [];
+  if (order.servicesList && order.servicesList.length > 0) {
+    order.servicesList.forEach((s) => {
+      const ext = s.isExternal
+        ? ` (Externo${s.externalProvider ? ` · ${s.externalProvider.trim()}` : ''})`
+        : '';
+      detailLines.push(`• ${s.name}${ext} (${formatUSD(s.cost)})`);
+    });
+  } else if (order.laborCost > 0) {
+    detailLines.push(`• Mano de obra (${formatUSD(order.laborCost)})`);
+  }
 
-  const partsText = order.partsUsed.length > 0
-    ? `\n🔩 *Repuestos e insumos utilizados:*\n` + order.partsUsed.map(p => `▪ ${p.quantity}x ${p.name} (${formatUSD(p.total)} / ${formatBs(p.total * rate)})`).join('\n')
-    : '';
+  if (order.partsUsed.length > 0) {
+    order.partsUsed.forEach((p) => {
+      detailLines.push(`• ${p.quantity}x ${p.name} (${formatUSD(p.total)})`);
+    });
+  }
 
-  const vehicleBlock = isSeatOrder
-    ? `🪑 *INGRESO DE ASIENTO* · Modelo de Moto: *${moto.model || 'N/A'}*`
-    : `🛵 *MOTO:* ${moto.brand} ${moto.model} · Placa: *${moto.plate.toUpperCase()}*\n🎨 Color: ${moto.color} | 🧭 Km: ${moto.mileage.toLocaleString()} km`;
+  const vehicleLine = isSeatOrder
+    ? `Asiento: ${moto.model || 'N/A'}`
+    : `Moto: ${moto.brand} ${moto.model} · Placa ${moto.plate.toUpperCase()}`;
 
   const paySummary = getServiceOrderPaymentSummary(order, rate);
-  const paymentStatusBlock =
+  const paymentStatusLine =
     paySummary.paymentStatus === 'PAGADO'
-      ? `✅ *ESTADO DE PAGO: PAGADO EN SU TOTALIDAD*\n💵 *Total Cancelado:* ${formatUSD(paySummary.paidUSD)} (${formatBs(paySummary.paidBs)})\n📌 *Saldo Pendiente:* $0.00`
+      ? `*Estado:* Pagado · ${formatUSD(paySummary.paidUSD)} (${formatBs(paySummary.paidBs)})`
       : paySummary.paymentStatus === 'ABONO'
-      ? `💳 *ESTADO DE PAGO: ABONO PARCIAL REGISTRADO*\n✅ *Total Abonado:* ${formatUSD(paySummary.paidUSD)} (${formatBs(paySummary.paidBs)})\n⚠️ *Saldo Restante por Pagar:* *${formatUSD(paySummary.remainingUSD)}* | *${formatBs(paySummary.remainingBs)}*`
-      : `⏳ *ESTADO DE PAGO:* Pendiente por pagar`;
+      ? `*Estado:* Abono (${formatUSD(paySummary.paidUSD)}) · Restante: ${formatUSD(paySummary.remainingUSD)} (${formatBs(paySummary.remainingBs)})`
+      : `*Estado:* Pendiente por pagar`;
 
-  const paymentCoordsBlock =
+  const paymentCoordsLine =
     paySummary.paymentStatus === 'PAGADO'
-      ? `✅ *Gracias por su pago. Esta orden se encuentra cancelada al 100%.*`
-      : `📲 *DATOS PAGO MÓVIL${paySummary.paymentStatus === 'ABONO' ? ' (PARA CANCELAR SALDO RESTANTE)' : ''}:*
-🏦 Banco: ${settings.bankDetails.pagoMovilBank || '0134 - Banesco'}
-📱 Celular: ${settings.bankDetails.pagoMovilPhone || '0412-2242450'}
-🆔 Cédula: ${settings.bankDetails.pagoMovilId || 'V-19996141'}
-🖼️ Escanea el código QR para pagar:
-👉 ${qrImageLink}`;
+      ? ''
+      : `\nPago Móvil: ${settings.bankDetails.pagoMovilBank || '0134 - Banesco'} · ${settings.bankDetails.pagoMovilPhone || '0412-2242450'} · ${settings.bankDetails.pagoMovilId || 'V-19996141'}`;
 
-  const warrantyBlock = order.isWarranty
-    ? `\n🛡️ *INGRESO POR GARANTÍA DE TRABAJO ANTERIOR*${order.warrantyOriginalOrderNumber ? ` (Ref: ${order.warrantyOriginalOrderNumber})` : ''}${order.warrantyNotes ? `\n📋 Detalle garantía: ${order.warrantyNotes}` : ''}`
+  const warrantyLine = order.isWarranty
+    ? `\nGarantía${order.warrantyOriginalOrderNumber ? ` (Ref: ${order.warrantyOriginalOrderNumber})` : ''}${order.warrantyNotes ? `: ${order.warrantyNotes}` : ''}`
     : '';
 
-  const message = `🏍️ *${settings.name.toUpperCase()}* 🏍️
-───────────────────────
-${statusHeader}
-🔖 *Orden:* #${order.orderNumber}
-👤 Cliente: *${order.customerName}*
-${vehicleBlock}
-🛠️ Tipo de Servicio: *${order.serviceType}*${warrantyBlock}
-───────────────────────
-📝 *${isSeatOrder ? 'Trabajo por Hacerle al Asiento' : 'Trabajo Solicitado / Falla'}:*
-${order.reportedIssue}
-${order.diagnosis ? `\n🔍 *Diagnóstico Técnico:* ${order.diagnosis}` : ''}
-${servicesText}
-${partsText}
-───────────────────────
-💵 *Mano de Obra + Repuestos:* ${formatUSD(order.totalCost)}
-📊 *Tasa BCV del día:* Bs. ${rate.toFixed(2)}
-🇻🇪 *Total en Bolívares:* ${formatBs(totalBs)}
-${paymentStatusBlock}
-${order.estimatedDelivery ? `⏰ Entrega estimada: ${order.estimatedDelivery}\n` : ''}
-${paymentCoordsBlock}
-───────────────────────
-🔎 *Consulta en tiempo real el historial y estado de tu moto:*
-🔗 ${trackingLink}
+  const detailsBlock = detailLines.length > 0 ? `\n\n${detailLines.join('\n')}` : '';
 
-¡Estamos para brindarte la mejor calidad y seguridad sobre dos ruedas! 🔧🛡️`;
+  const message = `*${brandName}*
+${isSeatOrder ? 'Orden de Asiento' : 'Orden de Taller'} #${order.orderNumber} · ${statusLabel}
+
+Cliente: ${order.customerName}
+${vehicleLine}
+Servicio: ${order.serviceType} · ${order.reportedIssue}${order.diagnosis ? `\nDiagnóstico: ${order.diagnosis}` : ''}${warrantyLine}${detailsBlock}
+
+*Total:* ${formatUSD(order.totalCost)} (${formatBs(totalBs)})
+${paymentStatusLine}${order.estimatedDelivery ? `\nEntrega estimada: ${order.estimatedDelivery}` : ''}${paymentCoordsLine}
+
+Seguimiento: ${trackingLink}
+Catálogo: ${CATALOG_SHARE_URL}`;
 
   const url = buildWhatsAppSendUrl(order.customerPhone, message);
 
@@ -966,63 +879,53 @@ export function buildTechnicianAssignedOrderWhatsAppMessage(
 ): { message: string; url: string } {
   const moto = order.motorcycle;
   const rate = order.bcvRate || settings.bcvRate;
-  const businessName = (settings.commercialName || settings.name || 'MotoCristoc').toUpperCase();
+  const brandName = (settings.commercialName || settings.name || 'Servimotos Cristo Centro').trim();
 
   const laborBaseUSD = getServiceOrderLaborCommissionBaseUSD(order);
   const commissionRate = Number(technician.commissionRate) || 0;
   const estimatedCommissionUSD =
     commissionRate > 0 ? Math.round(((laborBaseUSD * commissionRate) / 100) * 100) / 100 : 0;
 
-  const servicesText =
-    order.servicesList && order.servicesList.length > 0
-      ? `\n🛠️ *Servicios asignados:*\n` +
-        order.servicesList
-          .map((s) =>
-            s.isExternal
-              ? `▪ ${s.name} (Externo · Recibió pago: ${formatExternalServicePaymentReceiver(s)}) (${formatUSD(s.cost)})`
-              : `▪ ${s.name} (${formatUSD(s.cost)})`
-          )
-          .join('\n')
-      : '';
-
-  const partsText =
-    order.partsUsed.length > 0
-      ? `\n🔩 *Repuestos asignados (${order.partsUsed.length}):*\n` +
-        order.partsUsed
-          .map((p) => `▪ ${p.quantity}x ${p.name}${p.productId ? '' : ' (Externo)'}`)
-          .join('\n')
-      : '\n🔩 *Repuestos:* Sin repuestos asignados aún.';
+  const detailLines: string[] = [];
+  if (order.servicesList && order.servicesList.length > 0) {
+    order.servicesList.forEach((s) => {
+      detailLines.push(
+        s.isExternal
+          ? `• ${s.name} (Externo · Recibió pago: ${formatExternalServicePaymentReceiver(s)}) (${formatUSD(s.cost)})`
+          : `• ${s.name} (${formatUSD(s.cost)})`
+      );
+    });
+  }
+  if (order.partsUsed.length > 0) {
+    order.partsUsed.forEach((p) => {
+      detailLines.push(`• ${p.quantity}x ${p.name}${p.productId ? '' : ' (Externo)'}`);
+    });
+  }
 
   const commissionLine =
     commissionRate > 0
-      ? `\n💼 *Tu Comisión (${commissionRate}%):* *${formatUSD(estimatedCommissionUSD)}* (${formatBs(estimatedCommissionUSD * rate)})`
+      ? `\n*Comisión (${commissionRate}%):* ${formatUSD(estimatedCommissionUSD)} (${formatBs(estimatedCommissionUSD * rate)})`
       : '';
 
   const isSeatOrder = order.entryType === 'ASIENTO';
-  const techVehicleBlock = isSeatOrder
-    ? `🪑 *Ingreso de Asiento* · Modelo de Moto: *${moto.model || 'N/A'}*`
-    : `🛵 *Moto:* ${moto.brand} ${moto.model}${moto.year ? ` (${moto.year})` : ''}\n🪪 *Placa:* *${moto.plate.toUpperCase()}*\n🎨 Color: ${moto.color || 'N/A'} | 🧭 Km: ${moto.mileage.toLocaleString()} | ⛽ Gas: ${order.fuelLevel}`;
+  const techVehicleLine = isSeatOrder
+    ? `Asiento: ${moto.model || 'N/A'}`
+    : `Moto: ${moto.brand} ${moto.model}${moto.year ? ` (${moto.year})` : ''} · Placa ${moto.plate.toUpperCase()} · Km ${moto.mileage.toLocaleString()}`;
 
   const techWarrantyLine = order.isWarranty
-    ? `\n🛡️ *INGRESO POR GARANTÍA DE TRABAJO ANTERIOR*${order.warrantyOriginalOrderNumber ? ` (Orden anterior: ${order.warrantyOriginalOrderNumber})` : ''}${order.warrantyNotes ? `\n📋 Motivo garantía: ${order.warrantyNotes}` : ''}`
+    ? `\nGarantía${order.warrantyOriginalOrderNumber ? ` (Ref: ${order.warrantyOriginalOrderNumber})` : ''}${order.warrantyNotes ? `: ${order.warrantyNotes}` : ''}`
     : '';
 
-  const message = `🔧 *${businessName}* · NUEVA ORDEN ASIGNADA
-───────────────────────
-Hola *${technician.name}*, se te ha asignado un nuevo trabajo en el taller:
+  const detailsBlock = detailLines.length > 0 ? `\n\n${detailLines.join('\n')}` : '';
 
-🔖 *Orden:* #${order.orderNumber}
-🛠️ *Tipo de Servicio:* *${order.serviceType}*${techWarrantyLine}
-${techVehicleBlock}
-👤 *Cliente:* ${order.customerName} (${order.customerPhone})
-───────────────────────
-📝 *${isSeatOrder ? 'Descripción del Trabajo al Asiento' : 'Falla / Trabajo a Realizar'}:*
-${order.reportedIssue}
-${order.diagnosis ? `\n🔍 *Diagnóstico Inicial:*\n${order.diagnosis}` : ''}${servicesText}${partsText}
-───────────────────────
-💵 *Mano de Obra:* ${formatUSD(laborBaseUSD)} (${formatBs(laborBaseUSD * rate)})${commissionLine}
-${order.estimatedDelivery ? `⏰ *Entrega Estimada:* ${order.estimatedDelivery}\n` : ''}
-Por favor revisar e iniciar el servicio. ¡Gracias por tu compromiso! 🏍️`;
+  const message = `*${brandName}*
+Orden asignada #${order.orderNumber} · ${technician.name}
+
+Cliente: ${order.customerName} (${order.customerPhone})
+${techVehicleLine}
+Servicio: ${order.serviceType} · ${order.reportedIssue}${order.diagnosis ? `\nDiagnóstico: ${order.diagnosis}` : ''}${techWarrantyLine}${detailsBlock}
+
+*Mano de obra:* ${formatUSD(laborBaseUSD)} (${formatBs(laborBaseUSD * rate)})${commissionLine}${order.estimatedDelivery ? `\nEntrega estimada: ${order.estimatedDelivery}` : ''}`;
 
   const targetPhone = technician.phone || order.assignedTechnicianPhone || '';
   const url = buildWhatsAppSendUrl(targetPhone, message);

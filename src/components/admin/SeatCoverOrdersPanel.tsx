@@ -1081,38 +1081,38 @@ export const SeatCoverOrdersPanel: React.FC<SeatCoverOrdersPanelProps> = ({
         ? 'Cortado (pasando a costura)'
         : 'Recibido en tapicería';
 
+    const brandName = (settings.commercialName || settings.name || 'Servimotos Cristo Centro').trim();
     const lines = [
-      `Hola ${order.customerName}, te saludamos de *${settings.commercialName}* 🏍️✂️`,
+      `*${brandName}*`,
+      `Forro de Asiento #${order.orderNumber}`,
       ``,
-      `Actualización de tu *Forro de Asiento* (Orden *#${order.orderNumber}*):`,
-      `• *Modelo:* ${cp?.coverModel || order.motorcycle?.model || 'Forro de asiento'}${
+      `• Modelo: ${cp?.coverModel || order.motorcycle?.model || 'Forro de asiento'}${
         cp?.coverColorMaterial ? ` (${cp.coverColorMaterial})` : ''
       }`,
-      `• *Progreso actual:* ${stageLabel}`,
-      `• *Cortado:* ${cp?.isCut ? '✅ Sí' : '⏳ Pendiente'}`,
-      `• *Cosido:* ${cp?.isSewn ? '✅ Sí' : '⏳ Pendiente'}`,
+      `• Progreso: ${stageLabel}`,
+      `• Cortado: ${cp?.isCut ? 'Sí' : 'Pendiente'}`,
+      `• Cosido: ${cp?.isSewn ? 'Sí' : 'Pendiente'}`,
     ];
 
     if (cp?.deliveryMode === 'ENVIO') {
       lines.push(
-        `• *Entregado en agencia:* ${cp?.isDeliveredToAgency ? `✅ Sí (${cp.shippingAgency || 'Agencia'})` : '⏳ Pendiente'}`
+        `• Agencia: ${cp?.isDeliveredToAgency ? `Entregado (${cp.shippingAgency || 'Agencia'})` : 'Pendiente'}`
       );
       if (cp?.shippingGuideNumber) {
-        lines.push(`• *N° de Guía:* ${cp.shippingGuideNumber}`);
+        lines.push(`• Guía: ${cp.shippingGuideNumber}`);
       }
       if (cp?.shippingTrackingUrl) {
         lines.push(
-          `• *Link de Rastreo:* ${sanitizeShippingTrackingUrl(cp.shippingTrackingUrl, zoomDefaultUrl)}`
+          `• Rastreo: ${sanitizeShippingTrackingUrl(cp.shippingTrackingUrl, zoomDefaultUrl)}`
         );
       }
     }
 
+    lines.push(``);
     if (order.customerDocument) {
-      lines.push(
-        ``,
-        `También puedes ver el progreso y la foto de tu guía en nuestra tienda online ingresando tu cédula *${order.customerDocument}*.`
-      );
+      lines.push(`Consulta tu progreso con tu cédula: ${order.customerDocument}`);
     }
+    lines.push(`Catálogo: https://www.motocristoc.com/`);
 
     const message = lines.join('\n');
     const url = `https://api.whatsapp.com/send?phone=${sanitizePhone(

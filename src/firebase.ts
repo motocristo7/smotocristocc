@@ -5,6 +5,7 @@ import {
   initializeFirestore,
   persistentLocalCache,
   persistentMultipleTabManager,
+  enableNetwork,
   doc,
   getDocFromServer,
 } from 'firebase/firestore';
@@ -69,7 +70,8 @@ export const db = (() => {
     return initializeFirestore(
       firestoreApp,
       {
-        experimentalForceLongPolling: true,
+        experimentalAutoDetectLongPolling: true,
+        ignoreUndefinedProperties: true,
         localCache: persistentLocalCache({
           tabManager: persistentMultipleTabManager(),
         }),
@@ -80,6 +82,13 @@ export const db = (() => {
     return getFirestore(firestoreApp, activeFirestoreConfig.firestoreDatabaseId);
   }
 })();
+
+// Re-enable Firestore network immediately when the browser regains connectivity
+if (typeof window !== 'undefined') {
+  window.addEventListener('online', () => {
+    enableNetwork(db).catch(() => {});
+  });
+}
 
 export const auth = getAuth(primaryApp);
 export const driveAuth = getAuth(driveOAuthApp);
@@ -116,13 +125,26 @@ export function handleFirestoreError(
 
 // Test initial connection to Firestore (invoked once from AppContext on boot)
 export async function testFirestoreConnection(): Promise<boolean> {
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    return false;
+  }
   try {
+    await enableNetwork(db).catch(() => {});
     await getDocFromServer(doc(db, 'settings', 'test-connection'));
     return true;
   } catch (error) {
-    if (error instanceof Error && error.message.includes('the client is offline')) {
-      console.warn('Firestore offline o en espera de conexión.');
+    const code = (error as { code?: string } | null)?.code;
+    const msg = error instanceof Error ? error.message : String(error);
+    if (
+      code === 'unavailable' ||
+      code === 'deadline-exceeded' ||
+      msg.includes('the client is offline') ||
+      msg.includes('Could not reach Cloud Firestore')
+    ) {
+      console.warn('Firestore operando en caché local mientras se restablece la conexión.');
+      return false;
     }
+    console.warn('Firestore connection check error:', msg);
     return false;
   }
 }

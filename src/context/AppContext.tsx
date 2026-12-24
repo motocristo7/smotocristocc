@@ -4957,6 +4957,7 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
           applyTombstonesToState(merged);
           const isServerConfirmed = !meta?.fromCache && !meta?.hasPendingWrites;
           if (isServerConfirmed) {
+            if (!isCancelled) setIsFirebaseConnected(true);
             lastRemoteDeletedIdsRef.current = remoteDeleted;
             pushMissingLocalTombstones(remoteDeleted);
           }
@@ -4984,6 +4985,9 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
           const remoteIdSet = new Set(cleanProds.map((p) => p.id));
           const prevSeen = seenFirestoreIdsRef.current.products;
           const isServerConfirmed = !meta?.fromCache && !meta?.hasPendingWrites;
+          if (isServerConfirmed && !isCancelled) {
+            setIsFirebaseConnected(true);
+          }
 
           setProducts((prev) => {
             const unsyncedLocal = prev.filter(
@@ -7333,7 +7337,7 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
       }
     });
 
-    return result;
+    return sortProductCategoriesAlphabetically(result);
   }, [settings.customModelCategories, settings.hiddenDefaultModelCategories, products]);
 
   const addModelCategory = (modelName: string): { added: boolean; modelCategory: string } => {
@@ -7365,11 +7369,13 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
       const nextHidden = prevHidden.filter(
         (h) => h.trim().toLowerCase() !== finalName.toLowerCase()
       );
-      const nextCustom = matchedDefault
-        ? prevCustom
-        : prevCustom.some((c) => c.trim().toLowerCase() === finalName.toLowerCase())
+      const nextCustom = sortProductCategoriesAlphabetically(
+        matchedDefault
           ? prevCustom
-          : [...prevCustom, finalName];
+          : prevCustom.some((c) => c.trim().toLowerCase() === finalName.toLowerCase())
+            ? prevCustom
+            : [...prevCustom, finalName]
+      );
 
       const updated: BusinessSettings = {
         ...prev,
@@ -7425,10 +7431,11 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
       }
 
       const withoutOld = prevCustom.filter((c) => c.trim().toLowerCase() !== oldLower);
-      const nextCustom =
+      const nextCustom = sortProductCategoriesAlphabetically(
         isNewDefault || withoutOld.some((c) => c.trim().toLowerCase() === newLower)
           ? withoutOld
-          : [...withoutOld, newClean];
+          : [...withoutOld, newClean]
+      );
 
       const updated: BusinessSettings = {
         ...prev,
@@ -7993,6 +8000,9 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
       weightUnit: cleanAddWeight !== undefined ? (productData.weightUnit === 'g' ? 'g' : 'kg') : undefined,
       imageUrl: cleanImage || productData.imageUrl || PRESET_PRODUCT_IMAGES.brakeKit,
       hasVariants: hasValidVariants,
+      ...(hasValidVariants && (productData.variantSizeLabel || '').trim()
+        ? { variantSizeLabel: productData.variantSizeLabel!.trim() }
+        : { variantSizeLabel: undefined }),
       variants: hasValidVariants ? normalizedVariants : [],
       stock: resolvedStock,
       id: `prod-${Date.now()}`,
@@ -8095,6 +8105,14 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
         : {}),
       ...weightUpdates,
       hasVariants: hasValidVariants,
+      ...(updates.variantSizeLabel !== undefined
+        ? {
+            variantSizeLabel:
+              hasValidVariants && updates.variantSizeLabel.trim()
+                ? updates.variantSizeLabel.trim()
+                : undefined,
+          }
+        : {}),
       variants: hasValidVariants ? normalizedVariants : [],
       stock: resolvedStock,
       imageUrl: img,

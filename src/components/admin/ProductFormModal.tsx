@@ -10,6 +10,7 @@ import {
   productTracksInventory,
   DEFAULT_PRODUCTION_TIME_LABEL,
   DEFAULT_PRODUCTION_TIME_NOTE,
+  DEFAULT_VARIANT_SIZE_LABEL,
   PRODUCT_UNIT_OF_MEASURE_OPTIONS,
   getProductUnitInfo,
   isPresetUnitOfMeasure,
@@ -197,6 +198,7 @@ const buildInitialFormState = (defaultCategory: ProductCategory, defaultStock: n
   imageUrls: [] as string[],
   wholesaleTiers: [] as WholesaleDiscountTier[],
   hasVariants: false,
+  variantSizeLabel: '',
   variants: [] as ProductVariant[],
 });
 
@@ -546,6 +548,7 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
         weightUnit: initialProduct.weightUnit,
         wholesaleTiers: initialProduct.wholesaleTiers,
         hasVariants: initialProduct.hasVariants,
+        variantSizeLabel: initialProduct.variantSizeLabel,
         variants: initialProduct.variants,
       };
       const pricing = calculateProductPricing(baseProd, rate, usdtRate);
@@ -639,6 +642,7 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
         imageUrls: existingImages,
         wholesaleTiers: normalizeWholesaleTiers(baseProd.wholesaleTiers),
         hasVariants: normalizedExistingVariants.length > 0,
+        variantSizeLabel: (baseProd.variantSizeLabel || '').trim(),
         variants: normalizedExistingVariants,
       });
     } else {
@@ -1985,6 +1989,10 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
       imageUrls: finalImageUrls,
       wholesaleTiers: normalizeWholesaleTiers(formData.wholesaleTiers),
       hasVariants: hasValidVariants,
+      variantSizeLabel:
+        hasValidVariants && (formData.variantSizeLabel || '').trim()
+          ? formData.variantSizeLabel.trim()
+          : undefined,
       variants: hasValidVariants ? normalizedVariants : [],
     };
 
@@ -3659,9 +3667,42 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
 
                       {/* Medidas / Tallas rápidas */}
                       <div className="space-y-1.5">
-                        <span className="block text-[10px] font-bold uppercase tracking-wider text-slate-500">
-                          1. Selecciona Medidas / Tallas (puedes elegir varias o escribir una nueva)
-                        </span>
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="block text-[10px] font-bold uppercase tracking-wider text-slate-500">
+                            1. Selecciona {(formData.variantSizeLabel || '').trim() || DEFAULT_VARIANT_SIZE_LABEL} (puedes elegir varias o escribir una nueva)
+                          </span>
+                          <div className="flex items-center gap-1.5 bg-white border border-slate-200 focus-within:border-amber-500 rounded-lg px-2 py-0.5">
+                            <Edit2 className="w-3 h-3 text-slate-400 shrink-0" />
+                            <span className="text-[10px] font-semibold text-slate-500 whitespace-nowrap">
+                              Título del campo:
+                            </span>
+                            <input
+                              type="text"
+                              value={formData.variantSizeLabel}
+                              onChange={(e) =>
+                                setFormData((prev) => ({
+                                  ...prev,
+                                  variantSizeLabel: e.target.value,
+                                }))
+                              }
+                              placeholder={DEFAULT_VARIANT_SIZE_LABEL}
+                              title="Cambia 'Medida / Talla' por lo que desees (ej. Dientes, Voltaje, Largo, Modelo, Rosca)"
+                              className="w-32 sm:w-36 text-[11px] font-bold text-slate-800 bg-transparent focus:outline-hidden"
+                            />
+                            {(formData.variantSizeLabel || '').trim() && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setFormData((prev) => ({ ...prev, variantSizeLabel: '' }))
+                                }
+                                className="text-[10px] text-slate-400 hover:text-slate-700 cursor-pointer"
+                                title="Restaurar 'Medida / Talla'"
+                              >
+                                <X className="w-3 h-3" />
+                              </button>
+                            )}
+                          </div>
+                        </div>
                         <div className="space-y-1">
                           {VARIANT_SIZE_PRESETS.map((grp) => (
                             <div key={grp.group} className="flex flex-wrap items-center gap-1">
@@ -3733,7 +3774,7 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
                             }}
                             className="px-2.5 py-1.5 rounded-lg bg-white border border-slate-300 hover:bg-slate-100 text-xs font-semibold text-slate-700 cursor-pointer whitespace-nowrap"
                           >
-                            + Medida / Talla
+                            + {(formData.variantSizeLabel || '').trim() || DEFAULT_VARIANT_SIZE_LABEL}
                           </button>
                         </div>
                         {variantDraftSizes.filter(
@@ -4245,9 +4286,23 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
                                 </div>
                                 <div className="grid grid-cols-12 gap-2 items-start">
                                   <div className={formData.tracksInventory ? 'col-span-6 sm:col-span-4' : 'col-span-6 sm:col-span-5'}>
-                                    <label className="block text-[9px] font-bold uppercase text-slate-500 mb-0.5">
-                                      Medida / Talla
-                                    </label>
+                                    <div className="flex items-center gap-1 mb-0.5 group">
+                                      <input
+                                        type="text"
+                                        value={formData.variantSizeLabel}
+                                        onChange={(e) =>
+                                          setFormData((prev) => ({
+                                            ...prev,
+                                            variantSizeLabel: e.target.value,
+                                          }))
+                                        }
+                                        placeholder={DEFAULT_VARIANT_SIZE_LABEL}
+                                        aria-label="Editar título de Medida / Talla"
+                                        title="Haz clic para cambiar 'Medida / Talla' por el texto que desees (ej. Dientes, Voltaje, Largo, Modelo)"
+                                        className="w-full text-[9px] font-bold uppercase text-slate-500 placeholder:text-slate-500 bg-transparent border border-transparent hover:border-slate-300 focus:border-amber-500 focus:bg-white focus:text-slate-800 rounded px-1 -ml-1 focus:outline-hidden transition-colors"
+                                      />
+                                      <Edit2 className="w-2.5 h-2.5 text-slate-300 group-hover:text-slate-500 shrink-0 pointer-events-none" />
+                                    </div>
                                     <input
                                       type="text"
                                       value={variant.size || ''}

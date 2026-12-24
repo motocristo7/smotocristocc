@@ -1723,7 +1723,9 @@ export const Storefront: React.FC<StorefrontProps> = ({ onOpenCart }) => {
                           )}
                           {variantDims.sizes.length > 0 && (
                             <span>
-                              <span className="font-semibold text-slate-500">Tallas:</span>{' '}
+                              <span className="font-semibold text-slate-500">
+                                {(product.variantSizeLabel || '').trim() || 'Tallas'}:
+                              </span>{' '}
                               <span className="font-medium text-slate-800">
                                 {variantDims.sizes.slice(0, 5).join(', ')}
                                 {variantDims.sizes.length > 5
@@ -2559,7 +2561,7 @@ export const Storefront: React.FC<StorefrontProps> = ({ onOpenCart }) => {
                               {variantDims.sizes.length > 0 && (
                                 <div className="space-y-1.5">
                                   <span className="text-[11px] font-semibold text-slate-500 block">
-                                    Medida / Talla:{' '}
+                                    {(selectedProduct.variantSizeLabel || '').trim() || 'Medida / Talla'}:{' '}
                                     <strong className="text-slate-900">
                                       {activeVariant?.size || '—'}
                                     </strong>

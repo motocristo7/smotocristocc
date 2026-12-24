@@ -412,6 +412,9 @@ export function sanitizeProductForPublic(product: Product): Product {
     ...(rawHasVariants
       ? {
           hasVariants: true,
+          ...(product.variantSizeLabel && product.variantSizeLabel.trim()
+            ? { variantSizeLabel: product.variantSizeLabel.trim() }
+            : {}),
           variants: publicVariants,
         }
       : {}),
@@ -493,6 +496,9 @@ export function serializePublicProductForApi(product: Record<string, any>, bcvRa
     ...(rawHasVariants
       ? {
           hasVariants: true,
+          ...(typeof product.variantSizeLabel === 'string' && product.variantSizeLabel.trim()
+            ? { variantSizeLabel: product.variantSizeLabel.trim() }
+            : {}),
           variants: publicVariants,
         }
       : {}),

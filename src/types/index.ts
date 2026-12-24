@@ -218,18 +218,20 @@ export function doesProductMatchCategory(
 }
 
 export const DEFAULT_MOTORCYCLE_MODEL_CATEGORIES: string[] = [
-  'Supershadow 250 / Virago XV250',
-  'MD Gavilán / Halcón (CBF150)',
+  'DR650',
+  'DT Bera',
   'GR250',
   'Honda Falcon 400',
-  'DR650',
-  'KLR',
   'Honda Rebel 250 / King / Keen',
-  'DT Bera',
   'Kavak 150 Bera',
+  'KLR',
   'Lechuza',
+  'MD Gavilán / Halcón (CBF150)',
+  'Supershadow 250 / Virago XV250',
   'UM DSR',
 ];
+
+export const DEFAULT_VARIANT_SIZE_LABEL = 'Medida / Talla';
 
 export type ProductCostOrigin = 'DIVISAS' | 'BS_BCV';
 
@@ -390,6 +392,7 @@ export interface Product {
   featured?: boolean;
   wholesaleTiers?: WholesaleDiscountTier[]; // Escalas de precio al mayor específicas de este repuesto (cantidad -> % descuento)
   hasVariants?: boolean; // true cuando el artículo usa variantes (tallas, colores, etc.)
+  variantSizeLabel?: string; // Etiqueta editable para el campo "Medida / Talla" (ej. Dientes, Voltaje, Largo, Modelo)
   variants?: ProductVariant[]; // Variantes específicas de este artículo
 }
 

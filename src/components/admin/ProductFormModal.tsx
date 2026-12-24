@@ -138,7 +138,7 @@ export interface ProductFormModalProps {
   mode?: 'inventory' | 'purchase_order';
   /** Optional BCV rate override (e.g. from an edited purchase order). */
   bcvRateOverride?: number;
-  /** Optional default stock/quantity when creating a new item (10 in inventory, 1 in purchase_order). */
+  /** Optional default stock/quantity when creating a new item (0 in inventory, 1 in purchase_order). */
   defaultStock?: number;
   /** Initial purchase quantity for made-to-order items when opened in purchase_order mode. */
   initialPurchaseQuantity?: number;
@@ -241,7 +241,7 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
   } = useApp();
 
   const isPurchaseOrder = mode === 'purchase_order';
-  const resolvedDefaultStock = defaultStock !== undefined ? defaultStock : isPurchaseOrder ? 1 : 10;
+  const resolvedDefaultStock = defaultStock !== undefined ? defaultStock : isPurchaseOrder ? 1 : 0;
   const effectiveExcludeId = excludeProductId ?? (initialProduct?.id || null);
   const fullInitialProduct =
     initialProduct && initialProduct.id ? (initialProduct as Product) : null;
@@ -3485,9 +3485,15 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
                           type="number"
                           min={isPurchaseOrder ? 0.001 : 0}
                           step="any"
-                          required
-                          value={formData.stock}
-                          onChange={(e) => setFormData({ ...formData, stock: Number(e.target.value) })}
+                          required={isPurchaseOrder}
+                          placeholder="0"
+                          value={!isPurchaseOrder && formData.stock === 0 ? '' : formData.stock}
+                          onChange={(e) =>
+                            setFormData({
+                              ...formData,
+                              stock: e.target.value === '' ? 0 : Math.max(0, Number(e.target.value) || 0),
+                            })
+                          }
                           className="w-full p-2.5 rounded-lg border border-slate-200 bg-slate-50 focus:bg-white font-mono"
                         />
                       )}

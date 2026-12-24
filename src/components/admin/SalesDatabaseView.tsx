@@ -20,6 +20,7 @@ import {
   MercadoLibreShippingCourier,
   MercadoLibreDeliveryStatus,
   getMercadoLibreDeliveryStatusMeta,
+  TreasuryAccount,
 } from '../../types';
 import {
   formatUSD,
@@ -235,6 +236,190 @@ function getSaleCollectedByMethod(
   return { usd: 0, bs: 0 };
 }
 
+const ACCOUNT_SUBFILTER_METHODS = new Set<PaymentMethod>([
+  'Pago Móvil',
+  'Transferencia Bancaria Bs',
+  'Punto de Venta (Bs)',
+]);
+
+function normalizeAccountFilterKey(raw: string): string {
+  return raw
+    .trim()
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim();
+}
+
+function resolvePaymentLegAccountBucket(
+  leg: {
+    paymentMethod?: PaymentMethod;
+    pagoMovilAccount?: PagoMovilAccountOption;
+    treasuryAccountId?: string;
+    treasuryAccountName?: string;
+  },
+  treasuryAccountsById: Map<string, TreasuryAccount>
+): { key: string; label: string } {
+  const byId = leg.treasuryAccountId ? treasuryAccountsById.get(leg.treasuryAccountId) : undefined;
+  const rawName = (byId?.name || leg.treasuryAccountName || '').trim();
+  const norm = normalizeAccountFilterKey(
+    `${rawName} ${byId?.institution || ''} ${byId?.accountNumber || ''}`
+  );
+
+  if (/provincial/.test(norm)) {
+    return { key: 'provincial', label: rawName || 'Provincial (Bs)' };
+  }
+  if (/mercantil/.test(norm)) {
+    return { key: 'mercantil', label: rawName || 'Mercantil (Bs)' };
+  }
+  if (/4333|banesco\s*smcc|smcc\s*banesco|\bsmcc\b/.test(norm)) {
+    return { key: 'banesco_smcc', label: rawName || 'Banesco SMCC (Bs)' };
+  }
+  if (/banesco\s*personal/.test(norm)) {
+    return { key: 'banesco_personal', label: rawName || 'Banesco Personal (Bs)' };
+  }
+  if (rawName) {
+    return {
+      key: leg.treasuryAccountId || `name:${normalizeAccountFilterKey(rawName)}`,
+      label: rawName,
+    };
+  }
+  if (leg.paymentMethod === 'Pago Móvil') {
+    if (leg.pagoMovilAccount === 'PROVINCIAL') {
+      return { key: 'provincial', label: 'Provincial (Bs)' };
+    }
+    if (leg.pagoMovilAccount === 'BANESCO_SMCC') {
+      return { key: 'banesco_smcc', label: 'Banesco SMCC (Bs)' };
+    }
+    return { key: 'banesco_personal', label: 'Banesco Personal (Bs)' };
+  }
+  if (
+    leg.paymentMethod === 'Punto de Venta (Bs)' ||
+    leg.paymentMethod === 'Transferencia Bancaria Bs'
+  ) {
+    return { key: 'banesco_smcc', label: 'Banesco SMCC (Bs)' };
+  }
+  return { key: 'sin_cuenta', label: 'Sin cuenta especificada' };
+}
+
+function getSalePaymentMethodLegs(
+  sale: Sale,
+  method: PaymentMethod,
+  fallbackRate: number,
+  treasuryAccountsById: Map<string, TreasuryAccount>
+): Array<{ key: string; label: string; usd: number; bs: number }> {
+  const type = sale.paymentType || 'CONTADO';
+  const saleRate = sale.bcvRate || fallbackRate;
+  const hasSplits = type === 'MIXTO' && Array.isArray(sale.paymentSplits) && sale.paymentSplits.length > 0;
+  const hasCreditPayments = Array.isArray(sale.creditPayments) && sale.creditPayments.length > 0;
+  const legs: Array<{ key: string; label: string; usd: number; bs: number }> = [];
+
+  if (hasSplits) {
+    for (const sp of sale.paymentSplits!) {
+      if (sp.splitType !== 'CREDITO' && (Number(sp.amountUSD) || 0) > 0 && sp.paymentMethod === method) {
+        const spUSD = Number(sp.amountUSD) || 0;
+        const spBs = Number(sp.amountBs) || spUSD * saleRate;
+        const bucket = resolvePaymentLegAccountBucket(
+          {
+            paymentMethod: sp.paymentMethod,
+            pagoMovilAccount: sp.pagoMovilAccount,
+            treasuryAccountId: sp.treasuryAccountId,
+            treasuryAccountName: sp.treasuryAccountName,
+          },
+          treasuryAccountsById
+        );
+        legs.push({ ...bucket, usd: spUSD, bs: spBs });
+      }
+    }
+    if (hasCreditPayments) {
+      for (const cp of sale.creditPayments!) {
+        if (cp.paymentMethod === method) {
+          const cpUSD = Number(cp.amountUSD) || 0;
+          const cpBs = Number(cp.amountBs) || cpUSD * (cp.bcvRate || saleRate);
+          const bucket = resolvePaymentLegAccountBucket(
+            {
+              paymentMethod: cp.paymentMethod,
+              pagoMovilAccount: cp.pagoMovilAccount,
+              treasuryAccountId: cp.treasuryAccountId,
+              treasuryAccountName: cp.treasuryAccountName,
+            },
+            treasuryAccountsById
+          );
+          legs.push({ ...bucket, usd: cpUSD, bs: cpBs });
+        }
+      }
+    }
+    return legs;
+  }
+
+  if (type === 'CREDITO' || type === 'APARTADO') {
+    if (hasCreditPayments) {
+      for (const cp of sale.creditPayments!) {
+        if (cp.paymentMethod === method) {
+          const cpUSD = Number(cp.amountUSD) || 0;
+          const cpBs = Number(cp.amountBs) || cpUSD * (cp.bcvRate || saleRate);
+          const bucket = resolvePaymentLegAccountBucket(
+            {
+              paymentMethod: cp.paymentMethod,
+              pagoMovilAccount: cp.pagoMovilAccount,
+              treasuryAccountId: cp.treasuryAccountId,
+              treasuryAccountName: cp.treasuryAccountName,
+            },
+            treasuryAccountsById
+          );
+          legs.push({ ...bucket, usd: cpUSD, bs: cpBs });
+        }
+      }
+      return legs;
+    }
+    if ((sale.creditPaidAmount || 0) > 0 && sale.paymentMethod === method) {
+      const paidUSD = Number(sale.creditPaidAmount) || 0;
+      const bucket = resolvePaymentLegAccountBucket(
+        {
+          paymentMethod: sale.paymentMethod,
+          pagoMovilAccount: sale.pagoMovilAccount,
+          treasuryAccountId: sale.treasuryAccountId,
+          treasuryAccountName: sale.treasuryAccountName,
+        },
+        treasuryAccountsById
+      );
+      legs.push({ ...bucket, usd: paidUSD, bs: paidUSD * saleRate });
+    }
+    return legs;
+  }
+
+  if (sale.paymentMethod === method) {
+    const totalUSD = Number(sale.total) || 0;
+    const totalBs = Number(sale.totalBs) || totalUSD * saleRate;
+    const bucket = resolvePaymentLegAccountBucket(
+      {
+        paymentMethod: sale.paymentMethod,
+        pagoMovilAccount: sale.pagoMovilAccount,
+        treasuryAccountId: sale.treasuryAccountId,
+        treasuryAccountName: sale.treasuryAccountName,
+      },
+      treasuryAccountsById
+    );
+    legs.push({ ...bucket, usd: totalUSD, bs: totalBs });
+  }
+
+  return legs;
+}
+
+function saleMatchesPaymentMethodAndAccount(
+  sale: Sale,
+  method: PaymentMethod,
+  accountKey: string,
+  treasuryAccountsById: Map<string, TreasuryAccount>,
+  fallbackRate: number
+): boolean {
+  if (!saleMatchesPaymentMethod(sale, method)) return false;
+  if (accountKey === 'ALL') return true;
+  const legs = getSalePaymentMethodLegs(sale, method, fallbackRate, treasuryAccountsById);
+  return legs.some((leg) => leg.key === accountKey);
+}
+
 export const SalesDatabaseView: React.FC = () => {
   const {
     sales,
@@ -265,6 +450,7 @@ export const SalesDatabaseView: React.FC = () => {
   const [specificDate, setSpecificDate] = useState<string>('');
   const [sellerFilter, setSellerFilter] = useState<string>('ALL');
   const [paymentMethodFilter, setPaymentMethodFilter] = useState<'ALL' | PaymentMethod>('ALL');
+  const [accountFilter, setAccountFilter] = useState<string>('ALL');
   const [originFilter, setOriginFilter] = useState<'ALL' | 'POS' | 'TALLER' | 'TAPICERIA'>('ALL');
   const [mlDeliveryFilter, setMlDeliveryFilter] = useState<
     'ALL' | 'PENDING' | 'DELIVERED' | 'MISSING_GUIDE'
@@ -669,14 +855,131 @@ export const SalesDatabaseView: React.FC = () => {
     return counts;
   }, [paymentMethodBreakdown]);
 
-  // Final filtered sales (including payment method filter, always sorted newest first)
+  const treasuryAccountsById = useMemo(() => {
+    const map = new Map<string, TreasuryAccount>();
+    for (const acc of treasuryAccounts) {
+      map.set(acc.id, acc);
+    }
+    return map;
+  }, [treasuryAccounts]);
+
+  const showAccountSubFilter =
+    paymentMethodFilter !== 'ALL' && ACCOUNT_SUBFILTER_METHODS.has(paymentMethodFilter);
+
+  const selectPaymentMethodFilter = (next: 'ALL' | PaymentMethod) => {
+    setPaymentMethodFilter(next);
+    setAccountFilter('ALL');
+  };
+
+  // Account / bank sub-filter options (dynamic from configured national banks + active payment legs)
+  const accountFilterOptions = useMemo(() => {
+    if (!showAccountSubFilter) {
+      return [] as Array<{ key: string; label: string; count: number; usd: number; bs: number }>;
+    }
+    const map = new Map<
+      string,
+      { key: string; label: string; count: number; usd: number; bs: number }
+    >();
+
+    // Seed configured national bank accounts (includes Provincial, Banesco Personal, Banesco SMCC, Mercantil, etc.)
+    for (const acc of treasuryAccounts) {
+      if (acc.group === 'BANCO_NACIONAL') {
+        const bucket = resolvePaymentLegAccountBucket(
+          { treasuryAccountId: acc.id, treasuryAccountName: acc.name },
+          treasuryAccountsById
+        );
+        if (!map.has(bucket.key)) {
+          map.set(bucket.key, {
+            key: bucket.key,
+            label: bucket.label,
+            count: 0,
+            usd: 0,
+            bs: 0,
+          });
+        }
+      }
+    }
+
+    // Ensure common banks are always selectable even if not yet created in Treasury
+    const seedDefaults: Array<{ key: string; label: string }> = [
+      { key: 'banesco_personal', label: 'Banesco Personal (Bs)' },
+      { key: 'provincial', label: 'Provincial (Bs)' },
+      { key: 'mercantil', label: 'Mercantil (Bs)' },
+      { key: 'banesco_smcc', label: 'Banesco SMCC (Bs)' },
+    ];
+    for (const d of seedDefaults) {
+      if (!map.has(d.key)) {
+        map.set(d.key, { ...d, count: 0, usd: 0, bs: 0 });
+      }
+    }
+
+    for (const sale of baseFilteredSales) {
+      if (!saleMatchesPaymentMethod(sale, paymentMethodFilter)) continue;
+      const legs = getSalePaymentMethodLegs(
+        sale,
+        paymentMethodFilter,
+        rate,
+        treasuryAccountsById
+      );
+      const seenKeys = new Set<string>();
+      for (const leg of legs) {
+        let entry = map.get(leg.key);
+        if (!entry) {
+          entry = { key: leg.key, label: leg.label, count: 0, usd: 0, bs: 0 };
+          map.set(leg.key, entry);
+        }
+        if (!seenKeys.has(leg.key)) {
+          entry.count += 1;
+          seenKeys.add(leg.key);
+        }
+        if (!sale.isVoided && sale.creditStatus !== 'ANULADO') {
+          entry.usd += leg.usd;
+          entry.bs += leg.bs;
+        }
+      }
+    }
+
+    return Array.from(map.values()).sort((a, b) => {
+      if (b.count !== a.count) return b.count - a.count;
+      return a.label.localeCompare(b.label, 'es');
+    });
+  }, [
+    showAccountSubFilter,
+    paymentMethodFilter,
+    treasuryAccounts,
+    treasuryAccountsById,
+    baseFilteredSales,
+    rate,
+  ]);
+
+  const activeAccountFilterLabel = useMemo(() => {
+    if (accountFilter === 'ALL') return '';
+    return accountFilterOptions.find((o) => o.key === accountFilter)?.label || accountFilter;
+  }, [accountFilter, accountFilterOptions]);
+
+  // Final filtered sales (including payment method + destination account sub-filter, always sorted newest first)
   const filteredSales = useMemo(() => {
     const list =
       paymentMethodFilter === 'ALL'
         ? baseFilteredSales
-        : baseFilteredSales.filter((sale) => saleMatchesPaymentMethod(sale, paymentMethodFilter));
+        : baseFilteredSales.filter((sale) =>
+            saleMatchesPaymentMethodAndAccount(
+              sale,
+              paymentMethodFilter,
+              showAccountSubFilter ? accountFilter : 'ALL',
+              treasuryAccountsById,
+              rate
+            )
+          );
     return [...list].sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
-  }, [baseFilteredSales, paymentMethodFilter]);
+  }, [
+    baseFilteredSales,
+    paymentMethodFilter,
+    showAccountSubFilter,
+    accountFilter,
+    treasuryAccountsById,
+    rate,
+  ]);
 
   // Condition (Contado, Mixto, Créditos, Apartado, MercadoLibre) & Origin/Channel (POS, Taller, Tapicería) totals + % of total sales
   const conditionAndOriginStats = useMemo(() => {
@@ -748,7 +1051,16 @@ export const SalesDatabaseView: React.FC = () => {
         if (mlDeliveryFilter === 'MISSING_GUIDE' && !missingGuide) return false;
       }
 
-      if (paymentMethodFilter !== 'ALL' && !saleMatchesPaymentMethod(sale, paymentMethodFilter)) {
+      if (
+        paymentMethodFilter !== 'ALL' &&
+        !saleMatchesPaymentMethodAndAccount(
+          sale,
+          paymentMethodFilter,
+          showAccountSubFilter ? accountFilter : 'ALL',
+          treasuryAccountsById,
+          rate
+        )
+      ) {
         return false;
       }
 
@@ -957,19 +1269,39 @@ export const SalesDatabaseView: React.FC = () => {
     paymentMethodFilter,
     searchTerm,
     paymentMethodBreakdown.globalActiveSalesTotalUSD,
+    showAccountSubFilter,
+    accountFilter,
+    treasuryAccountsById,
+    rate,
   ]);
 
-  // Collected total + % of total sales for the active payment method filter (excluding voided sales)
+  // Collected total + % of total sales for the active payment method (+ optional account sub-filter)
   const filteredPaymentSummary = useMemo(() => {
     if (paymentMethodFilter === 'ALL') return null;
+    const effectiveAccount = showAccountSubFilter ? accountFilter : 'ALL';
     let totalUSD = 0;
     let totalBs = 0;
     let activeCount = 0;
     for (const sale of filteredSales) {
       if (sale.isVoided || sale.creditStatus === 'ANULADO') continue;
-      const { usd, bs } = getSaleCollectedByMethod(sale, paymentMethodFilter, rate);
-      totalUSD += usd;
-      totalBs += bs;
+      if (effectiveAccount === 'ALL') {
+        const { usd, bs } = getSaleCollectedByMethod(sale, paymentMethodFilter, rate);
+        totalUSD += usd;
+        totalBs += bs;
+      } else {
+        const legs = getSalePaymentMethodLegs(
+          sale,
+          paymentMethodFilter,
+          rate,
+          treasuryAccountsById
+        );
+        for (const leg of legs) {
+          if (leg.key === effectiveAccount) {
+            totalUSD += leg.usd;
+            totalBs += leg.bs;
+          }
+        }
+      }
       activeCount += 1;
     }
     const baseTotalUSD = paymentMethodBreakdown.baseActiveSalesTotalUSD;
@@ -990,7 +1322,15 @@ export const SalesDatabaseView: React.FC = () => {
       globalTotalUSD,
       hasScopeDiff,
     };
-  }, [filteredSales, paymentMethodFilter, rate, paymentMethodBreakdown]);
+  }, [
+    filteredSales,
+    paymentMethodFilter,
+    showAccountSubFilter,
+    accountFilter,
+    treasuryAccountsById,
+    rate,
+    paymentMethodBreakdown,
+  ]);
 
   const activeDateSummary = useMemo(() => {
     if (!specificDate && !selectedMonth && dateFilter === 'ALL') return null;
@@ -1041,6 +1381,7 @@ export const SalesDatabaseView: React.FC = () => {
     Boolean(specificDate) ||
     sellerFilter !== 'ALL' ||
     paymentMethodFilter !== 'ALL' ||
+    accountFilter !== 'ALL' ||
     originFilter !== 'ALL';
 
   const clearAllFilters = () => {
@@ -1053,6 +1394,7 @@ export const SalesDatabaseView: React.FC = () => {
     setSpecificDate('');
     setSellerFilter('ALL');
     setPaymentMethodFilter('ALL');
+    setAccountFilter('ALL');
     setOriginFilter('ALL');
   };
 
@@ -2810,7 +3152,7 @@ export const SalesDatabaseView: React.FC = () => {
             </span>
             <button
               type="button"
-              onClick={() => setPaymentMethodFilter('ALL')}
+              onClick={() => selectPaymentMethodFilter('ALL')}
               className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold transition-colors cursor-pointer ${
                 paymentMethodFilter === 'ALL'
                   ? 'bg-slate-800 text-white'
@@ -2829,7 +3171,7 @@ export const SalesDatabaseView: React.FC = () => {
                 <button
                   key={m.value}
                   type="button"
-                  onClick={() => setPaymentMethodFilter(isSelected ? 'ALL' : m.value)}
+                  onClick={() => selectPaymentMethodFilter(isSelected ? 'ALL' : m.value)}
                   className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold transition-colors cursor-pointer ${
                     isSelected
                       ? 'bg-emerald-600 text-white shadow-2xs'
@@ -3031,7 +3373,7 @@ export const SalesDatabaseView: React.FC = () => {
                   <button
                     key={item.method}
                     type="button"
-                    onClick={() => setPaymentMethodFilter(isSelected ? 'ALL' : item.method)}
+                    onClick={() => selectPaymentMethodFilter(isSelected ? 'ALL' : item.method)}
                     className={`text-left rounded-xl border p-2.5 transition-colors cursor-pointer space-y-1.5 ${
                       isSelected
                         ? 'bg-emerald-50 border-emerald-400'
@@ -3187,6 +3529,50 @@ export const SalesDatabaseView: React.FC = () => {
           </div>
         )}
 
+        {/* Destination Bank / Account Sub-Filter (Pago Móvil, Transferencia Bancaria Bs, Punto de Venta Bs) */}
+        {showAccountSubFilter && accountFilterOptions.length > 0 && (
+          <div className="flex flex-wrap items-center gap-1.5 pt-2 border-t border-slate-100 text-xs">
+            <span className="text-[11px] font-semibold text-sky-700 flex items-center gap-1 mr-0.5">
+              <Building2 className="w-3.5 h-3.5 text-sky-600" />
+              <span>Cuenta / banco destino:</span>
+            </span>
+            <button
+              type="button"
+              onClick={() => setAccountFilter('ALL')}
+              className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold transition-colors cursor-pointer ${
+                accountFilter === 'ALL'
+                  ? 'bg-sky-700 text-white'
+                  : 'bg-sky-50 text-sky-800 border border-sky-200 hover:bg-sky-100'
+              }`}
+            >
+              Todas las cuentas
+            </button>
+            {accountFilterOptions.map((opt) => {
+              const isSelected = accountFilter === opt.key;
+              return (
+                <button
+                  key={opt.key}
+                  type="button"
+                  onClick={() => setAccountFilter(isSelected ? 'ALL' : opt.key)}
+                  className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold transition-colors cursor-pointer border ${
+                    isSelected
+                      ? 'bg-sky-600 text-white border-sky-600 shadow-2xs'
+                      : opt.count > 0
+                        ? 'bg-white text-slate-700 border-sky-200 hover:bg-sky-50'
+                        : 'bg-slate-50 text-slate-400 border-slate-200 hover:bg-slate-100'
+                  }`}
+                >
+                  <span>{opt.label}</span>{' '}
+                  <span className="font-mono tabular-nums">
+                    ({opt.count}
+                    {opt.usd > 0 ? ` · ${formatUSD(opt.usd)}` : ''})
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        )}
+
         {/* Active Payment Method Summary */}
         {paymentMethodFilter !== 'ALL' && filteredPaymentSummary && (
           <div className="px-3.5 py-2.5 rounded-xl bg-emerald-50 border border-emerald-200 text-xs space-y-2">
@@ -3194,8 +3580,14 @@ export const SalesDatabaseView: React.FC = () => {
               <div className="flex items-center gap-2 text-emerald-950 font-semibold">
                 <Banknote className="w-4 h-4 text-emerald-700 shrink-0" />
                 <span>
-                  Cobrado en <span className="font-bold">{paymentMethodFilter}</span> (
-                  {filteredPaymentSummary.activeCount}{' '}
+                  Cobrado en{' '}
+                  <span className="font-bold">
+                    {paymentMethodFilter}
+                    {showAccountSubFilter && activeAccountFilterLabel
+                      ? ` · ${activeAccountFilterLabel}`
+                      : ''}
+                  </span>{' '}
+                  ({filteredPaymentSummary.activeCount}{' '}
                   {filteredPaymentSummary.activeCount === 1 ? 'venta activa' : 'ventas activas'}):
                 </span>
               </div>

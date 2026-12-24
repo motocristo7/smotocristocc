@@ -1564,7 +1564,7 @@ export const Storefront: React.FC<StorefrontProps> = ({ onOpenCart }) => {
                     : undefined) ||
                   availableVariants[0]
                 : undefined;
-              const activeCardVariantLabel = formatProductVariantLabel(activeCardVariant);
+              const activeCardVariantLabel = formatProductVariantLabel(activeCardVariant, product.variantSizeLabel);
               const cardBaseUnitUSD = activeCardVariant
                 ? getVariantEffectiveUnitPrice(product, activeCardVariant)
                 : variantPriceRange
@@ -2433,7 +2433,7 @@ export const Storefront: React.FC<StorefrontProps> = ({ onOpenCart }) => {
                   const activeVariant = hasVariants
                     ? variants.find((v) => v.id === modalSelectedVariantId) || variants[0]
                     : undefined;
-                  const activeVariantLabel = formatProductVariantLabel(activeVariant);
+                  const activeVariantLabel = formatProductVariantLabel(activeVariant, selectedProduct.variantSizeLabel);
                   const variantDims = getProductVariantDimensions(selectedProduct, true);
                   const tracksInv = productTracksInventory(selectedProduct);
                   const effectiveStock = getVariantOrProductStock(selectedProduct, activeVariant?.id);
@@ -2713,7 +2713,7 @@ export const Storefront: React.FC<StorefrontProps> = ({ onOpenCart }) => {
                                             : 'bg-slate-100 text-slate-400 border-slate-200 line-through'
                                         }`}
                                       >
-                                        <span>{formatProductVariantLabel(v) || v.sku || 'Opción'}</span>
+                                        <span>{formatProductVariantLabel(v, selectedProduct.variantSizeLabel) || v.sku || 'Opción'}</span>
                                         {modalPriceRange.hasSalePriceRange && vPrice > 0 && (
                                           <span
                                             className={`font-mono text-[10px] ${
@@ -3052,7 +3052,7 @@ export const Storefront: React.FC<StorefrontProps> = ({ onOpenCart }) => {
         const lbActiveVariant = lbVariants.length > 0
           ? lbVariants.find((v) => v.id === modalSelectedVariantId) || lbVariants[0]
           : undefined;
-        const lbVariantLabel = formatProductVariantLabel(lbActiveVariant) || undefined;
+        const lbVariantLabel = formatProductVariantLabel(lbActiveVariant, selectedProduct.variantSizeLabel) || undefined;
         const lbPriceUSD = getVariantEffectiveUnitPrice(selectedProduct, lbActiveVariant);
         return (
           <ProductImageLightbox

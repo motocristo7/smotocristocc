@@ -60,12 +60,13 @@ export const mapProductVariantsForLabel = (
   variants: ProductVariant[] | undefined,
   fallbackCostUSD: number,
   fallbackPriceRefUSD: number,
-  resolveVariantPriceRef?: (v: ProductVariant) => number
+  resolveVariantPriceRef?: (v: ProductVariant) => number,
+  variantSizeLabel?: string
 ): ThermalLabelVariantItem[] => {
   if (!Array.isArray(variants) || variants.length === 0) return [];
   return variants.map((v, idx) => ({
     id: v.id || String(idx),
-    label: formatProductVariantLabel(v) || v.sku || `Variante ${idx + 1}`,
+    label: formatProductVariantLabel(v, variantSizeLabel) || v.sku || `Variante ${idx + 1}`,
     sku: (v.sku || '').trim(),
     barcode: (v.barcode || '').trim() || undefined,
     costUSD:

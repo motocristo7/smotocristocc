@@ -363,8 +363,16 @@ export function getProductVariantPriceRange(
   };
 }
 
+const normalizeLabelToken = (str: string): string =>
+  str
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .trim();
+
 export function formatProductVariantLabel(
-  variant?: Pick<ProductVariant, 'size' | 'color' | 'customLabel'> | null
+  variant?: Pick<ProductVariant, 'size' | 'color' | 'customLabel'> | null,
+  sizeLabel?: string
 ): string {
   if (!variant) return '';
   const parts: string[] = [];
@@ -373,7 +381,24 @@ export function formatProductVariantLabel(
   const custom = (variant.customLabel || '').trim();
 
   if (size) {
-    parts.push(/^talla\b/i.test(size) ? size : `Talla ${size}`);
+    const cleanSizeLabel = (sizeLabel || '').trim();
+    const isDefaultLabel =
+      !cleanSizeLabel ||
+      normalizeLabelToken(cleanSizeLabel) === 'medida / talla' ||
+      normalizeLabelToken(cleanSizeLabel) === 'medida/talla';
+
+    if (isDefaultLabel) {
+      parts.push(/^talla\b/i.test(size) ? size : `Talla ${size}`);
+    } else {
+      const normSize = normalizeLabelToken(size);
+      const normLabel = normalizeLabelToken(cleanSizeLabel);
+      const alreadyPrefixed =
+        normSize === normLabel ||
+        normSize.startsWith(`${normLabel} `) ||
+        normSize.startsWith(`${normLabel}:`) ||
+        normSize.startsWith(`${normLabel}-`);
+      parts.push(alreadyPrefixed ? size : `${cleanSizeLabel} ${size}`);
+    }
   }
   if (color) {
     parts.push(color);
@@ -386,13 +411,14 @@ export function formatProductVariantLabel(
 
 export function formatProductNameWithVariant(
   baseName: string,
-  variantOrLabel?: ProductVariant | string | null
+  variantOrLabel?: ProductVariant | string | null,
+  sizeLabel?: string
 ): string {
   const cleanName = (baseName || '').trim();
   const label =
     typeof variantOrLabel === 'string'
       ? variantOrLabel.trim()
-      : formatProductVariantLabel(variantOrLabel);
+      : formatProductVariantLabel(variantOrLabel, sizeLabel);
   if (!label) return cleanName;
   if (cleanName.endsWith(`(${label})`)) return cleanName;
   return `${cleanName} (${label})`;

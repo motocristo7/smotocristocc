@@ -1909,7 +1909,8 @@ export const InventoryView: React.FC = () => {
                     labelProduct.variants,
                     lPricing.referenceCostUSD > 0 ? lPricing.referenceCostUSD : labelProduct.costPrice,
                     lPricing.salePriceRefUSD,
-                    (v) => getVariantPricingAnalysis(labelProduct, v, rate, usdtRate).salePriceRefUSD
+                    (v) => getVariantPricingAnalysis(labelProduct, v, rate, usdtRate).salePriceRefUSD,
+                    labelProduct.variantSizeLabel
                   )
                 : []
             }

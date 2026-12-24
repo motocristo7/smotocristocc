@@ -1569,7 +1569,7 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
     const target = formData.variants[vIdx];
     if (!target) return;
     const usedSkus = collectUsedSkus(vIdx);
-    const variantLabel = formatProductVariantLabel(target) || `${vIdx + 1}`;
+    const variantLabel = formatProductVariantLabel(target, formData.variantSizeLabel) || `${vIdx + 1}`;
     const generated = generateShortSku({
       name: formData.name,
       description: formData.description,
@@ -1610,7 +1610,7 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
       let sku = (v.sku || '').trim();
       let barcode = (v.barcode || '').trim();
       if (!sku) {
-        const variantLabel = formatProductVariantLabel(v) || `${idx + 1}`;
+        const variantLabel = formatProductVariantLabel(v, formData.variantSizeLabel) || `${idx + 1}`;
         sku = generateShortSku({
           name: formData.name,
           description: formData.description,
@@ -4623,7 +4623,7 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
                                       <div className="col-span-12">
                                         <BarcodePreview
                                           code={variant.barcode || ''}
-                                          label={`${formData.name}${formatProductVariantLabel(variant) ? ` · ${formatProductVariantLabel(variant)}` : ''}`}
+                                          label={`${formData.name}${formatProductVariantLabel(variant, formData.variantSizeLabel) ? ` · ${formatProductVariantLabel(variant, formData.variantSizeLabel)}` : ''}`}
                                           sku={variant.sku}
                                           compact
                                           onCopied={(msg) => showToast(`✓ ${msg}`)}
@@ -4828,7 +4828,7 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
                                                 variantId: variant.id,
                                                 variantIndex: vIdx,
                                                 label:
-                                                  formatProductVariantLabel(variant) ||
+                                                  formatProductVariantLabel(variant, formData.variantSizeLabel) ||
                                                   `Variante #${vIdx + 1}`,
                                               })
                                             }
@@ -5142,7 +5142,7 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
                   Boolean((v.imageUrl || '').trim())
                 ).length;
                 const activeLabel = activePrimaryInfo
-                  ? formatProductVariantLabel(activePrimaryInfo.variant) ||
+                  ? formatProductVariantLabel(activePrimaryInfo.variant, formData.variantSizeLabel) ||
                     `Variante #${activePrimaryInfo.index + 1}`
                   : '';
                 return (
@@ -5218,7 +5218,7 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
                             const hasPhoto = Boolean((v.imageUrl || '').trim());
                             const isOut = formData.tracksInventory && (Number(v.stock) || 0) <= 0;
                             const isActive = activePrimaryInfo?.index === idx && hasPhoto;
-                            const vLabel = formatProductVariantLabel(v) || `Variante #${idx + 1}`;
+                            const vLabel = formatProductVariantLabel(v, formData.variantSizeLabel) || `Variante #${idx + 1}`;
                             return (
                               <div
                                 key={v.id || idx}
@@ -5868,7 +5868,8 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
                         rate,
                         usdtRate
                       ).salePriceRefUSD;
-                    }
+                    },
+                    formData.variantSizeLabel
                   )
                 : []
             }

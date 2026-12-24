@@ -16,6 +16,7 @@ import {
   getServiceOrderLaborCommissionBaseUSD,
   formatExternalServicePaymentReceiver,
   getMercadoLibreDeliveryStatusMeta,
+  TreasuryAccount,
 } from '../types';
 
 export function formatUSD(amount: number): string {
@@ -1131,5 +1132,84 @@ ${settings.bankDetails.binancePayId ? `🟡 *Binance Pay ID:* ${settings.bankDet
 ¡Estamos a la orden para cualquier otro repuesto que necesite tu moto! 🛵🔧`;
 
   const url = buildWhatsAppSendUrl(account.customerPhone, message);
+  return { message, url };
+}
+
+/**
+ * Builds a concise, accurate WhatsApp summary of current Treasury balances
+ * (bank accounts, cash USD/Bs, and Binance/USDT wallets).
+ */
+export function buildTreasuryBalancesWhatsAppMessage(
+  accounts: TreasuryAccount[],
+  settings: BusinessSettings,
+  targetPhone?: string
+): { message: string; url: string } {
+  const rate = settings.bcvRate > 0 ? settings.bcvRate : 1;
+  const brandName = (settings.commercialName || settings.name || 'Servimotos Cristo Centro').trim();
+  const dateStr = new Date().toLocaleDateString('es-VE', {
+    timeZone: 'America/Caracas',
+    day: '2-digit',
+    month: '2-digit',
+    year: 'numeric',
+  });
+
+  const toUSD = (acc: TreasuryAccount): number => {
+    const bal = Number(acc.nativeBalance) || 0;
+    if (acc.currency === 'BS') return Math.round((bal / rate) * 100) / 100;
+    return Math.round(bal * 100) / 100;
+  };
+
+  const formatAccountLine = (acc: TreasuryAccount): string => {
+    const bal = Number(acc.nativeBalance) || 0;
+    if (acc.currency === 'BS') {
+      return `• ${acc.name}: ${formatBs(bal)} (${formatUSD(toUSD(acc))})`;
+    }
+    if (acc.currency === 'USDT') {
+      return `• ${acc.name}: ${bal.toFixed(2)} USDT`;
+    }
+    return `• ${acc.name}: ${formatUSD(bal)}`;
+  };
+
+  const bankAccounts = accounts.filter((a) => a.group === 'BANCO_NACIONAL');
+  const cashAccounts = accounts.filter((a) => a.group === 'EFECTIVO');
+  const walletAccounts = accounts.filter((a) => a.group === 'BILLETERA_DIVISAS');
+
+  const sumGroupUSD = (list: TreasuryAccount[]) =>
+    Math.round(list.reduce((sum, a) => sum + toUSD(a), 0) * 100) / 100;
+
+  const banksUSD = sumGroupUSD(bankAccounts);
+  const cashUSD = sumGroupUSD(cashAccounts);
+  const walletsUSD = sumGroupUSD(walletAccounts);
+  const totalUSD = Math.round(accounts.reduce((sum, a) => sum + toUSD(a), 0) * 100) / 100;
+  const totalBs = Math.round(totalUSD * rate * 100) / 100;
+
+  const sections: string[] = [];
+  if (bankAccounts.length > 0) {
+    sections.push(`*Bancos:*\n${bankAccounts.map(formatAccountLine).join('\n')}`);
+  }
+  if (cashAccounts.length > 0) {
+    sections.push(`*Efectivo:*\n${cashAccounts.map(formatAccountLine).join('\n')}`);
+  }
+  if (walletAccounts.length > 0) {
+    sections.push(`*Binance / Divisas:*\n${walletAccounts.map(formatAccountLine).join('\n')}`);
+  }
+
+  const bodyBlock =
+    sections.length > 0 ? `\n\n${sections.join('\n\n')}` : '\n\nSin cuentas registradas.';
+
+  const summaryParts: string[] = [];
+  if (bankAccounts.length > 0) summaryParts.push(`Bancos ${formatUSD(banksUSD)}`);
+  if (cashAccounts.length > 0) summaryParts.push(`Efectivo ${formatUSD(cashUSD)}`);
+  if (walletAccounts.length > 0) summaryParts.push(`Binance ${formatUSD(walletsUSD)}`);
+  const summaryLine = summaryParts.length > 0 ? `\n*Resumen:* ${summaryParts.join(' · ')}` : '';
+
+  const message = `*${brandName}*
+Reporte de Tesorería · ${dateStr}${bodyBlock}${summaryLine}
+
+*Total disponible:* ${formatUSD(totalUSD)} (${formatBs(totalBs)})
+Tasa BCV: Bs. ${rate.toFixed(2)}`;
+
+  const phone = (targetPhone || settings.whatsapp || settings.phone || '').trim();
+  const url = buildWhatsAppSendUrl(phone, message);
   return { message, url };
 }

@@ -18,7 +18,7 @@ import {
   TreasuryMovement,
   TreasuryMovementType,
 } from '../../types';
-import { formatUSD, formatBs } from '../../utils/whatsapp';
+import { formatUSD, formatBs, buildTreasuryBalancesWhatsAppMessage } from '../../utils/whatsapp';
 import { fetchOfficialEuroBcvRate } from '../../services/bcvService';
 import {
   formatScheduledSettlementVenezuela,
@@ -62,6 +62,7 @@ import {
   DollarSign,
   Smartphone,
   CreditCard,
+  MessageSquare,
 } from 'lucide-react';
 
 const WEEKDAY_OPTIONS: Array<{ day: number; short: string; full: string; plural: string }> = [
@@ -430,6 +431,7 @@ export const TreasuryFinanceView: React.FC = () => {
     pendingCommitmentsBs,
     projectedFreeBalanceUSD,
     projectedFreeBalanceBs,
+    setWhatsappModalData,
   } = useApp();
 
   const bcvRate = settings.bcvRate || 1;
@@ -2845,6 +2847,29 @@ export const TreasuryFinanceView: React.FC = () => {
           >
             <CalendarClock className="w-3.5 h-3.5 text-slate-500" />
             Planificar Pago
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              const targetPhone = settings.whatsapp || settings.phone || '';
+              const { message, url } = buildTreasuryBalancesWhatsAppMessage(
+                treasuryAccounts,
+                settings,
+                targetPhone
+              );
+              setWhatsappModalData({
+                title: 'Reporte de Tesorería (WhatsApp)',
+                message,
+                url,
+                phone: targetPhone,
+                recipientName: 'Mi WhatsApp',
+              });
+            }}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-emerald-200 bg-emerald-50 hover:bg-emerald-100 text-xs font-bold text-emerald-800 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+            title="Enviar resumen de saldos en bancos, efectivo y Binance por WhatsApp"
+          >
+            <MessageSquare className="w-3.5 h-3.5 text-emerald-600" />
+            Reporte WhatsApp
           </button>
           <button
             type="button"

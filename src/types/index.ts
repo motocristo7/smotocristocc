@@ -900,6 +900,10 @@ export interface SeatCoverProductionData {
   shippingGuidePhoto?: string; // Foto de la guía de envíos (Drive / URL)
   shippingTrackingUrl?: string; // Link de rastreo del envío
   shipmentTracking?: ShipmentTrackingInfo; // Seguimiento de estatus de envío (5 etapas)
+  mercadolibreNetUSD?: number; // Monto neto que le queda al negocio en USD (canal MercadoLibre)
+  mercadolibreCommissionUSD?: number; // Comisión que se queda MercadoLibre en USD
+  mercadolibreTreasuryAccountId?: string; // Cuenta de Tesorería donde cayó el pago
+  mercadolibreTreasuryAccountName?: string; // Nombre legible de la cuenta destino
 }
 
 export interface SeatCoverFabricationLabor {

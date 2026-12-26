@@ -597,6 +597,7 @@ interface AppContextType {
         currencyMode?: PaymentCurrencyMode;
         paymentMethod: PaymentMethod;
         pagoMovilAccount?: PagoMovilAccountOption;
+        explicitTreasuryAccountId?: string;
         reference?: string;
         notes?: string;
         syncToTreasury?: boolean;
@@ -616,6 +617,7 @@ interface AppContextType {
       currencyMode?: PaymentCurrencyMode;
       paymentMethod: PaymentMethod;
       pagoMovilAccount?: PagoMovilAccountOption;
+      explicitTreasuryAccountId?: string;
       reference?: string;
       notes?: string;
       syncToTreasury?: boolean;
@@ -11276,13 +11278,36 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
           : undefined,
       treasuryAccountId: isLastPaymentDirect
         ? undefined
-        : lastPayment?.treasuryAccountId || existingSale?.treasuryAccountId,
+        : lastPayment?.treasuryAccountId ||
+          (isMlCover ? order.coverProduction?.mercadolibreTreasuryAccountId : undefined) ||
+          existingSale?.treasuryAccountId,
       treasuryAccountName: isLastPaymentDirect
         ? undefined
-        : lastPayment?.treasuryAccountName || existingSale?.treasuryAccountName,
+        : lastPayment?.treasuryAccountName ||
+          (isMlCover ? order.coverProduction?.mercadolibreTreasuryAccountName : undefined) ||
+          existingSale?.treasuryAccountName,
       treasuryMovementId: isLastPaymentDirect
         ? undefined
         : lastPayment?.treasuryMovementId || existingSale?.treasuryMovementId,
+      mercadolibreCommissionUSD: isMlCover
+        ? order.coverProduction?.mercadolibreCommissionUSD ??
+          existingSale?.mercadolibreCommissionUSD ??
+          0
+        : existingSale?.mercadolibreCommissionUSD,
+      mercadolibreCommissionRate: isMlCover
+        ? (() => {
+            const comm =
+              order.coverProduction?.mercadolibreCommissionUSD ??
+              existingSale?.mercadolibreCommissionUSD ??
+              0;
+            return totalUSD > 0 && comm > 0
+              ? Math.round((comm / totalUSD) * 10000) / 100
+              : existingSale?.mercadolibreCommissionRate;
+          })()
+        : existingSale?.mercadolibreCommissionRate,
+      mercadolibreFeeStatus: isMlCover
+        ? existingSale?.mercadolibreFeeStatus || 'PENDIENTE'
+        : existingSale?.mercadolibreFeeStatus,
       notes: noteParts.join(' · '),
       createdAt: effectiveCreatedAt,
       source: saleSource,
@@ -11342,6 +11367,8 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
       sale.coverFabricationLabor?.sewerName || '',
       Math.round((sale.coverFabricationLabor?.sewerPayUSD || 0) * 100),
       Math.round((sale.coverFabricationLabor?.totalCoverCostUSD || 0) * 100),
+      Math.round((sale.mercadolibreCommissionUSD || 0) * 100),
+      sale.mercadolibreFeeStatus || '',
     ].join('|');
 
   const syncWorkshopOrderToSale = (
@@ -11535,6 +11562,7 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
         currencyMode?: PaymentCurrencyMode;
         paymentMethod: PaymentMethod;
         pagoMovilAccount?: PagoMovilAccountOption;
+        explicitTreasuryAccountId?: string;
         reference?: string;
         notes?: string;
         syncToTreasury?: boolean;
@@ -11591,15 +11619,20 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
 
     if (initialPayment && initialPayment.mode !== 'PENDIENTE') {
       const isFull = initialPayment.mode === 'PAGADO';
-      const rawUSD = isFull
-        ? totalCostUSD
-        : Math.max(0, Math.round((Number(initialPayment.amountUSD) || 0) * 100) / 100);
+      const explicitInitUSD = Number(initialPayment.amountUSD);
+      const rawUSD =
+        !Number.isNaN(explicitInitUSD) && explicitInitUSD > 0
+          ? Math.round(explicitInitUSD * 100) / 100
+          : isFull
+            ? totalCostUSD
+            : 0;
       const explicitBs = Number(initialPayment.amountBs);
-      const rawBs = isFull
-        ? totalCostBs
-        : !Number.isNaN(explicitBs) && explicitBs > 0
-        ? Math.round(explicitBs * 100) / 100
-        : Math.round(rawUSD * rate * 100) / 100;
+      const rawBs =
+        !Number.isNaN(explicitBs) && explicitBs > 0
+          ? Math.round(explicitBs * 100) / 100
+          : isFull && rawUSD === totalCostUSD
+            ? totalCostBs
+            : Math.round(rawUSD * rate * 100) / 100;
 
       if (rawUSD > 0) {
         const resolvedPagoMovilAccount: PagoMovilAccountOption | undefined =
@@ -11626,6 +11659,7 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
                 bcvRate: rate,
                 paymentMethod: initialPayment.paymentMethod,
                 pagoMovilAccount: resolvedPagoMovilAccount,
+                explicitAccountId: initialPayment.explicitTreasuryAccountId,
                 category: 'Servicios de Taller',
                 reference: initialPayment.reference || orderNum,
                 notes:
@@ -12012,6 +12046,7 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
       currencyMode?: PaymentCurrencyMode;
       paymentMethod: PaymentMethod;
       pagoMovilAccount?: PagoMovilAccountOption;
+      explicitTreasuryAccountId?: string;
       reference?: string;
       notes?: string;
       syncToTreasury?: boolean;
@@ -12055,6 +12090,7 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
             bcvRate: rate,
             paymentMethod: payment.paymentMethod,
             pagoMovilAccount: resolvedPagoMovilAccount,
+            explicitAccountId: payment.explicitTreasuryAccountId,
             category: 'Servicios de Taller',
             reference: payment.reference?.trim() || existing.orderNumber,
             notes:

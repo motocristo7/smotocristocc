@@ -70,7 +70,7 @@ export const db = (() => {
     return initializeFirestore(
       firestoreApp,
       {
-        experimentalAutoDetectLongPolling: true,
+        experimentalForceLongPolling: true,
         ignoreUndefinedProperties: true,
         localCache: persistentLocalCache({
           tabManager: persistentMultipleTabManager(),
@@ -129,9 +129,31 @@ export async function testFirestoreConnection(): Promise<boolean> {
     return false;
   }
   try {
-    await enableNetwork(db).catch(() => {});
-    await getDocFromServer(doc(db, 'settings', 'test-connection'));
-    return true;
+    let timerId: ReturnType<typeof setTimeout> | undefined;
+    const probe = getDocFromServer(doc(db, 'settings', 'test-connection')).then(
+      () => true,
+      (error) => {
+        const code = (error as { code?: string } | null)?.code;
+        const msg = error instanceof Error ? error.message : String(error);
+        if (
+          code === 'unavailable' ||
+          code === 'deadline-exceeded' ||
+          msg.includes('the client is offline') ||
+          msg.includes('Could not reach Cloud Firestore')
+        ) {
+          console.warn('Firestore operando en caché local mientras se restablece la conexión.');
+          return false;
+        }
+        console.warn('Firestore connection check error:', msg);
+        return false;
+      }
+    );
+    const timeout = new Promise<boolean>((resolve) => {
+      timerId = setTimeout(() => resolve(false), 8000);
+    });
+    const result = await Promise.race([probe, timeout]);
+    if (timerId !== undefined) clearTimeout(timerId);
+    return result;
   } catch (error) {
     const code = (error as { code?: string } | null)?.code;
     const msg = error instanceof Error ? error.message : String(error);

@@ -16,6 +16,9 @@ import {
   isLegacyZoomTrackingUrl,
   sanitizeShippingTrackingUrl,
   buildSeatCoverFabricationLabor,
+  PaymentMethod,
+  PagoMovilAccountOption,
+  TreasuryAccount,
 } from '../../types';
 import {
   SeatCoverLaborSection,
@@ -137,6 +140,10 @@ export const SeatCoverOrdersPanel: React.FC<SeatCoverOrdersPanelProps> = ({
     createServiceOrder,
     updateServiceOrder,
     deleteServiceOrder,
+    recordServiceOrderPayment,
+    updateTreasuryMovement,
+    treasuryAccounts,
+    treasuryMovements,
     setWhatsappModalData,
   } = useApp();
 
@@ -218,6 +225,11 @@ export const SeatCoverOrdersPanel: React.FC<SeatCoverOrdersPanelProps> = ({
   const [assignedTechnicianId, setAssignedTechnicianId] = useState('');
   const [notes, setNotes] = useState('');
   const [coverLabor, setCoverLabor] = useState<SeatCoverLaborDraft>(EMPTY_SEAT_COVER_LABOR_DRAFT);
+
+  // MercadoLibre split (negocio vs comisión) y cuenta destino de Tesorería
+  const [mlNetUSD, setMlNetUSD] = useState('');
+  const [mlCommissionUSD, setMlCommissionUSD] = useState('');
+  const [mlTreasuryAccountId, setMlTreasuryAccountId] = useState('');
 
   const [isCut, setIsCut] = useState(false);
   const [isSewn, setIsSewn] = useState(false);
@@ -386,6 +398,11 @@ export const SeatCoverOrdersPanel: React.FC<SeatCoverOrdersPanelProps> = ({
     setAssignedTechnicianId('');
     setNotes('');
     setCoverLabor(EMPTY_SEAT_COVER_LABOR_DRAFT);
+    setMlNetUSD('');
+    setMlCommissionUSD('');
+    const defaultMlAcc =
+      treasuryAccounts.find((a) => a.group === 'BANCO_NACIONAL') || treasuryAccounts[0];
+    setMlTreasuryAccountId(defaultMlAcc?.id || '');
     setIsCut(false);
     setIsSewn(false);
     setIsDeliveredToAgency(false);
@@ -431,6 +448,28 @@ export const SeatCoverOrdersPanel: React.FC<SeatCoverOrdersPanelProps> = ({
     setAssignedTechnicianId(order.assignedTechnicianId || '');
     setNotes(order.notes || '');
     setCoverLabor(createSeatCoverLaborDraft(order.coverFabricationLabor));
+
+    const existingTreasuryPayment = (order.payments || []).find((p) => p.treasuryMovementId);
+    const savedNet = cp?.mercadolibreNetUSD;
+    const savedComm = cp?.mercadolibreCommissionUSD;
+    if (savedNet !== undefined) {
+      setMlNetUSD(String(savedNet));
+    } else if (savedComm !== undefined && order.totalCost > 0) {
+      setMlNetUSD(String(Math.max(0, Math.round((order.totalCost - savedComm) * 100) / 100)));
+    } else if (order.totalCost > 0 && (cp?.purchaseChannel || 'MERCADOLIBRE') === 'MERCADOLIBRE') {
+      setMlNetUSD(String(order.totalCost));
+    } else {
+      setMlNetUSD('');
+    }
+    setMlCommissionUSD(savedComm !== undefined ? String(savedComm) : '');
+    const defaultMlAcc =
+      treasuryAccounts.find((a) => a.group === 'BANCO_NACIONAL') || treasuryAccounts[0];
+    setMlTreasuryAccountId(
+      cp?.mercadolibreTreasuryAccountId ||
+        existingTreasuryPayment?.treasuryAccountId ||
+        defaultMlAcc?.id ||
+        ''
+    );
 
     setIsCut(Boolean(cp?.isCut));
     setIsSewn(Boolean(cp?.isSewn));
@@ -643,7 +682,74 @@ export const SeatCoverOrdersPanel: React.FC<SeatCoverOrdersPanelProps> = ({
     draftCoverData.stage = computedStage;
     const mappedStatus = mapSeatCoverStageToOrderStatus(computedStage);
 
-    const parsedCost = Math.max(0, Math.round((parseFloat(totalCostUSD) || 0) * 100) / 100);
+    const round2 = (v: number) => Math.max(0, Math.round((Number.isFinite(v) ? v : 0) * 100) / 100);
+    const isMlChannel = purchaseChannel === 'MERCADOLIBRE';
+    const rawTotal = round2(parseFloat(totalCostUSD) || 0);
+    const rawNetInput = mlNetUSD.trim() !== '' ? round2(parseFloat(mlNetUSD) || 0) : null;
+    const rawCommInput =
+      mlCommissionUSD.trim() !== '' ? round2(parseFloat(mlCommissionUSD) || 0) : null;
+
+    let resolvedNetUSD = rawNetInput ?? 0;
+    let resolvedCommUSD = rawCommInput ?? 0;
+    let parsedCost = rawTotal;
+
+    if (isMlChannel) {
+      if (parsedCost <= 0 && (rawNetInput !== null || rawCommInput !== null)) {
+        parsedCost = round2((rawNetInput || 0) + (rawCommInput || 0));
+      }
+      if (rawNetInput !== null && rawCommInput === null) {
+        resolvedNetUSD = rawNetInput;
+        resolvedCommUSD = round2(Math.max(0, parsedCost - resolvedNetUSD));
+      } else if (rawCommInput !== null && rawNetInput === null) {
+        resolvedCommUSD = rawCommInput;
+        resolvedNetUSD = round2(Math.max(0, parsedCost - resolvedCommUSD));
+      } else if (rawNetInput !== null && rawCommInput !== null) {
+        resolvedNetUSD = rawNetInput;
+        resolvedCommUSD = rawCommInput;
+        if (Math.abs(resolvedNetUSD + resolvedCommUSD - parsedCost) > 0.01 && parsedCost === 0) {
+          parsedCost = round2(resolvedNetUSD + resolvedCommUSD);
+        }
+      } else {
+        resolvedNetUSD = parsedCost;
+        resolvedCommUSD = 0;
+      }
+    }
+
+    const selectedMlAccount: TreasuryAccount | undefined = isMlChannel
+      ? treasuryAccounts.find((a) => a.id === mlTreasuryAccountId)
+      : undefined;
+
+    if (isMlChannel && resolvedNetUSD > 0 && treasuryAccounts.length > 0 && !selectedMlAccount) {
+      setFormError('Selecciona a qué cuenta de Tesorería ingresó el pago de MercadoLibre.');
+      return;
+    }
+
+    const deriveMethodFromAccount = (
+      acc?: TreasuryAccount
+    ): { paymentMethod: PaymentMethod; pagoMovilAccount?: PagoMovilAccountOption } => {
+      if (!acc) return { paymentMethod: 'Transferencia Bancaria Bs' };
+      if (acc.currency === 'USDT') return { paymentMethod: 'Binance Pay (USDT)' };
+      if (acc.currency === 'USD') return { paymentMethod: 'Dólares Efectivo (USD)' };
+      if (acc.group === 'EFECTIVO') return { paymentMethod: 'Efectivo Bs' };
+      const normName = (acc.name || '').toLowerCase();
+      if (/provincial/i.test(normName)) {
+        return { paymentMethod: 'Pago Móvil', pagoMovilAccount: 'PROVINCIAL' };
+      }
+      if (/banesco\s*personal/i.test(normName)) {
+        return { paymentMethod: 'Pago Móvil', pagoMovilAccount: 'BANESCO_PERSONAL' };
+      }
+      return { paymentMethod: 'Transferencia Bancaria Bs' };
+    };
+
+    const mlMethodMeta = deriveMethodFromAccount(selectedMlAccount);
+
+    if (isMlChannel) {
+      draftCoverData.mercadolibreNetUSD = resolvedNetUSD;
+      draftCoverData.mercadolibreCommissionUSD = resolvedCommUSD;
+      draftCoverData.mercadolibreTreasuryAccountId = selectedMlAccount?.id || undefined;
+      draftCoverData.mercadolibreTreasuryAccountName = selectedMlAccount?.name || undefined;
+    }
+
     const matchedTech = activeTechnicians.find((t) => t.id === assignedTechnicianId);
     const qtyNum = draftCoverData.quantity || 1;
     const reportedIssueSummary = `Fabricación de Solo Forro (${qtyNum > 1 ? `${qtyNum} uds · ` : ''}${cleanModel}${
@@ -651,10 +757,29 @@ export const SeatCoverOrdersPanel: React.FC<SeatCoverOrdersPanelProps> = ({
     }) · Compra: ${SEAT_COVER_CHANNEL_LABELS[purchaseChannel]}`;
     const builtCoverLabor = buildSeatCoverFabricationLabor({
       ...coverLabor,
-      coverSalePriceUSD: parsedCost,
+      coverSalePriceUSD: isMlChannel ? resolvedNetUSD : parsedCost,
     });
 
     if (editingOrder) {
+      const existingTreasuryPay = (editingOrder.payments || []).find((p) => p.treasuryMovementId);
+      const updatedPayments =
+        isMlChannel && existingTreasuryPay
+          ? (editingOrder.payments || []).map((p) =>
+              p.id === existingTreasuryPay.id
+                ? {
+                    ...p,
+                    amountUSD: resolvedNetUSD,
+                    amountBs: round2(resolvedNetUSD * rate),
+                    bcvRate: rate,
+                    paymentMethod: mlMethodMeta.paymentMethod,
+                    pagoMovilAccount: mlMethodMeta.pagoMovilAccount,
+                    treasuryAccountId: selectedMlAccount?.id || p.treasuryAccountId,
+                    treasuryAccountName: selectedMlAccount?.name || p.treasuryAccountName,
+                  }
+                : p
+            )
+          : editingOrder.payments;
+
       updateServiceOrder(editingOrder.id, {
         entryType: 'FORRO',
         customerId: selectedCustomerId || editingOrder.customerId,
@@ -674,14 +799,82 @@ export const SeatCoverOrdersPanel: React.FC<SeatCoverOrdersPanelProps> = ({
         coverFabricationLabor: builtCoverLabor,
         laborCost: parsedCost,
         totalCost: parsedCost,
-        totalCostBs: Math.round(parsedCost * rate * 100) / 100,
+        totalCostBs: round2(parsedCost * rate),
         status: mappedStatus,
         assignedTechnician: matchedTech?.name || undefined,
         assignedTechnicianId: matchedTech?.id || undefined,
         assignedTechnicianPhone: matchedTech?.phone || undefined,
         notes: notes.trim() || undefined,
+        ...(isMlChannel && existingTreasuryPay
+          ? {
+              payments: updatedPayments,
+              paymentStatus: 'PAGADO' as const,
+              paidAmountUSD: resolvedNetUSD,
+              paidAmountBs: round2(resolvedNetUSD * rate),
+            }
+          : {}),
       });
-      showToast(`✓ Orden de Solo Forro #${editingOrder.orderNumber} actualizada.`);
+
+      if (isMlChannel && resolvedNetUSD > 0) {
+        const mlNote = `Pago neto MercadoLibre · Total venta ${formatUSD(parsedCost)} · Comisión ML ${formatUSD(resolvedCommUSD)}`;
+        if (existingTreasuryPay?.treasuryMovementId) {
+          const existingMov = treasuryMovements.find(
+            (m) => m.id === existingTreasuryPay.treasuryMovementId
+          );
+          const targetAccId =
+            selectedMlAccount?.id ||
+            existingTreasuryPay.treasuryAccountId ||
+            existingMov?.accountId;
+          const prevAmt = Number(existingTreasuryPay.amountUSD) || 0;
+          const prevAccId = existingTreasuryPay.treasuryAccountId || existingMov?.accountId;
+          const prevNote = existingMov?.notes || '';
+          if (
+            targetAccId &&
+            (Math.abs(prevAmt - resolvedNetUSD) > 0.009 ||
+              targetAccId !== prevAccId ||
+              prevNote !== mlNote)
+          ) {
+            const targetAcc =
+              selectedMlAccount || treasuryAccounts.find((a) => a.id === targetAccId);
+            const isBsAcc = targetAcc?.currency === 'BS';
+            updateTreasuryMovement(existingTreasuryPay.treasuryMovementId, {
+              date: existingMov?.date || new Date().toISOString().slice(0, 10),
+              type: existingMov?.type || 'INGRESO',
+              accountId: targetAccId,
+              category: existingMov?.category || 'Venta de Taller / Forros',
+              description:
+                existingMov?.description ||
+                `Orden Forro #${editingOrder.orderNumber} (MercadoLibre)`,
+              amountInput: isBsAcc ? round2(resolvedNetUSD * rate) : resolvedNetUSD,
+              inputCurrency: isBsAcc ? 'BS' : 'USD',
+              bcvRate: rate,
+              reference: existingMov?.reference,
+              notes: mlNote,
+              incomeSource: existingMov?.incomeSource,
+              counterpartyAccountName: existingMov?.counterpartyAccountName,
+            });
+          }
+          showToast(
+            `✓ Orden #${editingOrder.orderNumber} actualizada (Tesorería: ${selectedMlAccount?.name || existingMov?.accountName || 'cuenta actual'}).`
+          );
+        } else {
+          recordServiceOrderPayment(editingOrder.id, {
+            amountUSD: resolvedNetUSD,
+            amountBs: round2(resolvedNetUSD * rate),
+            paymentMethod: mlMethodMeta.paymentMethod,
+            pagoMovilAccount: mlMethodMeta.pagoMovilAccount,
+            explicitTreasuryAccountId: selectedMlAccount?.id,
+            markAsFullPayment: true,
+            syncToTreasury: true,
+            notes: mlNote,
+          });
+          showToast(
+            `✓ Orden #${editingOrder.orderNumber} actualizada y sumada a Tesorería (${selectedMlAccount?.name || 'cuenta'}).`
+          );
+        }
+      } else {
+        showToast(`✓ Orden de Solo Forro #${editingOrder.orderNumber} actualizada.`);
+      }
     } else {
       const created = createServiceOrder({
         entryType: 'FORRO',
@@ -718,8 +911,26 @@ export const SeatCoverOrdersPanel: React.FC<SeatCoverOrdersPanelProps> = ({
         assignedTechnicianId: matchedTech?.id || undefined,
         assignedTechnicianPhone: matchedTech?.phone || undefined,
         notes: notes.trim() || undefined,
+        ...(isMlChannel && resolvedNetUSD > 0
+          ? {
+              initialPayment: {
+                mode: 'PAGADO' as const,
+                amountUSD: resolvedNetUSD,
+                amountBs: round2(resolvedNetUSD * rate),
+                paymentMethod: mlMethodMeta.paymentMethod,
+                pagoMovilAccount: mlMethodMeta.pagoMovilAccount,
+                explicitTreasuryAccountId: selectedMlAccount?.id,
+                syncToTreasury: true,
+                notes: `Pago neto MercadoLibre · Total venta ${formatUSD(parsedCost)} · Comisión ML ${formatUSD(resolvedCommUSD)}`,
+              },
+            }
+          : {}),
       });
-      showToast(`✓ Orden de Solo Forro #${created.orderNumber} creada.`);
+      showToast(
+        isMlChannel && resolvedNetUSD > 0
+          ? `✓ Orden #${created.orderNumber} creada y sumada a Tesorería (${formatUSD(resolvedNetUSD)} en ${selectedMlAccount?.name || 'cuenta'}).`
+          : `✓ Orden de Solo Forro #${created.orderNumber} creada.`
+      );
     }
 
     setIsModalOpen(false);
@@ -1468,6 +1679,27 @@ export const SeatCoverOrdersPanel: React.FC<SeatCoverOrdersPanelProps> = ({
                           year: 'numeric',
                         })}
                       </span>
+
+                      {cp.purchaseChannel === 'MERCADOLIBRE' &&
+                        (cp.mercadolibreNetUSD !== undefined ||
+                          cp.mercadolibreCommissionUSD !== undefined ||
+                          cp.mercadolibreTreasuryAccountName) && (
+                          <span className="inline-flex flex-wrap items-center gap-1.5 text-[10px] font-bold px-2 py-0.5 rounded-md bg-amber-50 border border-amber-300 text-amber-950">
+                            <span>
+                              Negocio: <span className="font-mono">{formatUSD(cp.mercadolibreNetUSD ?? order.totalCost)}</span>
+                            </span>
+                            {(cp.mercadolibreCommissionUSD || 0) > 0 && (
+                              <span className="text-rose-700">
+                                · Comisión ML: <span className="font-mono">{formatUSD(cp.mercadolibreCommissionUSD || 0)}</span>
+                              </span>
+                            )}
+                            {cp.mercadolibreTreasuryAccountName && (
+                              <span className="text-emerald-800">
+                                · Tesorería: {cp.mercadolibreTreasuryAccountName}
+                              </span>
+                            )}
+                          </span>
+                        )}
                     </div>
 
                     <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
@@ -2469,14 +2701,33 @@ export const SeatCoverOrdersPanel: React.FC<SeatCoverOrdersPanelProps> = ({
                   </div>
                   <div>
                     <label className="block font-semibold text-slate-700 mb-1">
-                      Monto ($ USD)
+                      Monto Total ($ USD)
                     </label>
                     <input
                       type="number"
                       step="0.01"
                       min={0}
                       value={totalCostUSD}
-                      onChange={(e) => setTotalCostUSD(e.target.value)}
+                      onChange={(e) => {
+                        const nextVal = e.target.value;
+                        setTotalCostUSD(nextVal);
+                        if (purchaseChannel === 'MERCADOLIBRE') {
+                          const totalNum = parseFloat(nextVal);
+                          if (!Number.isNaN(totalNum) && totalNum >= 0) {
+                            const commNum = parseFloat(mlCommissionUSD);
+                            const netNum = parseFloat(mlNetUSD);
+                            if (mlCommissionUSD.trim() !== '' && !Number.isNaN(commNum)) {
+                              setMlNetUSD(
+                                String(Math.max(0, Math.round((totalNum - commNum) * 100) / 100))
+                              );
+                            } else if (mlNetUSD.trim() !== '' && !Number.isNaN(netNum)) {
+                              setMlCommissionUSD(
+                                String(Math.max(0, Math.round((totalNum - netNum) * 100) / 100))
+                              );
+                            }
+                          }
+                        }
+                      }}
                       placeholder="0.00"
                       className="w-full p-2 rounded-lg border border-slate-200 bg-slate-50 font-mono"
                     />
@@ -2499,6 +2750,138 @@ export const SeatCoverOrdersPanel: React.FC<SeatCoverOrdersPanelProps> = ({
                     </select>
                   </div>
                 </div>
+
+                {purchaseChannel === 'MERCADOLIBRE' && (() => {
+                  const totalNum = Math.max(0, parseFloat(totalCostUSD) || 0);
+                  const netNum =
+                    mlNetUSD.trim() !== '' ? Math.max(0, parseFloat(mlNetUSD) || 0) : totalNum;
+                  const commNum =
+                    mlCommissionUSD.trim() !== ''
+                      ? Math.max(0, parseFloat(mlCommissionUSD) || 0)
+                      : Math.max(0, Math.round((totalNum - netNum) * 100) / 100);
+                  const commPct =
+                    totalNum > 0 && commNum > 0
+                      ? ((commNum / totalNum) * 100).toFixed(1)
+                      : null;
+                  const existingTreasuryPay = (editingOrder?.payments || []).find(
+                    (p) => p.treasuryMovementId
+                  );
+                  const selectedAcc = treasuryAccounts.find((a) => a.id === mlTreasuryAccountId);
+
+                  return (
+                    <div className="rounded-xl border border-amber-300 bg-amber-50/70 p-3 space-y-2.5">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="font-extrabold text-amber-950 uppercase tracking-wider text-[11px] flex items-center gap-1.5">
+                          <ShoppingBag className="w-3.5 h-3.5 text-amber-700" />
+                          Pago MercadoLibre (Comisión y Cuenta de Tesorería)
+                        </span>
+                        {commPct && (
+                          <span className="px-2 py-0.5 rounded bg-rose-100 text-rose-800 border border-rose-200 text-[10px] font-bold font-mono">
+                            Comisión: {commPct}%
+                          </span>
+                        )}
+                      </div>
+
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                        <div>
+                          <label className="block text-[11px] font-semibold text-slate-800 mb-1">
+                            Lo que queda al negocio ($ USD)
+                          </label>
+                          <input
+                            type="number"
+                            step="0.01"
+                            min={0}
+                            value={mlNetUSD}
+                            onChange={(e) => {
+                              const nextNetStr = e.target.value;
+                              setMlNetUSD(nextNetStr);
+                              const nextNet = parseFloat(nextNetStr);
+                              if (!Number.isNaN(nextNet) && nextNet >= 0) {
+                                if (totalNum > 0) {
+                                  setMlCommissionUSD(
+                                    String(
+                                      Math.max(0, Math.round((totalNum - nextNet) * 100) / 100)
+                                    )
+                                  );
+                                } else {
+                                  const currComm = Math.max(0, parseFloat(mlCommissionUSD) || 0);
+                                  setTotalCostUSD(
+                                    String(Math.round((nextNet + currComm) * 100) / 100)
+                                  );
+                                }
+                              }
+                            }}
+                            placeholder={totalNum > 0 ? totalNum.toFixed(2) : '0.00'}
+                            className="w-full p-2 rounded-lg border border-amber-300 bg-white font-mono text-xs font-bold text-emerald-800"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[11px] font-semibold text-slate-800 mb-1">
+                            Comisión MercadoLibre ($ USD)
+                          </label>
+                          <input
+                            type="number"
+                            step="0.01"
+                            min={0}
+                            value={mlCommissionUSD}
+                            onChange={(e) => {
+                              const nextCommStr = e.target.value;
+                              setMlCommissionUSD(nextCommStr);
+                              const nextComm = parseFloat(nextCommStr);
+                              if (!Number.isNaN(nextComm) && nextComm >= 0) {
+                                if (totalNum > 0) {
+                                  setMlNetUSD(
+                                    String(
+                                      Math.max(0, Math.round((totalNum - nextComm) * 100) / 100)
+                                    )
+                                  );
+                                } else {
+                                  const currNet = Math.max(0, parseFloat(mlNetUSD) || 0);
+                                  setTotalCostUSD(
+                                    String(Math.round((currNet + nextComm) * 100) / 100)
+                                  );
+                                }
+                              }
+                            }}
+                            placeholder="0.00"
+                            className="w-full p-2 rounded-lg border border-amber-300 bg-white font-mono text-xs font-bold text-rose-700"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[11px] font-semibold text-slate-800 mb-1">
+                            ¿A qué cuenta cayó el pago? *
+                          </label>
+                          <select
+                            value={mlTreasuryAccountId}
+                            onChange={(e) => setMlTreasuryAccountId(e.target.value)}
+                            className="w-full p-2 rounded-lg border border-amber-300 bg-white text-xs font-semibold text-slate-900"
+                          >
+                            {treasuryAccounts.length === 0 ? (
+                              <option value="">Sin cuentas en Tesorería</option>
+                            ) : (
+                              <>
+                                <option value="">Selecciona una cuenta...</option>
+                                {treasuryAccounts.map((acc) => (
+                                  <option key={acc.id} value={acc.id}>
+                                    {acc.name} ({acc.currency})
+                                  </option>
+                                ))}
+                              </>
+                            )}
+                          </select>
+                        </div>
+                      </div>
+
+                      <p className="text-[10px] font-semibold text-amber-900">
+                        {existingTreasuryPay
+                          ? `✓ Pago ya registrado en Tesorería (${existingTreasuryPay.treasuryAccountName || selectedAcc?.name || 'cuenta'}). Si cambias el monto o la cuenta, se actualizará sin duplicar.`
+                          : netNum > 0
+                            ? `Al guardar, se marcará como PAGADO y se sumarán automáticamente ${formatUSD(netNum)} (${formatBs(netNum * rate)}) a ${selectedAcc?.name || 'la cuenta seleccionada'}.`
+                            : 'Ingresa el monto que le queda al negocio para sumarlo automáticamente a Tesorería.'}
+                      </p>
+                    </div>
+                  );
+                })()}
 
                 <div>
                   <label className="block font-semibold text-slate-700 mb-1">

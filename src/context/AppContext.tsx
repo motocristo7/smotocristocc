@@ -14802,14 +14802,18 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
         let resolvedItemVariants = it.variants;
 
         if (itemHasValidVariants) {
+          const itemInvoiceDate = (it.invoiceDate || '').trim() || defaultInvoiceDate || undefined;
           const merged = Array.isArray(prod.variants) ? [...prod.variants] : [];
           const mappedItemVariants: ProductVariant[] = [];
           normItemVariants.forEach((iv) => {
             const mIdx = findMatchingProductVariantIdx(merged, iv);
             const buyQty = meta.nextTracksInv ? roundPurchaseQty(iv.stock) : 0;
+            const resolvedVariantDate =
+              (iv.invoiceDate || '').trim() || itemInvoiceDate || undefined;
             if (mIdx >= 0) {
               const prevV = merged[mIdx];
               const hasNewCost = typeof iv.costPrice === 'number' && iv.costPrice > 0;
+              const nextVariantDate = resolvedVariantDate || prevV.invoiceDate;
               const updatedV = scalePurchaseVariantForInventory(
                 {
                   ...prevV,
@@ -14826,16 +14830,25 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
                     typeof iv.salePriceRefUSD === 'number' && iv.salePriceRefUSD > 0
                       ? iv.salePriceRefUSD
                       : prevV.salePriceRefUSD,
+                  ...(nextVariantDate ? { invoiceDate: nextVariantDate } : {}),
                   imageUrl: iv.imageUrl !== undefined ? iv.imageUrl : prevV.imageUrl,
                 },
                 hasNewCost ? itemMultiplier : 1,
                 meta.nextTracksInv ? (Number(prevV.stock) || 0) + buyQty : 0
               );
               merged[mIdx] = updatedV;
-              mappedItemVariants.push({ ...iv, id: prevV.id });
+              mappedItemVariants.push({
+                ...iv,
+                id: prevV.id,
+                ...(nextVariantDate ? { invoiceDate: nextVariantDate } : {}),
+              });
             } else {
-              merged.push(scalePurchaseVariantForInventory(iv, itemMultiplier, buyQty));
-              mappedItemVariants.push(iv);
+              const newVarWithDate: ProductVariant = {
+                ...iv,
+                ...(resolvedVariantDate ? { invoiceDate: resolvedVariantDate } : {}),
+              };
+              merged.push(scalePurchaseVariantForInventory(newVarWithDate, itemMultiplier, buyQty));
+              mappedItemVariants.push(newVarWithDate);
             }
           });
           nextHasVariants = true;
@@ -14935,14 +14948,20 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
           ? rawSku.toUpperCase()
           : `REP-${String(timestamp).slice(-5)}${index + 1}`;
 
+        const itemInvoiceDateForNew =
+          (it.invoiceDate || '').trim() || defaultInvoiceDate || undefined;
         const scaledVariants = itemHasValidVariants
-          ? normItemVariants.map((iv) =>
-              scalePurchaseVariantForInventory(
-                iv,
+          ? normItemVariants.map((iv) => {
+              const resolvedVarDate = (iv.invoiceDate || '').trim() || itemInvoiceDateForNew;
+              return scalePurchaseVariantForInventory(
+                {
+                  ...iv,
+                  ...(resolvedVarDate ? { invoiceDate: resolvedVarDate } : {}),
+                },
                 itemMultiplier,
                 meta.nextTracksInv ? roundPurchaseQty(iv.stock) : 0
-              )
-            )
+              );
+            })
           : [];
         const initialStock = !meta.nextTracksInv
           ? 0
@@ -15408,6 +15427,7 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
         let resolvedItemVariants = it.variants;
 
         if (itemHasValidVariants) {
+          const itemInvoiceDate = (it.invoiceDate || '').trim() || defaultInvoiceDate || undefined;
           const merged = Array.isArray(prod.variants) ? [...prod.variants] : [];
           const varMap = newVarQtyByProdId.get(prod.id) || new Map<string, number>();
           const mappedItemVariants: ProductVariant[] = [];
@@ -15415,9 +15435,12 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
           normItemVariants.forEach((iv) => {
             const mIdx = findMatchingProductVariantIdx(merged, iv);
             const buyQty = meta.nextTracksInv ? roundPurchaseQty(iv.stock) : 0;
+            const resolvedVariantDate =
+              (iv.invoiceDate || '').trim() || itemInvoiceDate || undefined;
             if (mIdx >= 0) {
               const prevV = merged[mIdx];
               const hasNewCost = typeof iv.costPrice === 'number' && iv.costPrice > 0;
+              const nextVariantDate = resolvedVariantDate || prevV.invoiceDate;
               // Keep prevV.stock intact here; step 3 applies exact (newQty - oldQty) delta
               merged[mIdx] = scalePurchaseVariantForInventory(
                 {
@@ -15435,6 +15458,7 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
                     typeof iv.salePriceRefUSD === 'number' && iv.salePriceRefUSD > 0
                       ? iv.salePriceRefUSD
                       : prevV.salePriceRefUSD,
+                  ...(nextVariantDate ? { invoiceDate: nextVariantDate } : {}),
                   imageUrl: iv.imageUrl !== undefined ? iv.imageUrl : prevV.imageUrl,
                 },
                 hasNewCost ? itemMultiplier : 1,
@@ -15443,15 +15467,23 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
               if (meta.nextTracksInv) {
                 varMap.set(prevV.id, roundPurchaseQty((varMap.get(prevV.id) || 0) + buyQty));
               }
-              mappedItemVariants.push({ ...iv, id: prevV.id });
+              mappedItemVariants.push({
+                ...iv,
+                id: prevV.id,
+                ...(nextVariantDate ? { invoiceDate: nextVariantDate } : {}),
+              });
             } else {
               // Newly introduced variant starts at 0; step 3 adds (buyQty - 0)
-              const addedV = scalePurchaseVariantForInventory(iv, itemMultiplier, 0);
+              const newVarWithDate: ProductVariant = {
+                ...iv,
+                ...(resolvedVariantDate ? { invoiceDate: resolvedVariantDate } : {}),
+              };
+              const addedV = scalePurchaseVariantForInventory(newVarWithDate, itemMultiplier, 0);
               merged.push(addedV);
               if (meta.nextTracksInv) {
                 varMap.set(addedV.id, roundPurchaseQty((varMap.get(addedV.id) || 0) + buyQty));
               }
-              mappedItemVariants.push(iv);
+              mappedItemVariants.push(newVarWithDate);
             }
           });
 
@@ -15549,14 +15581,20 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
           ? rawSku.toUpperCase()
           : `REP-${String(timestamp).slice(-5)}${index + 1}`;
 
+        const itemInvoiceDateForNew =
+          (it.invoiceDate || '').trim() || defaultInvoiceDate || undefined;
         const scaledVariants = itemHasValidVariants
-          ? normItemVariants.map((iv) =>
-              scalePurchaseVariantForInventory(
-                iv,
+          ? normItemVariants.map((iv) => {
+              const resolvedVarDate = (iv.invoiceDate || '').trim() || itemInvoiceDateForNew;
+              return scalePurchaseVariantForInventory(
+                {
+                  ...iv,
+                  ...(resolvedVarDate ? { invoiceDate: resolvedVarDate } : {}),
+                },
                 itemMultiplier,
                 meta.nextTracksInv ? roundPurchaseQty(iv.stock) : 0
-              )
-            )
+              );
+            })
           : [];
         const initialStock = !meta.nextTracksInv
           ? 0

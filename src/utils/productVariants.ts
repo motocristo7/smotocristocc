@@ -88,6 +88,7 @@ export function normalizeProductVariants(
     const customLabel = (raw.customLabel || '').trim();
     const sku = (raw.sku || '').trim();
     const barcode = (raw.barcode || '').trim();
+    const invoiceDate = (raw.invoiceDate || '').trim();
     const imageUrl = normalizeImageUrl((raw.imageUrl || '').trim());
     const rawStock = Number(raw.stock);
     const stock = Number.isFinite(rawStock) && rawStock > 0 ? round3(rawStock) : 0;
@@ -129,6 +130,7 @@ export function normalizeProductVariants(
       ...(costPrice !== undefined ? { costPrice } : {}),
       ...(salePrice !== undefined ? { salePrice } : {}),
       ...(salePriceRefUSD !== undefined ? { salePriceRefUSD } : {}),
+      ...(invoiceDate ? { invoiceDate } : {}),
       ...(imageUrl ? { imageUrl } : {}),
     });
   });

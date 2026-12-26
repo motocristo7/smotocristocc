@@ -92,7 +92,7 @@ import {
   mapProductVariantsForLabel,
   ThermalLabelModal,
 } from './ThermalLabelModal';
-import { findLatestProductInvoiceDate } from '../../utils/thermalLabel';
+import { findLatestProductInvoiceDate, formatShortDateDDMMYY } from '../../utils/thermalLabel';
 import {
   normalizeWholesaleTiers,
   productHasWholesaleTiers,
@@ -1343,6 +1343,14 @@ export const InventoryView: React.FC = () => {
                                       {tracksInv && (
                                         <span className={Number(v.stock) > 0 ? 'text-emerald-700 font-semibold' : 'text-rose-600 font-semibold'}>
                                           · {v.stock}
+                                        </span>
+                                      )}
+                                      {v.invoiceDate && (
+                                        <span
+                                          className="text-indigo-600 font-medium"
+                                          title="Fecha propia de esta variante"
+                                        >
+                                          · {formatShortDateDDMMYY(v.invoiceDate)}
                                         </span>
                                       )}
                                     </span>

@@ -355,6 +355,7 @@ export interface ProductVariant {
   costPrice?: number; // Costo en Divisas ($ USD) propio de esta variante
   salePrice?: number; // Precio de venta comercial USD-BCV propio de esta variante
   salePriceRefUSD?: number; // SOLO ADMIN: Precio de venta de referencia en Divisas de esta variante
+  invoiceDate?: string; // Fecha de factura / ingreso propia de esta variante (YYYY-MM-DD)
   imageUrl?: string; // Foto opcional específica de esta variante
 }
 

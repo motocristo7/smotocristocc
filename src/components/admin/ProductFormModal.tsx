@@ -108,7 +108,7 @@ import {
   mapProductVariantsForLabel,
   ThermalLabelModal,
 } from './ThermalLabelModal';
-import { findLatestProductInvoiceDate } from '../../utils/thermalLabel';
+import { findLatestProductInvoiceDate, formatShortDateDDMMYY } from '../../utils/thermalLabel';
 import { ProductPhotoStudioModal } from './ProductPhotoStudioModal';
 import { detectCategoryFromText } from '../../utils/categoryAutoDetect';
 
@@ -3990,6 +3990,7 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
                                     color: '',
                                     sku: '',
                                     customLabel: '',
+                                    invoiceDate: (prev.invoiceDate || '').trim() || undefined,
                                     stock: prev.tracksInventory ? variantMatrixDefaultStock : 0,
                                   },
                                 ],
@@ -4071,6 +4072,7 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
                                             prev.salePriceRefUSD > 0
                                               ? prev.salePriceRefUSD
                                               : undefined,
+                                          invoiceDate: (prev.invoiceDate || '').trim() || undefined,
                                           stock: prev.tracksInventory ? variantMatrixDefaultStock : 0,
                                         });
                                       });
@@ -4134,6 +4136,7 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
                                       sku: '',
                                       barcode: '',
                                       customLabel: '',
+                                      invoiceDate: (prev.invoiceDate || '').trim() || undefined,
                                       stock: prev.tracksInventory ? variantMatrixDefaultStock : 0,
                                     },
                                   ],
@@ -4471,9 +4474,9 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
                                   </div>
                                 </div>
 
-                                {/* SKU y Código de barra individuales de esta variante */}
+                                {/* SKU, Código de barra y Fecha individuales de esta variante */}
                                 <div className="grid grid-cols-12 gap-2 items-start">
-                                  <div className="col-span-12 sm:col-span-6">
+                                  <div className="col-span-12 sm:col-span-4">
                                     <div className="flex items-center justify-between gap-1 mb-0.5">
                                       <label className="block text-[9px] font-bold uppercase text-slate-500">
                                         SKU de esta variante
@@ -4537,7 +4540,7 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
                                     )}
                                   </div>
 
-                                  <div className="col-span-12 sm:col-span-6">
+                                  <div className="col-span-12 sm:col-span-4">
                                     <div className="flex items-center justify-between gap-1 mb-0.5">
                                       <label className="text-[9px] font-bold uppercase text-slate-500 flex items-center gap-1">
                                         <Barcode className="w-3 h-3 text-indigo-500 shrink-0" />
@@ -4622,6 +4625,53 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
                                         {barcodeConflict}
                                       </p>
                                     )}
+                                  </div>
+
+                                  <div className="col-span-12 sm:col-span-4">
+                                    <div className="flex items-center justify-between gap-1 mb-0.5">
+                                      <label className="text-[9px] font-bold uppercase text-slate-500 flex items-center gap-1">
+                                        <Calendar className="w-3 h-3 text-indigo-500 shrink-0" />
+                                        <span>Fecha (Etiqueta)</span>
+                                      </label>
+                                      {variant.invoiceDate ? (
+                                        <button
+                                          type="button"
+                                          onClick={() =>
+                                            setFormData((prev) => ({
+                                              ...prev,
+                                              variants: prev.variants.map((it, i) =>
+                                                i === vIdx ? { ...it, invoiceDate: undefined } : it
+                                              ),
+                                            }))
+                                          }
+                                          className="text-[9px] font-semibold text-slate-400 hover:text-rose-600 cursor-pointer"
+                                          title="Limpiar fecha propia de esta variante"
+                                        >
+                                          Quitar
+                                        </button>
+                                      ) : formData.invoiceDate ? (
+                                        <span className="text-[9px] text-slate-400 font-mono">
+                                          Base: {formatShortDateDDMMYY(formData.invoiceDate)}
+                                        </span>
+                                      ) : null}
+                                    </div>
+                                    <input
+                                      type="date"
+                                      value={variant.invoiceDate || ''}
+                                      onChange={(e) => {
+                                        const val = e.target.value;
+                                        setFormData((prev) => ({
+                                          ...prev,
+                                          variants: prev.variants.map((it, i) =>
+                                            i === vIdx
+                                              ? { ...it, invoiceDate: val || undefined }
+                                              : it
+                                          ),
+                                        }));
+                                      }}
+                                      className="w-full px-2 py-1.5 rounded-lg border border-slate-200 bg-white text-xs font-mono font-semibold text-slate-900 focus:border-indigo-500"
+                                      title="Fecha de factura o ingreso propia de esta variante (se imprime en su etiqueta térmica)"
+                                    />
                                   </div>
 
                                   {isValidEanBarcode(variant.barcode) &&

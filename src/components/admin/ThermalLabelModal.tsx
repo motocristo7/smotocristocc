@@ -37,6 +37,7 @@ export interface ThermalLabelVariantItem {
   barcode?: string;
   costUSD: number;
   salePriceRefUSD: number;
+  invoiceDate?: string;
 }
 
 export interface ThermalLabelModalProps {
@@ -78,6 +79,7 @@ export const mapProductVariantsForLabel = (
       : typeof v.salePriceRefUSD === 'number' && v.salePriceRefUSD > 0
       ? v.salePriceRefUSD
       : fallbackPriceRefUSD,
+    invoiceDate: (v.invoiceDate || '').trim() || undefined,
   }));
 };
 
@@ -147,17 +149,18 @@ export const ThermalLabelModal: React.FC<ThermalLabelModalProps> = ({
 
   useEffect(() => {
     if (!isOpen) return;
-    setInvoiceDateYmd(defaultInvoiceDateYmd || getLocalTodayYmd());
     setCopies('1');
     setLayout(loadThermalLabelLayout());
     if (variants.length > 0) {
-      const found =
-        initialVariantId && variants.some((v) => v.id === initialVariantId)
-          ? initialVariantId
-          : variants[0].id;
-      setSelectedVariantId(found);
+      const foundVariant =
+        (initialVariantId && variants.find((v) => v.id === initialVariantId)) || variants[0];
+      setSelectedVariantId(foundVariant.id);
+      setInvoiceDateYmd(
+        (foundVariant.invoiceDate || '').trim() || defaultInvoiceDateYmd || getLocalTodayYmd()
+      );
     } else {
       setSelectedVariantId('');
+      setInvoiceDateYmd(defaultInvoiceDateYmd || getLocalTodayYmd());
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isOpen, initialVariantId]);
@@ -326,12 +329,22 @@ export const ThermalLabelModal: React.FC<ThermalLabelModalProps> = ({
                 </label>
                 <select
                   value={activeVariant?.id || ''}
-                  onChange={(e) => setSelectedVariantId(e.target.value)}
+                  onChange={(e) => {
+                    const nextId = e.target.value;
+                    setSelectedVariantId(nextId);
+                    const nextVar = variants.find((v) => v.id === nextId);
+                    setInvoiceDateYmd(
+                      (nextVar?.invoiceDate || '').trim() ||
+                        defaultInvoiceDateYmd ||
+                        getLocalTodayYmd()
+                    );
+                  }}
                   className="w-full p-2 rounded-lg border border-slate-300 bg-white text-slate-900 font-semibold focus:outline-hidden focus:border-amber-500"
                 >
                   {variants.map((v) => (
                     <option key={v.id} value={v.id}>
-                      {v.label} · SKU: {v.sku || 'S/C'} · Barra: {v.barcode || v.sku || 'Sin código'} · ${v.salePriceRefUSD.toFixed(2)}
+                      {v.label} · SKU: {v.sku || 'S/C'} · Barra: {v.barcode || v.sku || 'Sin código'}
+                      {v.invoiceDate ? ` · ${formatShortDateDDMMYY(v.invoiceDate)}` : ''} · ${v.salePriceRefUSD.toFixed(2)}
                     </option>
                   ))}
                 </select>
@@ -342,6 +355,9 @@ export const ThermalLabelModal: React.FC<ThermalLabelModalProps> = ({
               <label className="flex items-center gap-1.5 font-semibold text-slate-700 mb-1">
                 <Calendar className="w-3.5 h-3.5 text-indigo-600" />
                 <span>Fecha de factura (DD/MM/AA)</span>
+                {activeVariant?.invoiceDate && (
+                  <span className="text-[10px] font-medium text-indigo-700">(variante)</span>
+                )}
               </label>
               <input
                 type="date"

@@ -2196,7 +2196,7 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
                     <p className="text-[11px] text-slate-600 mt-0.5 leading-snug">
                       {formData.hasVariants ? (
                         <>
-                          Modo variantes activo: el SKU, el código de barra, los precios, el stock y la foto principal se gestionan por variante más abajo. La primera variante disponible de arriba hacia abajo define la foto principal.{' '}
+                          Modo variantes activo: el SKU, el código de barra, la fecha, los precios, el stock y la foto principal se gestionan por variante más abajo. La primera variante disponible de arriba hacia abajo define la foto principal.{' '}
                           <button
                             type="button"
                             onClick={() =>
@@ -2253,6 +2253,7 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
                                     salePrice: prev.salePrice > 0 ? prev.salePrice : undefined,
                                     salePriceRefUSD:
                                       prev.salePriceRefUSD > 0 ? prev.salePriceRefUSD : undefined,
+                                    invoiceDate: (prev.invoiceDate || '').trim() || undefined,
                                     stock: prev.tracksInventory ? Math.max(0, Number(prev.stock) || 0) : 0,
                                   },
                                 ],
@@ -2654,12 +2655,21 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
                     <span>Fecha de Factura</span>
                     <span className="text-[10px] font-normal text-slate-400">(Etiqueta 50×30mm)</span>
                   </label>
-                  <input
-                    type="date"
-                    value={formData.invoiceDate}
-                    onChange={(e) => setFormData({ ...formData, invoiceDate: e.target.value })}
-                    className="w-full p-2.5 rounded-lg border border-slate-200 bg-slate-50 focus:bg-white focus:border-indigo-500 font-mono text-slate-900"
-                  />
+                  {formData.hasVariants ? (
+                    <div className="w-full p-2.5 rounded-lg border border-amber-200 bg-amber-50/70 text-amber-950 text-[11px] leading-snug">
+                      <span className="font-bold block">Solo por variante</span>
+                      <span className="text-amber-800">
+                        Cada variante define su propia fecha abajo.
+                      </span>
+                    </div>
+                  ) : (
+                    <input
+                      type="date"
+                      value={formData.invoiceDate}
+                      onChange={(e) => setFormData({ ...formData, invoiceDate: e.target.value })}
+                      className="w-full p-2.5 rounded-lg border border-slate-200 bg-slate-50 focus:bg-white focus:border-indigo-500 font-mono text-slate-900"
+                    />
+                  )}
                 </div>
 
                 <div>

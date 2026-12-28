@@ -356,6 +356,8 @@ export interface ProductVariant {
   salePrice?: number; // Precio de venta comercial USD-BCV propio de esta variante
   salePriceRefUSD?: number; // SOLO ADMIN: Precio de venta de referencia en Divisas de esta variante
   invoiceDate?: string; // Fecha de factura / ingreso propia de esta variante (YYYY-MM-DD)
+  supplierId?: string; // ID del proveedor asignado a esta variante
+  supplierCode?: string; // Código del proveedor de esta variante (ej: PROV-009)
   imageUrl?: string; // Foto opcional específica de esta variante
 }
 
@@ -388,6 +390,8 @@ export interface Product {
   barcode?: string; // Código de barra / EAN / UPC
   warehouseLocation?: string; // Ubicación física en almacén (ej. Estante A-3, Pasillo 2)
   invoiceDate?: string; // Fecha de factura de compra YYYY-MM-DD (usada en etiqueta térmica DD/MM/AA)
+  supplierId?: string; // ID del proveedor asignado al repuesto
+  supplierCode?: string; // Código del proveedor del repuesto (ej: PROV-009)
   weight?: number; // Peso del artículo (valor numérico positivo)
   weightUnit?: ProductWeightUnit; // Unidad de peso ('kg' | 'g')
   featured?: boolean;

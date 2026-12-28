@@ -192,6 +192,8 @@ const buildInitialFormState = (defaultCategory: ProductCategory, defaultStock: n
   modelCategories: [] as string[],
   warehouseLocation: '',
   invoiceDate: '',
+  supplierId: '',
+  supplierCode: '',
   weight: '',
   weightUnit: 'kg' as ProductWeightUnit,
   imageUrl: '',
@@ -544,6 +546,8 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
         barcode: initialProduct.barcode,
         warehouseLocation: initialProduct.warehouseLocation,
         invoiceDate: initialProduct.invoiceDate,
+        supplierId: initialProduct.supplierId,
+        supplierCode: initialProduct.supplierCode,
         weight: initialProduct.weight,
         weightUnit: initialProduct.weightUnit,
         wholesaleTiers: initialProduct.wholesaleTiers,
@@ -631,6 +635,8 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
           : [],
         warehouseLocation: baseProd.warehouseLocation || '',
         invoiceDate: baseProd.invoiceDate || '',
+        supplierId: baseProd.supplierId || '',
+        supplierCode: baseProd.supplierCode || '',
         weight:
           typeof baseProd.weight === 'number' &&
           Number.isFinite(baseProd.weight) &&
@@ -1983,6 +1989,8 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
           : [],
       warehouseLocation: sanitizedLocation,
       invoiceDate: sanitizedInvoiceDate,
+      supplierId: (formData.supplierId || '').trim() || undefined,
+      supplierCode: (formData.supplierCode || '').trim().toUpperCase() || undefined,
       weight: sanitizedWeight,
       weightUnit: sanitizedWeightUnit,
       imageUrl: finalImageUrl,
@@ -5885,12 +5893,15 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
           <ThermalLabelModal
             isOpen={isLabelModalOpen}
             onClose={() => setIsLabelModalOpen(false)}
+            productId={fullInitialProduct?.id || undefined}
             sku={formData.sku}
             description={formData.name || formData.description || 'Repuesto'}
             barcode={formData.barcode}
             costUSD={formPricing.costUSD}
             salePriceRefUSD={formPricing.analysis.salePriceRefUSD}
             warehouseLocation={formData.warehouseLocation}
+            supplierId={(formData.supplierId || '').trim() || undefined}
+            supplierCode={(formData.supplierCode || '').trim().toUpperCase() || undefined}
             defaultInvoiceDateYmd={
               (formData.invoiceDate || '').trim() ||
               findLatestProductInvoiceDate(
@@ -5939,6 +5950,29 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
                   )
                 : []
             }
+            onAssignSupplier={(assignment) => {
+              setFormData((prev) => {
+                if (assignment.variantId && Array.isArray(prev.variants)) {
+                  return {
+                    ...prev,
+                    variants: prev.variants.map((v) =>
+                      v.id === assignment.variantId
+                        ? {
+                            ...v,
+                            supplierId: assignment.supplierId,
+                            supplierCode: assignment.supplierCode,
+                          }
+                        : v
+                    ),
+                  };
+                }
+                return {
+                  ...prev,
+                  supplierId: assignment.supplierId,
+                  supplierCode: assignment.supplierCode,
+                };
+              });
+            }}
             zIndexClass="z-[80]"
             onToast={(msg) => showToast(`✓ ${msg}`)}
           />

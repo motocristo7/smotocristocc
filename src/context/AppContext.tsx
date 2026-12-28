@@ -8000,6 +8000,8 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
       sku: (productData.sku || '').trim(),
       warehouseLocation: productData.warehouseLocation?.trim() || undefined,
       invoiceDate: productData.invoiceDate?.trim() || undefined,
+      supplierId: productData.supplierId?.trim() || undefined,
+      supplierCode: productData.supplierCode?.trim().toUpperCase() || undefined,
       weight: cleanAddWeight,
       weightUnit: cleanAddWeight !== undefined ? (productData.weightUnit === 'g' ? 'g' : 'kg') : undefined,
       imageUrl: cleanImage || productData.imageUrl || PRESET_PRODUCT_IMAGES.brakeKit,
@@ -8106,6 +8108,12 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
         : {}),
       ...(updates.invoiceDate !== undefined
         ? { invoiceDate: updates.invoiceDate.trim() || undefined }
+        : {}),
+      ...(updates.supplierId !== undefined
+        ? { supplierId: updates.supplierId.trim() || undefined }
+        : {}),
+      ...(updates.supplierCode !== undefined
+        ? { supplierCode: updates.supplierCode.trim().toUpperCase() || undefined }
         : {}),
       ...weightUpdates,
       hasVariants: hasValidVariants,
@@ -14513,6 +14521,38 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
       purchaseOrdersRef.current = nextOrders;
       setPurchaseOrders(nextOrders);
       touchedOrders.forEach((po) => syncPurchaseOrderToFirestore(po).catch(() => {}));
+    }
+
+    // Keep denormalized supplierCode updated on products and variants referencing this supplier
+    const touchedProducts: Product[] = [];
+    const nextProducts = productsRef.current.map((prod) => {
+      let changed = false;
+      let nextProd = prod;
+      if (prod.supplierId === id && prod.supplierCode !== updatedSupplier.code) {
+        nextProd = { ...nextProd, supplierCode: updatedSupplier.code };
+        changed = true;
+      }
+      if (Array.isArray(prod.variants) && prod.variants.length > 0) {
+        let varChanged = false;
+        const nextVars = prod.variants.map((v) => {
+          if (v.supplierId === id && v.supplierCode !== updatedSupplier.code) {
+            varChanged = true;
+            return { ...v, supplierCode: updatedSupplier.code };
+          }
+          return v;
+        });
+        if (varChanged) {
+          nextProd = { ...nextProd, variants: nextVars };
+          changed = true;
+        }
+      }
+      if (changed) touchedProducts.push(nextProd);
+      return nextProd;
+    });
+    if (touchedProducts.length > 0) {
+      productsRef.current = nextProducts;
+      setProducts(nextProducts);
+      touchedProducts.forEach((prod) => syncProductToFirestore(prod).catch(() => {}));
     }
   };
 

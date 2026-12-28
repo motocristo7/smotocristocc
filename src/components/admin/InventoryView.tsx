@@ -1901,12 +1901,15 @@ export const InventoryView: React.FC = () => {
           <ThermalLabelModal
             isOpen={true}
             onClose={() => setLabelProduct(null)}
+            productId={labelProduct.id}
             sku={labelProduct.sku}
             description={labelProduct.name || labelProduct.description || 'Repuesto'}
             barcode={labelProduct.barcode}
             costUSD={lPricing.referenceCostUSD > 0 ? lPricing.referenceCostUSD : labelProduct.costPrice}
             salePriceRefUSD={lPricing.salePriceRefUSD}
             warehouseLocation={labelProduct.warehouseLocation}
+            supplierId={labelProduct.supplierId}
+            supplierCode={labelProduct.supplierCode}
             defaultInvoiceDateYmd={
               (labelProduct.invoiceDate || '').trim() ||
               findLatestProductInvoiceDate(labelProduct, purchaseOrders)
@@ -1922,6 +1925,30 @@ export const InventoryView: React.FC = () => {
                   )
                 : []
             }
+            onAssignSupplier={(assignment) => {
+              setLabelProduct((prev) => {
+                if (!prev) return prev;
+                if (assignment.variantId && Array.isArray(prev.variants)) {
+                  return {
+                    ...prev,
+                    variants: prev.variants.map((v) =>
+                      v.id === assignment.variantId
+                        ? {
+                            ...v,
+                            supplierId: assignment.supplierId,
+                            supplierCode: assignment.supplierCode,
+                          }
+                        : v
+                    ),
+                  };
+                }
+                return {
+                  ...prev,
+                  supplierId: assignment.supplierId,
+                  supplierCode: assignment.supplierCode,
+                };
+              });
+            }}
             zIndexClass="z-[75]"
             onToast={(msg) => showToast(`✓ ${msg}`)}
           />

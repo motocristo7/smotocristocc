@@ -2,7 +2,7 @@
 // incluyendo codificación de costo/precio en clave de letras, tamaños editables
 // por sección y renderizado nítido de códigos de barra reales EAN-8, EAN-13 y Code 128B.
 
-import { Product, PurchaseOrder } from '../types';
+import { Product, PurchaseOrder, Supplier } from '../types';
 import {
   encodeEan8Bits,
   encodeEan13Bits,
@@ -118,6 +118,125 @@ export const encodeCostToLetters = (cost?: number | null): string => {
     }
   }
   return out || 't';
+};
+
+/**
+ * Extrae únicamente el número final de un código de proveedor, sin ceros a la izquierda.
+ * Ej: "PROV-009" -> "9", "PROV-020" -> "20", "PROV-105" -> "105", "PROV-000" -> "0", "" -> "".
+ */
+export const extractShortSupplierNumber = (rawCode?: string | null): string => {
+  const clean = String(rawCode || '').trim();
+  if (!clean) return '';
+  const trailingMatch = clean.match(/(\d+)\s*$/);
+  const digits = trailingMatch
+    ? trailingMatch[1]
+    : (() => {
+        const allGroups = clean.match(/\d+/g);
+        return allGroups && allGroups.length > 0 ? allGroups[allGroups.length - 1] : '';
+      })();
+  if (!digits) return '';
+  return digits.replace(/^0+/, '') || '0';
+};
+
+export interface ResolvedLabelSupplier {
+  supplierId?: string;
+  supplierCode?: string;
+  supplierName?: string;
+  orderNumber?: string;
+}
+
+/**
+ * Busca el proveedor asociado a la orden de compra más reciente de un repuesto o variante específica.
+ */
+export const findLatestProductSupplier = (
+  product: Pick<Product, 'id' | 'sku' | 'variants'> | null | undefined,
+  purchaseOrders?: PurchaseOrder[] | null,
+  suppliers?: Supplier[] | null,
+  variant?: { id?: string; sku?: string } | null
+): ResolvedLabelSupplier | null => {
+  if (!product || !Array.isArray(purchaseOrders) || purchaseOrders.length === 0) {
+    return null;
+  }
+
+  const productId = (product.id || '').trim();
+  const variantId = (variant?.id || '').trim();
+  const variantSku = (variant?.sku || '').trim().toUpperCase();
+
+  const skuSet = new Set<string>();
+  if (product.sku && product.sku.trim()) skuSet.add(product.sku.trim().toUpperCase());
+  if (Array.isArray(product.variants)) {
+    for (const v of product.variants) {
+      if (v?.sku && v.sku.trim()) skuSet.add(v.sku.trim().toUpperCase());
+    }
+  }
+
+  const supplierById = new Map<string, Supplier>();
+  if (Array.isArray(suppliers)) {
+    for (const s of suppliers) {
+      if (s?.id) supplierById.set(s.id, s);
+    }
+  }
+
+  let bestMatch: ResolvedLabelSupplier | null = null;
+  let bestSortKey = '';
+  let bestIsVariantSpecific = false;
+
+  for (const po of purchaseOrders) {
+    if (!Array.isArray(po.items)) continue;
+    const liveSup = po.supplierId ? supplierById.get(po.supplierId) : undefined;
+    const effectiveCode = ((liveSup?.code || po.supplierCode) || '').trim().toUpperCase();
+    if (!effectiveCode && !po.supplierId) continue;
+
+    let matchesVariant = false;
+    let matchesProduct = false;
+
+    for (const item of po.items) {
+      if (variant) {
+        if (variantSku && item.sku && item.sku.trim().toUpperCase() === variantSku) {
+          matchesVariant = true;
+        }
+        if (Array.isArray(item.variants)) {
+          for (const iv of item.variants) {
+            if (
+              (variantId && iv?.id && iv.id.trim() === variantId) ||
+              (variantSku && iv?.sku && iv.sku.trim().toUpperCase() === variantSku)
+            ) {
+              matchesVariant = true;
+            }
+          }
+        }
+      }
+      if (productId && item.productId && item.productId.trim() === productId) {
+        matchesProduct = true;
+      }
+      if (item.sku && skuSet.has(item.sku.trim().toUpperCase())) {
+        matchesProduct = true;
+      }
+    }
+
+    if (!matchesVariant && !matchesProduct) continue;
+
+    const candidateYmd = normalizeToYmd(po.receivedDate) || normalizeToYmd(po.createdAt) || '';
+    const sortKey = `${candidateYmd}|${po.createdAt || ''}`;
+    const isVariantSpecific = matchesVariant;
+
+    if (
+      !bestMatch ||
+      (isVariantSpecific && !bestIsVariantSpecific) ||
+      (isVariantSpecific === bestIsVariantSpecific && sortKey > bestSortKey)
+    ) {
+      bestMatch = {
+        supplierId: po.supplierId || liveSup?.id,
+        supplierCode: effectiveCode || undefined,
+        supplierName: liveSup?.name || po.supplierName || undefined,
+        orderNumber: po.orderNumber || undefined,
+      };
+      bestSortKey = sortKey;
+      bestIsVariantSpecific = isVariantSpecific;
+    }
+  }
+
+  return bestMatch;
 };
 
 /**
@@ -301,6 +420,7 @@ export interface ThermalLabelData {
   sku: string;
   invoiceDateYmd: string;
   costUSD: number;
+  supplierCode?: string;
   description: string;
   barcode?: string;
   warehouseLocation?: string;
@@ -424,7 +544,10 @@ export const renderThermalLabelToCanvas = (
   // --- FILA SUPERIOR (encabezado: SKU | Fecha DD/MM/AA | Costo en clave) ---
   const skuText = `SKU:${(data.sku || 'S/C').trim().toUpperCase()}`;
   const dateText = formatShortDateDDMMYY(data.invoiceDateYmd);
-  const costCodeText = `C:${encodeCostToLetters(data.costUSD)}`;
+  const shortSupplierNum = extractShortSupplierNumber(data.supplierCode);
+  const costCodeText = shortSupplierNum
+    ? `C:${encodeCostToLetters(data.costUSD)}-${shortSupplierNum}`
+    : `C:${encodeCostToLetters(data.costUSD)}`;
   const headerSize = layout.headerSize;
   const headerBaselineY = padTop + Math.round(headerSize * 0.88);
 

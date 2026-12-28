@@ -77,6 +77,8 @@ import {
   TreasuryCommitmentRateType,
   TreasuryCommitmentRecurrence,
   TreasuryCommitmentRecurrenceMode,
+  TreasuryAutoDeductMode,
+  TreasuryReconciliationStatus,
   TreasuryCommitment,
   TreasuryMovementType,
   TreasuryMovement,
@@ -260,6 +262,12 @@ import {
   deduplicateTreasuryCommitments,
   findMatchingUnpaidCommitment,
 } from '../utils/payrollCommitments';
+import {
+  AUTO_POS_ORIGIN,
+  computeAutoPosChargeAmounts,
+  getDefaultBanescoPosAccount,
+  hasAutoPosMovementForPeriod,
+} from '../utils/autoPosCharges';
 import {
   computeDirectCollectionMath,
   deriveDirectCollectionStatus,
@@ -963,6 +971,13 @@ interface AppContextType {
     recurrenceMode?: TreasuryCommitmentRecurrenceMode;
     recurrenceDayOfWeek?: number;
     recurrenceActive?: boolean;
+    isAutoPosCharge?: boolean;
+    autoDeductOnOpen?: boolean;
+    autoDeductAccountId?: string;
+    autoDeductAccountName?: string;
+    autoDeductMode?: TreasuryAutoDeductMode;
+    isFixedBsAmount?: boolean;
+    fixedAmountBs?: number;
     notes?: string;
   }) => TreasuryCommitment;
   updateTreasuryCommitment: (
@@ -997,6 +1012,12 @@ interface AppContextType {
       syncToExpense?: boolean;
       appliedExchangeRate?: number;
       exchangeRateType?: TreasuryCommitmentRateType;
+      movementOrigin?: 'AUTO_POS' | string;
+      reconciliationStatus?: TreasuryReconciliationStatus;
+      reconciledAt?: string;
+      overrideAmountBs?: number;
+      overrideAmountUSD?: number;
+      skipNextRecurrence?: boolean;
     }
   ) => {
     commitment: TreasuryCommitment;
@@ -1135,11 +1156,34 @@ interface AppContextType {
       notes?: string;
       incomeSource?: string;
       counterpartyAccountName?: string;
+      movementOrigin?: 'AUTO_POS' | string;
+      reconciliationStatus?: TreasuryReconciliationStatus;
+      reconciledAt?: string;
+      reconciledOriginalBs?: number;
     }
   ) => {
     movement: TreasuryMovement;
     account: TreasuryAccount;
     previousAccount?: TreasuryAccount;
+  } | null;
+  reconcileAutoPosMovement: (
+    movementId: string,
+    actualBs: number,
+    options?: { reference?: string; notes?: string; date?: string }
+  ) => {
+    movement: TreasuryMovement;
+    account: TreasuryAccount;
+    diffBs: number;
+  } | null;
+  reconcilePendingAutoPosCommitment: (
+    commitmentId: string,
+    accountId: string,
+    actualBs: number,
+    options?: { reference?: string; notes?: string; date?: string }
+  ) => {
+    commitment: TreasuryCommitment;
+    movement: TreasuryMovement;
+    account: TreasuryAccount;
   } | null;
   deleteTreasuryMovement: (id: string, revertAccountBalance?: boolean) => void;
   settlePendingTreasuryMovement: (movementId: string) => Promise<boolean>;
@@ -4945,9 +4989,13 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
 
     async function initFirestore() {
       try {
-        const connected = await testFirestoreConnection();
-        if (isCancelled) return;
-        setIsFirebaseConnected(connected);
+        testFirestoreConnection()
+          .then((connected) => {
+            if (!isCancelled) setIsFirebaseConnected(connected);
+          })
+          .catch(() => {
+            if (!isCancelled) setIsFirebaseConnected(false);
+          });
 
         // 0A. Fetch deletedIds registry FIRST before starting collection listeners so tombstones are fresh
         try {
@@ -18308,6 +18356,7 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
     ymd: string,
     freq: TreasuryCommitmentRecurrence
   ): string | null => {
+    if (freq === 'DIARIO') return addDaysYMD(ymd, 1);
     if (freq === 'SEMANAL') return addDaysYMD(ymd, 7);
     if (freq === 'QUINCENAL') return addDaysYMD(ymd, 14);
     if (freq === 'MENSUAL') return addMonthsYMD(ymd, 1);
@@ -18419,7 +18468,24 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
       let guard = 0;
       const maxSteps = 24;
 
-      if (mode === 'MES_COMPLETO') {
+      if (freq === 'DIARIO') {
+        // Daily commitments keep at most ONE active next occurrence (tomorrow or today) to avoid flooding the list
+        const hasUnpaid = sorted.some((item) => !item.isPaid);
+        if (!hasUnpaid && latest.isPaid) {
+          const tomorrow = addDaysYMD(today, 1);
+          const nextDue = cursor && cursor > today ? cursor : tomorrow;
+          const occIdCheck = `cmt-${safeGroupId}-${nextDue}`;
+          if (
+            !existingDates.has(nextDue) &&
+            !existingIds.has(occIdCheck) &&
+            !deletedSet.has(occIdCheck) &&
+            !hasEquivalentInPeriod(latest, nextDue, safeGroupId)
+          ) {
+            datesToCreate.push(nextDue);
+            existingDates.add(nextDue);
+          }
+        }
+      } else if (mode === 'MES_COMPLETO') {
         const nextWeekHorizon = addDaysYMD(today, 7);
         while (cursor && guard < maxSteps) {
           guard += 1;
@@ -18470,10 +18536,6 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
 
       if (datesToCreate.length === 0) return;
 
-      const baseAmountUSD =
-        Math.round(
-          Math.max(0, Number(latest.originalAmountUSD ?? latest.amountUSD) || 0) * 100
-        ) / 100;
       const paymentCurrency: TreasuryCommitmentPaymentCurrency =
         latest.paymentCurrency === 'BS' ? 'BS' : 'EFECTIVO_USD';
       const exchangeRateType: TreasuryCommitmentRateType | undefined =
@@ -18486,7 +18548,16 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
               ? Number(latest.appliedExchangeRate)
               : currentBcvRate
           : currentBcvRate;
-      const amountBs = Math.round(baseAmountUSD * appliedRate * 100) / 100;
+      const isFixedBs = Boolean(latest.isFixedBsAmount) && Number(latest.fixedAmountBs) > 0;
+      const fixedBsVal = isFixedBs ? Math.round(Number(latest.fixedAmountBs) * 100) / 100 : undefined;
+      const baseAmountUSD = isFixedBs && fixedBsVal
+        ? Math.round((fixedBsVal / (appliedRate > 0 ? appliedRate : 1)) * 100) / 100
+        : Math.round(
+            Math.max(0, Number(latest.originalAmountUSD ?? latest.amountUSD) || 0) * 100
+          ) / 100;
+      const amountBs = isFixedBs && fixedBsVal
+        ? fixedBsVal
+        : Math.round(baseAmountUSD * appliedRate * 100) / 100;
 
       datesToCreate.forEach((dueDate) => {
         const occId = `cmt-${safeGroupId}-${dueDate}`;
@@ -18519,6 +18590,13 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
               : undefined,
           recurrenceActive: true,
           isAutoGenerated: true,
+          isAutoPosCharge: latest.isAutoPosCharge,
+          autoDeductOnOpen: latest.autoDeductOnOpen,
+          autoDeductAccountId: latest.autoDeductAccountId,
+          autoDeductAccountName: latest.autoDeductAccountName,
+          autoDeductMode: latest.autoDeductMode,
+          isFixedBsAmount: isFixedBs || undefined,
+          fixedAmountBs: fixedBsVal,
           notes: latest.notes,
           createdAt: nowIso,
           updatedAt: nowIso,
@@ -18571,8 +18649,19 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
           ? Number(data.appliedExchangeRate)
           : baseBcv
         : baseBcv;
-    const amountUSD = Math.round(Math.max(0, Number(data.amountUSD) || 0) * 100) / 100;
-    const amountBs = Math.round(amountUSD * appliedRate * 100) / 100;
+    const isFixedBs =
+      paymentCurrency === 'BS' && Boolean(data.isFixedBsAmount) && Number(data.fixedAmountBs) > 0;
+    const fixedAmountBs = isFixedBs
+      ? Math.round(Math.max(0, Number(data.fixedAmountBs) || 0) * 100) / 100
+      : undefined;
+    const amountUSD =
+      isFixedBs && fixedAmountBs
+        ? Math.round((fixedAmountBs / (appliedRate > 0 ? appliedRate : 1)) * 100) / 100
+        : Math.round(Math.max(0, Number(data.amountUSD) || 0) * 100) / 100;
+    const amountBs =
+      isFixedBs && fixedAmountBs
+        ? fixedAmountBs
+        : Math.round(amountUSD * appliedRate * 100) / 100;
     const reservedUSD =
       data.reservedUSD !== undefined
         ? Math.min(amountUSD, Math.max(0, Math.round(Number(data.reservedUSD) * 100) / 100))
@@ -18668,6 +18757,13 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
       recurrenceGroupId,
       recurrenceDayOfWeek,
       recurrenceActive: isRecurring ? recurrenceActive : undefined,
+      isAutoPosCharge: data.isAutoPosCharge || undefined,
+      autoDeductOnOpen: data.autoDeductOnOpen || undefined,
+      autoDeductAccountId: data.autoDeductAccountId || undefined,
+      autoDeductAccountName: data.autoDeductAccountName || undefined,
+      autoDeductMode: data.autoDeductMode || undefined,
+      isFixedBsAmount: isFixedBs || undefined,
+      fixedAmountBs,
       notes: data.notes?.trim() || undefined,
       createdAt: now,
       updatedAt: now,
@@ -18849,6 +18945,20 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
             recurrenceGroupId: nextRecurrenceGroupId,
             recurrenceDayOfWeek: nextRecurrenceDayOfWeek,
             recurrenceActive: isNowRecurring ? nextRecurrenceActive : undefined,
+            isAutoPosCharge:
+              updates.isAutoPosCharge !== undefined ? updatedCommitment.isAutoPosCharge : c.isAutoPosCharge,
+            autoDeductOnOpen:
+              updates.autoDeductOnOpen !== undefined ? updatedCommitment.autoDeductOnOpen : c.autoDeductOnOpen,
+            autoDeductAccountId:
+              updates.autoDeductAccountId !== undefined ? updatedCommitment.autoDeductAccountId : c.autoDeductAccountId,
+            autoDeductAccountName:
+              updates.autoDeductAccountName !== undefined ? updatedCommitment.autoDeductAccountName : c.autoDeductAccountName,
+            autoDeductMode:
+              updates.autoDeductMode !== undefined ? updatedCommitment.autoDeductMode : c.autoDeductMode,
+            isFixedBsAmount:
+              updates.isFixedBsAmount !== undefined ? updatedCommitment.isFixedBsAmount : c.isFixedBsAmount,
+            fixedAmountBs:
+              updates.fixedAmountBs !== undefined ? updatedCommitment.fixedAmountBs : c.fixedAmountBs,
             notes: updates.notes !== undefined ? updatedCommitment.notes : c.notes,
             updatedAt: new Date().toISOString(),
           };
@@ -18992,6 +19102,92 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
     return () => window.clearInterval(interval);
   }, []);
 
+  // Auto-POS Runner: automatically deducts active daily/monthly Banesco POS charges without duplicating
+  const autoPosRunKeyRef = useRef<string>('');
+  useEffect(() => {
+    if (!isStaff) return;
+    if (
+      !firestoreSyncedFlags.current.treasuryCommitments ||
+      !firestoreSyncedFlags.current.treasuryAccounts ||
+      !firestoreSyncedFlags.current.treasuryMovements
+    ) {
+      return;
+    }
+
+    const today = getLocalTodayYMD();
+    const candidates = treasuryCommitments.filter(
+      (cm) =>
+        !cm.isPaid &&
+        cm.recurrenceActive !== false &&
+        Boolean(cm.autoDeductOnOpen) &&
+        cm.autoDeductMode !== 'PENDIENTE_CONCILIAR' &&
+        (cm.dueDate || '').slice(0, 10) <= today
+    );
+    if (candidates.length === 0) return;
+
+    const sig = `${today}|${candidates.map((c) => `${c.id}:${c.dueDate}:${c.autoDeductAccountId || ''}:${c.amountUSD}:${c.fixedAmountBs || ''}`).sort().join(',')}`;
+    if (autoPosRunKeyRef.current === sig) return;
+
+    const timer = window.setTimeout(() => {
+      autoPosRunKeyRef.current = sig;
+      const currentBcv = settingsRef.current.bcvRate || 1;
+      const nowToday = getLocalTodayYMD();
+
+      candidates.forEach((cand) => {
+        const liveCm = treasuryCommitmentsRef.current.find((c) => c.id === cand.id);
+        if (!liveCm || liveCm.isPaid || liveCm.recurrenceActive === false) return;
+        if (!liveCm.autoDeductOnOpen || liveCm.autoDeductMode === 'PENDIENTE_CONCILIAR') return;
+
+        const freq = getEffectiveRecurrenceFrequency(liveCm);
+        const chargeDate =
+          freq === 'DIARIO'
+            ? nowToday
+            : (liveCm.dueDate || '').slice(0, 10) <= nowToday
+              ? nowToday
+              : liveCm.dueDate;
+
+        // Strict duplicate guard: never charge twice in the same day (daily) or month (monthly)
+        if (
+          hasAutoPosMovementForPeriod(
+            treasuryMovementsRef.current,
+            treasuryCommitmentsRef.current,
+            liveCm,
+            chargeDate
+          )
+        ) {
+          if (freq === 'DIARIO' && (liveCm.dueDate || '').slice(0, 10) <= nowToday) {
+            const tomorrow = addDaysYMD(nowToday, 1);
+            updateTreasuryCommitment(liveCm.id, { dueDate: tomorrow });
+          }
+          return;
+        }
+
+        const targetAcc =
+          treasuryAccountsRef.current.find(
+            (a) => a.id === liveCm.autoDeductAccountId && !a.isPersonalAccount
+          ) || getDefaultBanescoPosAccount(treasuryAccountsRef.current);
+        if (!targetAcc) return;
+
+        const { amountUSD, amountBs, appliedRate } = computeAutoPosChargeAmounts(liveCm, currentBcv);
+        if (amountBs <= 0 && amountUSD <= 0) return;
+
+        markCommitmentPaidFromAccount(liveCm.id, targetAcc.id, {
+          paymentDate: chargeDate,
+          syncToExpense: true,
+          appliedExchangeRate: appliedRate,
+          exchangeRateType: liveCm.exchangeRateType || 'BCV',
+          movementOrigin: AUTO_POS_ORIGIN,
+          reconciliationStatus: 'PENDIENTE_CONCILIAR',
+          overrideAmountBs: amountBs,
+          overrideAmountUSD: amountUSD,
+          notes: `Auto-POS · Descuento automático (${liveCm.isFixedBsAmount ? 'Monto fijo Bs.' : `Tasa BCV ${appliedRate.toFixed(2)}`}) · Pendiente de conciliar`,
+        });
+      });
+    }, 900);
+
+    return () => window.clearTimeout(timer);
+  }, [isStaff, treasuryCommitments, treasuryAccounts, treasuryMovements, settings.bcvRate]);
+
   const mapAccountToExpensePayment = (
     account: TreasuryAccount
   ): { currencyType: ExpensePaymentCurrency; method: ExpensePaymentMethod } => {
@@ -19081,8 +19277,14 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
           : settingsRef.current.bcvRate || commitment.bcvRate || 1;
     const now = new Date().toISOString();
     const payDate = options?.paymentDate || now.split('T')[0];
-    const amountUSD = Math.round((Number(commitment.amountUSD) || 0) * 100) / 100;
-    const amountBs = Math.round(amountUSD * rate * 100) / 100;
+    const amountUSD =
+      options?.overrideAmountUSD !== undefined && Number(options.overrideAmountUSD) > 0
+        ? Math.round(Number(options.overrideAmountUSD) * 100) / 100
+        : Math.round((Number(commitment.amountUSD) || 0) * 100) / 100;
+    const amountBs =
+      options?.overrideAmountBs !== undefined && Number(options.overrideAmountBs) > 0
+        ? Math.round(Number(options.overrideAmountBs) * 100) / 100
+        : Math.round(amountUSD * rate * 100) / 100;
 
     const rateLabelNote = isBsCommitment
       ? `Pago en Bs (${rateType === 'EURO' ? 'Tasa Euro' : rateType === 'USDT' ? 'Tasa USDT' : 'Tasa BCV'}: Bs. ${rate.toFixed(2)})`
@@ -19183,6 +19385,10 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
       expenseId: createdExpense?.id,
       purchaseOrderId: commitment.linkedPurchaseOrderId,
       purchasePaymentId: linkedPoPaymentId,
+      movementOrigin: options?.movementOrigin,
+      reconciliationStatus: options?.reconciliationStatus,
+      reconciledAt: options?.reconciledAt,
+      reconciledOriginalBs: options?.movementOrigin === AUTO_POS_ORIGIN ? amountBs : undefined,
       notes: options?.notes?.trim() || rateLabelNote,
       createdAt: now,
       updatedAt: now,
@@ -19219,6 +19425,7 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
     let generatedNextCommitments: TreasuryCommitment[] = [];
     const targetCm = updatedCommitment || commitment;
     if (
+      !options?.skipNextRecurrence &&
       getEffectiveRecurrenceFrequency(targetCm) !== 'UNICO' &&
       targetCm.recurrenceActive !== false
     ) {
@@ -20461,6 +20668,18 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
         existing.salaryAdvanceCommitmentId && !existing.expenseId
           ? newAmountUSD
           : existing.salaryAdvanceAppliedUSD,
+      movementOrigin:
+        data.movementOrigin !== undefined ? data.movementOrigin : existing.movementOrigin,
+      reconciliationStatus:
+        data.reconciliationStatus !== undefined
+          ? data.reconciliationStatus
+          : existing.reconciliationStatus,
+      reconciledAt:
+        data.reconciledAt !== undefined ? data.reconciledAt : existing.reconciledAt,
+      reconciledOriginalBs:
+        data.reconciledOriginalBs !== undefined
+          ? data.reconciledOriginalBs
+          : existing.reconciledOriginalBs,
       updatedAt: now,
     };
 
@@ -20697,6 +20916,89 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
       movement: updatedMovement,
       account: updatedAccount,
       previousAccount: previousAccount && previousAccount.id !== updatedAccount.id ? previousAccount : undefined,
+    };
+  };
+
+  const reconcileAutoPosMovement: AppContextType['reconcileAutoPosMovement'] = (
+    movementId,
+    actualBs,
+    options
+  ) => {
+    const existing = treasuryMovementsRef.current.find((m) => m.id === movementId);
+    if (!existing || existing.type === 'INGRESO') return null;
+    const cleanActualBs = Math.round(Math.max(0.01, Number(actualBs) || 0) * 100) / 100;
+    if (!Number.isFinite(cleanActualBs) || cleanActualBs <= 0) return null;
+
+    const prevBs = Math.round((Number(existing.amountBs) || 0) * 100) / 100;
+    const diffBs = Math.round((cleanActualBs - prevBs) * 100) / 100;
+    const rate = existing.bcvRate > 0 ? existing.bcvRate : settingsRef.current.bcvRate || 1;
+    const now = new Date().toISOString();
+    const originalBs = existing.reconciledOriginalBs ?? prevBs;
+    const nextNotes =
+      options?.notes?.trim() ||
+      `Auto-POS · Conciliado (Original: Bs. ${originalBs.toFixed(2)} → Real: Bs. ${cleanActualBs.toFixed(2)}${diffBs !== 0 ? `, dif. ${diffBs > 0 ? '+' : ''}${diffBs.toFixed(2)}` : ''})`;
+
+    const res = updateTreasuryMovement(movementId, {
+      date: options?.date || existing.date,
+      type: existing.type,
+      accountId: existing.accountId,
+      category: existing.category,
+      description: existing.description,
+      amountInput: cleanActualBs,
+      inputCurrency: 'BS',
+      bcvRate: rate,
+      reference: options?.reference !== undefined ? options.reference : existing.reference,
+      notes: nextNotes,
+      movementOrigin: AUTO_POS_ORIGIN,
+      reconciliationStatus: 'CONCILIADO',
+      reconciledAt: now,
+      reconciledOriginalBs: originalBs,
+    });
+    if (!res) return null;
+    return {
+      movement: res.movement,
+      account: res.account,
+      diffBs,
+    };
+  };
+
+  const reconcilePendingAutoPosCommitment: AppContextType['reconcilePendingAutoPosCommitment'] = (
+    commitmentId,
+    accountId,
+    actualBs,
+    options
+  ) => {
+    const cm = treasuryCommitmentsRef.current.find((c) => c.id === commitmentId);
+    const acc = treasuryAccountsRef.current.find((a) => a.id === accountId);
+    if (!cm || !acc) return null;
+    const cleanActualBs = Math.round(Math.max(0.01, Number(actualBs) || 0) * 100) / 100;
+    if (!Number.isFinite(cleanActualBs) || cleanActualBs <= 0) return null;
+
+    const rate = settingsRef.current.bcvRate || cm.bcvRate || 1;
+    const equivUSD = Math.round((cleanActualBs / (rate > 0 ? rate : 1)) * 100) / 100;
+    const now = new Date().toISOString();
+    const payDate = options?.date || getLocalTodayYMD();
+
+    const res = markCommitmentPaidFromAccount(commitmentId, accountId, {
+      paymentDate: payDate,
+      reference: options?.reference,
+      notes:
+        options?.notes?.trim() ||
+        `Auto-POS · Conciliado desde estado de cuenta bancario (Bs. ${cleanActualBs.toFixed(2)})`,
+      syncToExpense: true,
+      appliedExchangeRate: rate,
+      exchangeRateType: 'BCV',
+      movementOrigin: AUTO_POS_ORIGIN,
+      reconciliationStatus: 'CONCILIADO',
+      reconciledAt: now,
+      overrideAmountBs: cleanActualBs,
+      overrideAmountUSD: equivUSD,
+    });
+    if (!res) return null;
+    return {
+      commitment: res.commitment,
+      movement: res.movement,
+      account: res.account,
     };
   };
 
@@ -25159,6 +25461,8 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
         recordUsdtSale,
         recordBankTransfer,
         updateTreasuryMovement,
+        reconcileAutoPosMovement,
+        reconcilePendingAutoPosCommitment,
         deleteTreasuryMovement,
         settlePendingTreasuryMovement,
         importUnpaidPurchaseOrdersToCommitments,

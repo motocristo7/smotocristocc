@@ -15,6 +15,7 @@ import {
   TreasuryCommitmentRateType,
   TreasuryCommitmentRecurrence,
   TreasuryCommitmentRecurrenceMode,
+  TreasuryAutoDeductMode,
   TreasuryMovement,
   TreasuryMovementType,
 } from '../../types';
@@ -28,6 +29,14 @@ import {
   selectActiveRecurringPayrollIds,
   shouldIncludeCommitmentInPayrollList,
 } from '../../utils/payrollCommitments';
+import {
+  DEFAULT_DAILY_POS_TITLE,
+  DEFAULT_DAILY_POS_USD,
+  DEFAULT_MONTHLY_POS_TITLE,
+  getAutoPosNoticeItems,
+  getDefaultBanescoPosAccount,
+  isAutoPosMovement,
+} from '../../utils/autoPosCharges';
 import { TreasuryDebtsSection } from './TreasuryDebtsSection';
 import { PersonalTreasurySection } from './PersonalTreasurySection';
 import {
@@ -129,7 +138,9 @@ const previewUpcomingRecurrenceDates = (
   let cursor = new Date(start.getTime());
   const anchorDay = start.getDate();
   for (let i = 1; i < count; i += 1) {
-    if (freq === 'SEMANAL') {
+    if (freq === 'DIARIO') {
+      cursor = new Date(cursor.getFullYear(), cursor.getMonth(), cursor.getDate() + 1, 12, 0, 0);
+    } else if (freq === 'SEMANAL') {
       cursor = new Date(cursor.getFullYear(), cursor.getMonth(), cursor.getDate() + 7, 12, 0, 0);
     } else if (freq === 'QUINCENAL') {
       cursor = new Date(cursor.getFullYear(), cursor.getMonth(), cursor.getDate() + 14, 12, 0, 0);
@@ -162,6 +173,7 @@ const getCommitmentRecurrenceBadgeText = (cm: TreasuryCommitment): string | null
     cm.recurrenceFrequency || (cm.isRecurringMonthly ? 'MENSUAL' : 'UNICO');
   if (freq === 'UNICO') return null;
   if (cm.recurrenceActive === false) return 'Repetición pausada';
+  if (freq === 'DIARIO') return 'Diario automático';
   if (freq === 'SEMANAL') {
     const wd = cm.recurrenceDayOfWeek ?? getDayOfWeekYMD(cm.dueDate);
     const label = WEEKDAY_OPTIONS.find((w) => w.day === wd)?.plural || 'Semanal';
@@ -422,6 +434,8 @@ export const TreasuryFinanceView: React.FC = () => {
     recordUsdtSale,
     recordBankTransfer,
     updateTreasuryMovement,
+    reconcileAutoPosMovement,
+    reconcilePendingAutoPosCommitment,
     deleteTreasuryMovement,
     settlePendingTreasuryMovement,
     importUnpaidPurchaseOrdersToCommitments,
@@ -512,8 +526,33 @@ export const TreasuryFinanceView: React.FC = () => {
     useState<TreasuryCommitmentRecurrenceMode>('PROGRESIVO');
   const [cmtRecurrenceActive, setCmtRecurrenceActive] = useState(true);
   const [cmtPropagateSeries, setCmtPropagateSeries] = useState(true);
+  const [cmtIsAutoPosCharge, setCmtIsAutoPosCharge] = useState(false);
+  const [cmtAutoDeductOnOpen, setCmtAutoDeductOnOpen] = useState(false);
+  const [cmtAutoDeductAccountId, setCmtAutoDeductAccountId] = useState('');
+  const [cmtAutoDeductMode, setCmtAutoDeductMode] =
+    useState<TreasuryAutoDeductMode>('AUTO_DEDUCT');
+  const [cmtIsFixedBsAmount, setCmtIsFixedBsAmount] = useState(false);
+  const [cmtFixedAmountBs, setCmtFixedAmountBs] = useState('');
   const [cmtNotes, setCmtNotes] = useState('');
   const [cmtError, setCmtError] = useState('');
+
+  // Auto-POS notice banner session dismissal + Reconciliation Modal
+  const autoPosDismissKey = `smcc_autopos_banner_dismissed_${todayStr}`;
+  const [autoPosBannerDismissed, setAutoPosBannerDismissed] = useState<boolean>(() => {
+    try {
+      return window.sessionStorage.getItem(autoPosDismissKey) === '1';
+    } catch {
+      return false;
+    }
+  });
+  const [reconcilingMovement, setReconcilingMovement] = useState<TreasuryMovement | null>(null);
+  const [reconcilingCommitment, setReconcilingCommitment] = useState<TreasuryCommitment | null>(null);
+  const [recActualBs, setRecActualBs] = useState('');
+  const [recAccountId, setRecAccountId] = useState('');
+  const [recDate, setRecDate] = useState(todayStr);
+  const [recReference, setRecReference] = useState('');
+  const [recNotes, setRecNotes] = useState('');
+  const [recError, setRecError] = useState('');
 
   // Pay Commitment Modal (select account to deduct from)
   const [payingCommitment, setPayingCommitment] = useState<TreasuryCommitment | null>(null);
@@ -1200,11 +1239,134 @@ export const TreasuryFinanceView: React.FC = () => {
     setCmtRecurrenceMode('PROGRESIVO');
     setCmtRecurrenceActive(true);
     setCmtPropagateSeries(true);
+    const defaultPosAcc = getDefaultBanescoPosAccount(treasuryAccounts);
+    setCmtIsAutoPosCharge(false);
+    setCmtAutoDeductOnOpen(false);
+    setCmtAutoDeductAccountId(defaultPosAcc?.id || '');
+    setCmtAutoDeductMode('AUTO_DEDUCT');
+    setCmtIsFixedBsAmount(false);
+    setCmtFixedAmountBs('');
     setCmtNotes('');
     setCmtError('');
     setShowInlineNewCmtCat(false);
     setInlineNewCmtCatName('');
     setIsCommitmentModalOpen(true);
+  };
+
+  const applyAutoPosPreset = (preset: 'DAILY_POSNATIVA' | 'MONTHLY_BANESCO') => {
+    const defaultPosAcc = getDefaultBanescoPosAccount(treasuryAccounts);
+    setCmtCategory('GASTOS_FIJOS');
+    setCmtPaymentCurrency('BS');
+    setCmtRateType('BCV');
+    setCmtAppliedRate(bcvRate.toFixed(2));
+    setCmtIsAutoPosCharge(true);
+    setCmtAutoDeductOnOpen(true);
+    setCmtAutoDeductAccountId(defaultPosAcc?.id || '');
+    setCmtIsFixedBsAmount(false);
+    setCmtFixedAmountBs('');
+    setCmtRecurrenceActive(true);
+    setCmtDueDate(todayStr);
+    setCmtError('');
+    if (preset === 'DAILY_POSNATIVA') {
+      setCmtTitle(DEFAULT_DAILY_POS_TITLE);
+      setCmtAmountUSD(String(DEFAULT_DAILY_POS_USD));
+      setCmtRecurrenceFreq('DIARIO');
+      setCmtRecurrenceMode('PROGRESIVO');
+      setCmtAutoDeductMode('AUTO_DEDUCT');
+      setCmtNotes('Cargo diario automático mantenimiento POS Banesco');
+    } else {
+      setCmtTitle(DEFAULT_MONTHLY_POS_TITLE);
+      setCmtRecurrenceFreq('MENSUAL');
+      setCmtRecurrenceMode('PROGRESIVO');
+      setCmtAutoDeductMode('PENDIENTE_CONCILIAR');
+      setCmtNotes('Cargo mensual punto de venta Banesco · Verificar estado de cuenta');
+    }
+  };
+
+  const openReconcileMovementModal = (mv: TreasuryMovement) => {
+    setReconcilingCommitment(null);
+    setReconcilingMovement(mv);
+    setRecActualBs(mv.amountBs ? mv.amountBs.toFixed(2) : '');
+    setRecAccountId(mv.accountId);
+    setRecDate((mv.date || todayStr).slice(0, 10));
+    setRecReference(mv.reference || '');
+    setRecNotes('');
+    setRecError('');
+  };
+
+  const openReconcileCommitmentModal = (cm: TreasuryCommitment) => {
+    const defaultAcc =
+      treasuryAccounts.find((a) => a.id === cm.autoDeductAccountId && !a.isPersonalAccount) ||
+      getDefaultBanescoPosAccount(treasuryAccounts);
+    const estBs =
+      cm.isFixedBsAmount && Number(cm.fixedAmountBs) > 0
+        ? Number(cm.fixedAmountBs)
+        : (Number(cm.amountUSD) || 0) * bcvRate;
+    setReconcilingMovement(null);
+    setReconcilingCommitment(cm);
+    setRecActualBs(estBs > 0 ? estBs.toFixed(2) : '');
+    setRecAccountId(defaultAcc?.id || '');
+    setRecDate(todayStr);
+    setRecReference('');
+    setRecNotes('');
+    setRecError('');
+  };
+
+  const handleSaveReconciliation = (e: React.FormEvent) => {
+    e.preventDefault();
+    const parsedBs = parseFloat(recActualBs.replace(',', '.'));
+    if (!parsedBs || isNaN(parsedBs) || parsedBs <= 0) {
+      setRecError('Ingresa el monto real en Bs. mayor a 0.');
+      return;
+    }
+
+    if (reconcilingMovement) {
+      const res = reconcileAutoPosMovement(reconcilingMovement.id, parsedBs, {
+        date: recDate || reconcilingMovement.date,
+        reference: recReference.trim() || undefined,
+        notes: recNotes.trim() || undefined,
+      });
+      if (!res) {
+        setRecError('No se pudo conciliar el movimiento.');
+        return;
+      }
+      const diffLabel =
+        Math.abs(res.diffBs) < 0.009
+          ? 'sin diferencia en saldo'
+          : `ajuste neto ${res.diffBs > 0 ? '-' : '+'}${formatBs(Math.abs(res.diffBs))} en ${res.account.name}`;
+      showBanner(
+        'success',
+        `Cargo Auto-POS "${res.movement.description}" conciliado en ${formatBs(res.movement.amountBs)} (${diffLabel}).`
+      );
+      setReconcilingMovement(null);
+      return;
+    }
+
+    if (reconcilingCommitment) {
+      if (!recAccountId) {
+        setRecError('Selecciona la cuenta bancaria de donde se descontará el cargo.');
+        return;
+      }
+      const res = reconcilePendingAutoPosCommitment(
+        reconcilingCommitment.id,
+        recAccountId,
+        parsedBs,
+        {
+          date: recDate || todayStr,
+          reference: recReference.trim() || undefined,
+          notes: recNotes.trim() || undefined,
+        }
+      );
+      if (!res) {
+        setRecError('No se pudo registrar y conciliar el cargo.');
+        return;
+      }
+      showBanner(
+        'success',
+        `Cargo Auto-POS "${res.commitment.title}" registrado y conciliado por ${formatBs(res.movement.amountBs)} en ${res.account.name}.`
+      );
+      setReconcilingCommitment(null);
+    }
   };
 
   const openEditCommitmentModal = (cm: TreasuryCommitment) => {
@@ -1216,6 +1378,7 @@ export const TreasuryFinanceView: React.FC = () => {
         : bcvRate;
     const existingFreq: TreasuryCommitmentRecurrence =
       cm.recurrenceFrequency || (cm.isRecurringMonthly ? 'MENSUAL' : 'UNICO');
+    const defaultPosAcc = getDefaultBanescoPosAccount(treasuryAccounts);
 
     setEditingCommitment(cm);
     setCmtTitle(cm.title);
@@ -1232,6 +1395,12 @@ export const TreasuryFinanceView: React.FC = () => {
     setCmtRecurrenceMode(cm.recurrenceMode || 'PROGRESIVO');
     setCmtRecurrenceActive(cm.recurrenceActive !== false);
     setCmtPropagateSeries(true);
+    setCmtIsAutoPosCharge(Boolean(cm.isAutoPosCharge));
+    setCmtAutoDeductOnOpen(Boolean(cm.autoDeductOnOpen));
+    setCmtAutoDeductAccountId(cm.autoDeductAccountId || defaultPosAcc?.id || '');
+    setCmtAutoDeductMode(cm.autoDeductMode || 'AUTO_DEDUCT');
+    setCmtIsFixedBsAmount(Boolean(cm.isFixedBsAmount));
+    setCmtFixedAmountBs(cm.fixedAmountBs ? String(cm.fixedAmountBs) : '');
     setCmtNotes(cm.notes || '');
     setCmtError('');
     setShowInlineNewCmtCat(false);
@@ -1260,12 +1429,6 @@ export const TreasuryFinanceView: React.FC = () => {
       setCmtError('Ingresa el concepto o descripción del compromiso');
       return;
     }
-    const amount = parseFloat(cmtAmountUSD);
-    if (!amount || isNaN(amount) || amount <= 0) {
-      setCmtError('Ingresa un monto válido en USD mayor a 0');
-      return;
-    }
-
     let finalRateType: TreasuryCommitmentRateType | undefined;
     let finalAppliedRate: number | undefined;
 
@@ -1280,6 +1443,21 @@ export const TreasuryFinanceView: React.FC = () => {
       saveCommitmentRatePreference(cmtRateType, finalAppliedRate);
     }
 
+    const useFixedBs = cmtPaymentCurrency === 'BS' && cmtIsFixedBsAmount;
+    const parsedFixedBs = useFixedBs ? parseFloat(cmtFixedAmountBs.replace(',', '.')) : NaN;
+    if (useFixedBs && (!parsedFixedBs || isNaN(parsedFixedBs) || parsedFixedBs <= 0)) {
+      setCmtError('Ingresa un monto fijo válido en Bs. mayor a 0.');
+      return;
+    }
+
+    const amount = useFixedBs && finalAppliedRate
+      ? Math.round((parsedFixedBs / finalAppliedRate) * 100) / 100
+      : parseFloat(cmtAmountUSD);
+    if (!amount || isNaN(amount) || amount <= 0) {
+      setCmtError('Ingresa un monto válido en USD mayor a 0');
+      return;
+    }
+
     const reserved = parseFloat(cmtReservedUSD || '0');
     const cleanReserved = isNaN(reserved) ? 0 : Math.min(amount, Math.max(0, reserved));
     const cleanWorkerName =
@@ -1287,6 +1465,18 @@ export const TreasuryFinanceView: React.FC = () => {
     const isRecurring = cmtRecurrenceFreq !== 'UNICO';
     const dayOfWeek =
       cmtRecurrenceFreq === 'SEMANAL' ? getDayOfWeekYMD(cmtDueDate) : undefined;
+    const selectedAutoAccount = cmtAutoDeductAccountId
+      ? treasuryAccounts.find((a) => a.id === cmtAutoDeductAccountId)
+      : undefined;
+    const autoFields = {
+      isAutoPosCharge: cmtIsAutoPosCharge || (cmtAutoDeductOnOpen && (cmtRecurrenceFreq === 'DIARIO' || cmtRecurrenceFreq === 'MENSUAL')),
+      autoDeductOnOpen: isRecurring && (cmtRecurrenceFreq === 'DIARIO' || cmtRecurrenceFreq === 'MENSUAL') ? cmtAutoDeductOnOpen : false,
+      autoDeductAccountId: cmtAutoDeductOnOpen ? selectedAutoAccount?.id || cmtAutoDeductAccountId || undefined : undefined,
+      autoDeductAccountName: cmtAutoDeductOnOpen ? selectedAutoAccount?.name || undefined : undefined,
+      autoDeductMode: cmtAutoDeductOnOpen ? cmtAutoDeductMode : undefined,
+      isFixedBsAmount: useFixedBs || undefined,
+      fixedAmountBs: useFixedBs ? Math.round(parsedFixedBs * 100) / 100 : undefined,
+    };
 
     const duplicate = findDuplicateTreasuryCommitment(
       {
@@ -1326,6 +1516,7 @@ export const TreasuryFinanceView: React.FC = () => {
           recurrenceMode: isRecurring ? cmtRecurrenceMode : undefined,
           recurrenceDayOfWeek: dayOfWeek,
           recurrenceActive: isRecurring ? cmtRecurrenceActive : false,
+          ...autoFields,
           notes: cmtNotes.trim() || undefined,
         },
         {
@@ -1362,18 +1553,27 @@ export const TreasuryFinanceView: React.FC = () => {
         recurrenceMode: isRecurring ? cmtRecurrenceMode : undefined,
         recurrenceDayOfWeek: dayOfWeek,
         recurrenceActive: isRecurring ? true : undefined,
+        ...autoFields,
         notes: cmtNotes.trim() || undefined,
       });
       const freqFeedback =
-        cmtRecurrenceFreq === 'SEMANAL'
-          ? cmtRecurrenceMode === 'MES_COMPLETO'
-            ? ' · Se agregaron automáticamente todas sus fechas semanales de este mes.'
-            : ' · Aparecerá automáticamente cada semana según su fecha de pago.'
-          : cmtRecurrenceFreq === 'QUINCENAL'
-            ? ' · Programado automáticamente cada 14 días.'
-            : cmtRecurrenceFreq === 'MENSUAL'
-              ? ' · Programado automáticamente cada mes.'
-              : '';
+        cmtRecurrenceFreq === 'DIARIO'
+          ? cmtAutoDeductOnOpen
+            ? ' · Cargo diario Auto-POS activado (sin duplicar).'
+            : ' · Programado automáticamente cada día.'
+          : cmtRecurrenceFreq === 'SEMANAL'
+            ? cmtRecurrenceMode === 'MES_COMPLETO'
+              ? ' · Se agregaron automáticamente todas sus fechas semanales de este mes.'
+              : ' · Aparecerá automáticamente cada semana según su fecha de pago.'
+            : cmtRecurrenceFreq === 'QUINCENAL'
+              ? ' · Programado automáticamente cada 14 días.'
+              : cmtRecurrenceFreq === 'MENSUAL'
+                ? cmtAutoDeductOnOpen
+                  ? cmtAutoDeductMode === 'PENDIENTE_CONCILIAR'
+                    ? ' · Mensual programado como Pendiente de conciliar al corte.'
+                    : ' · Cargo mensual Auto-POS activado al día de corte.'
+                  : ' · Programado automáticamente cada mes.'
+                : '';
       showBanner('success', `Compromiso "${cmtTitle.trim()}" programado.${freqFeedback}`);
     }
     setIsCommitmentModalOpen(false);
@@ -3000,6 +3200,143 @@ export const TreasuryFinanceView: React.FC = () => {
         <PersonalTreasurySection showBanner={showBanner} />
       ) : (
         <>
+      {/* Auto-POS Quick Notice & Reconciliation Banner */}
+      {(() => {
+        if (autoPosBannerDismissed) return null;
+        const notice = getAutoPosNoticeItems(treasuryMovements, treasuryCommitments, todayStr);
+        if (notice.autoMovements.length === 0 && notice.pendingCommitments.length === 0) {
+          return null;
+        }
+        return (
+          <div className="bg-amber-50/90 border border-amber-300 rounded-2xl p-4 space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2 min-w-0">
+                <div className="w-8 h-8 rounded-lg bg-amber-200/70 text-amber-900 flex items-center justify-center shrink-0">
+                  <CreditCard className="w-4 h-4" />
+                </div>
+                <div className="min-w-0">
+                  <p className="text-xs font-bold text-slate-900">
+                    Cargos automáticos Banesco POS (Auto-POS)
+                    {notice.totalPendingCount > 0 ? (
+                      <span className="ml-2 px-1.5 py-0.5 rounded bg-amber-200 text-amber-950 text-[10px] font-bold">
+                        {notice.totalPendingCount} pendiente(s) de conciliar
+                      </span>
+                    ) : null}
+                  </p>
+                  <p className="text-[11px] text-slate-600">
+                    {notice.totalTodayBs > 0
+                      ? `Hoy descontado: ${formatBs(notice.totalTodayBs)} (Ref. ${formatUSD(notice.totalTodayUSD)}) · Ajusta el monto exacto en Bs. si el banco cobró distinto.`
+                      : 'Revisa el estado de cuenta bancario y concilia el monto exacto en Bs.'}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setAutoPosBannerDismissed(true);
+                  try {
+                    window.sessionStorage.setItem(autoPosDismissKey, '1');
+                  } catch {}
+                }}
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-white/80 hover:bg-white border border-amber-300 text-[11px] font-semibold text-slate-700 cursor-pointer shrink-0"
+                title="Ocultar aviso en esta sesión sin borrar los movimientos"
+              >
+                <X className="w-3.5 h-3.5" />
+                Ocultar aviso
+              </button>
+            </div>
+
+            <div className="space-y-1.5">
+              {notice.autoMovements.map((mv) => {
+                const isConciliado = mv.reconciliationStatus === 'CONCILIADO';
+                return (
+                  <div
+                    key={mv.id}
+                    className="flex flex-wrap items-center justify-between gap-2 bg-white border border-amber-200/80 rounded-xl px-3 py-2 text-xs"
+                  >
+                    <div className="min-w-0 flex-1">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="font-bold text-slate-900">{mv.description}</span>
+                        <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-700 text-[10px] font-bold">
+                          Auto-POS
+                        </span>
+                        <span
+                          className={`px-1.5 py-0.5 rounded text-[10px] font-bold border ${
+                            isConciliado
+                              ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                              : 'bg-amber-100 text-amber-900 border-amber-300'
+                          }`}
+                        >
+                          {isConciliado ? 'Conciliado' : 'Pendiente de conciliar'}
+                        </span>
+                      </div>
+                      <p className="text-[11px] text-slate-500 mt-0.5">
+                        {mv.date} · {mv.accountName}
+                        {mv.reference ? ` · Ref: ${mv.reference}` : ''}
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-3 shrink-0">
+                      <div className="text-right font-mono tabular-nums">
+                        <p className="font-bold text-slate-900">{formatBs(mv.amountBs)}</p>
+                        <p className="text-[10px] text-slate-500">Ref. {formatUSD(mv.amountUSD)}</p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => openReconcileMovementModal(mv)}
+                        className="px-2.5 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-[11px] font-bold cursor-pointer whitespace-nowrap"
+                      >
+                        {isConciliado ? 'Editar Bs.' : 'Ajustar Bs. / Conciliar'}
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+
+              {notice.pendingCommitments.map((cm) => {
+                const estBs =
+                  cm.isFixedBsAmount && Number(cm.fixedAmountBs) > 0
+                    ? Number(cm.fixedAmountBs)
+                    : (Number(cm.amountUSD) || 0) * bcvRate;
+                return (
+                  <div
+                    key={cm.id}
+                    className="flex flex-wrap items-center justify-between gap-2 bg-white border border-blue-200 rounded-xl px-3 py-2 text-xs"
+                  >
+                    <div className="min-w-0 flex-1">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="font-bold text-slate-900">{cm.title}</span>
+                        <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-700 text-[10px] font-bold">
+                          Auto-POS
+                        </span>
+                        <span className="px-1.5 py-0.5 rounded text-[10px] font-bold border bg-blue-50 text-blue-800 border-blue-200">
+                          Pendiente de conciliar (sin descontar)
+                        </span>
+                      </div>
+                      <p className="text-[11px] text-slate-500 mt-0.5">
+                        Corte: {cm.dueDate} · {cm.autoDeductAccountName || 'Cuenta Banesco Bs.'}
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-3 shrink-0">
+                      <div className="text-right font-mono tabular-nums">
+                        <p className="font-bold text-slate-900">Est. {formatBs(estBs)}</p>
+                        <p className="text-[10px] text-slate-500">Ref. {formatUSD(cm.amountUSD)}</p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => openReconcileCommitmentModal(cm)}
+                        className="px-2.5 py-1.5 rounded-lg bg-blue-700 hover:bg-blue-800 text-white text-[11px] font-bold cursor-pointer whitespace-nowrap"
+                      >
+                        Ajustar Bs. / Conciliar
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        );
+      })()}
+
       {/* 1. Top 4 KPI Cards */}
       <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
         {/* KPI 1: Liquidez Disponible */}
@@ -3790,8 +4127,32 @@ export const TreasuryFinanceView: React.FC = () => {
                           })()}
                           <span aria-hidden="true" className="text-slate-300">·</span>
                           <span className={isBsCommitment ? 'text-blue-700 font-medium' : 'text-emerald-700 font-medium'}>
-                            {isBsCommitment ? `Bs (${rateMeta.shortLabel})` : 'Efectivo $'}
+                            {isBsCommitment
+                              ? cm.isFixedBsAmount && cm.fixedAmountBs
+                                ? `Fijo ${formatBs(cm.fixedAmountBs)}`
+                                : `Bs (${rateMeta.shortLabel})`
+                              : 'Efectivo $'}
                           </span>
+                          {(cm.isAutoPosCharge || cm.autoDeductOnOpen) && (
+                            <>
+                              <span aria-hidden="true" className="text-slate-300">·</span>
+                              <span
+                                className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-bold border ${
+                                  cm.autoDeductMode === 'PENDIENTE_CONCILIAR'
+                                    ? 'bg-blue-50 text-blue-800 border-blue-200'
+                                    : 'bg-amber-50 text-amber-800 border-amber-200'
+                                }`}
+                              >
+                                <CreditCard className="w-2.5 h-2.5" />
+                                Auto-POS
+                                {cm.autoDeductMode === 'PENDIENTE_CONCILIAR'
+                                  ? ' · Por conciliar'
+                                  : cm.autoDeductOnOpen
+                                    ? ' · Débito auto'
+                                    : ''}
+                              </span>
+                            </>
+                          )}
                           {(cm.advancesTotalUSD || 0) > 0 && (
                             <>
                               <span aria-hidden="true" className="text-slate-300">·</span>
@@ -4273,7 +4634,29 @@ export const TreasuryFinanceView: React.FC = () => {
                       </td>
 
                       <td className="py-3 px-3">
-                        <p className="font-semibold text-slate-900">{mv.description}</p>
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <p className="font-semibold text-slate-900">{mv.description}</p>
+                          {isAutoPosMovement(mv) && (
+                            <>
+                              <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-700 text-[10px] font-bold border border-slate-200">
+                                Auto-POS
+                              </span>
+                              {mv.reconciliationStatus && (
+                                <span
+                                  className={`px-1.5 py-0.5 rounded text-[10px] font-bold border ${
+                                    mv.reconciliationStatus === 'CONCILIADO'
+                                      ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                                      : 'bg-amber-50 text-amber-800 border-amber-200'
+                                  }`}
+                                >
+                                  {mv.reconciliationStatus === 'CONCILIADO'
+                                    ? 'Conciliado'
+                                    : 'Pend. conciliar'}
+                                </span>
+                              )}
+                            </>
+                          )}
+                        </div>
                         <p className="text-[11px] text-slate-500">
                           {mv.category}
                           {mv.reference ? ` · Ref: ${mv.reference}` : ''}
@@ -4302,6 +4685,16 @@ export const TreasuryFinanceView: React.FC = () => {
 
                       <td className="py-3 px-3 text-right whitespace-nowrap">
                         <div className="inline-flex items-center gap-1">
+                          {isAutoPosMovement(mv) && (
+                            <button
+                              type="button"
+                              onClick={() => openReconcileMovementModal(mv)}
+                              className="px-2 py-1 rounded-lg bg-amber-50 hover:bg-amber-100 border border-amber-200 text-amber-900 text-[10px] font-bold cursor-pointer transition-colors"
+                              title="Ajustar monto real en Bs. y conciliar con estado de cuenta bancario"
+                            >
+                              {mv.reconciliationStatus === 'CONCILIADO' ? 'Ajustar Bs.' : 'Conciliar'}
+                            </button>
+                          )}
                           <button
                             type="button"
                             onClick={() => openEditMovementModal(mv)}
@@ -4501,6 +4894,32 @@ export const TreasuryFinanceView: React.FC = () => {
                 </div>
               )}
 
+              {!editingCommitment && (
+                <div className="rounded-xl bg-amber-50/70 border border-amber-200 p-2.5 space-y-1.5">
+                  <span className="block text-[10px] font-bold uppercase tracking-wider text-amber-900">
+                    Plantillas rápidas Banesco POS (Auto-POS)
+                  </span>
+                  <div className="flex flex-wrap gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => applyAutoPosPreset('DAILY_POSNATIVA')}
+                      className="px-2.5 py-1.5 rounded-lg bg-white hover:bg-amber-100 border border-amber-300 text-slate-800 text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer"
+                    >
+                      <CreditCard className="w-3 h-3 text-amber-700" />
+                      Diario: SERV MTTO POSNATIVA ($0.85)
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => applyAutoPosPreset('MONTHLY_BANESCO')}
+                      className="px-2.5 py-1.5 rounded-lg bg-white hover:bg-blue-50 border border-blue-200 text-slate-800 text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer"
+                    >
+                      <Building2 className="w-3 h-3 text-blue-700" />
+                      Mensual: POS Banesco
+                    </button>
+                  </div>
+                </div>
+              )}
+
               <div>
                 <label className="block font-semibold text-slate-700 mb-1">
                   Concepto / Descripción *
@@ -4627,10 +5046,11 @@ export const TreasuryFinanceView: React.FC = () => {
                   )}
                 </div>
 
-                <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
+                <div className="grid grid-cols-2 sm:grid-cols-5 gap-1.5">
                   {(
                     [
                       { id: 'UNICO', label: 'Pago Único' },
+                      { id: 'DIARIO', label: 'Diario' },
                       { id: 'SEMANAL', label: 'Semanal' },
                       { id: 'QUINCENAL', label: 'Quincenal' },
                       { id: 'MENSUAL', label: 'Mensual' },
@@ -4644,8 +5064,16 @@ export const TreasuryFinanceView: React.FC = () => {
                         if (opt.id !== 'UNICO') {
                           setCmtRecurrenceActive(true);
                         }
+                        if (opt.id === 'DIARIO' || opt.id === 'MENSUAL') {
+                          if (!cmtAutoDeductAccountId) {
+                            const posAcc = getDefaultBanescoPosAccount(treasuryAccounts);
+                            if (posAcc) setCmtAutoDeductAccountId(posAcc.id);
+                          }
+                        } else {
+                          setCmtAutoDeductOnOpen(false);
+                        }
                       }}
-                      className={`px-2.5 py-2 rounded-lg border text-[11px] font-bold transition-all cursor-pointer whitespace-nowrap ${
+                      className={`px-2 py-2 rounded-lg border text-[11px] font-bold transition-all cursor-pointer whitespace-nowrap ${
                         cmtRecurrenceFreq === opt.id
                           ? 'bg-violet-700 border-violet-700 text-white shadow-xs'
                           : 'bg-white border-violet-200 text-slate-700 hover:bg-violet-100/60'
@@ -4689,6 +5117,7 @@ export const TreasuryFinanceView: React.FC = () => {
 
                 {cmtRecurrenceFreq !== 'UNICO' && (
                   <div className="space-y-2.5">
+                    {cmtRecurrenceFreq !== 'DIARIO' && (
                     <div className="space-y-1.5">
                       <label className="block font-semibold text-slate-700 text-[11px]">
                         ¿Cómo quieres que aparezca en la planificación del mes?
@@ -4728,6 +5157,92 @@ export const TreasuryFinanceView: React.FC = () => {
                         </button>
                       </div>
                     </div>
+                    )}
+
+                    {(cmtRecurrenceFreq === 'DIARIO' || cmtRecurrenceFreq === 'MENSUAL') && (
+                      <div className="rounded-xl bg-white border border-amber-200 p-3 space-y-2.5">
+                        <label className="flex items-start gap-2 cursor-pointer select-none">
+                          <input
+                            type="checkbox"
+                            checked={cmtAutoDeductOnOpen}
+                            onChange={(e) => {
+                              setCmtAutoDeductOnOpen(e.target.checked);
+                              if (e.target.checked) {
+                                setCmtIsAutoPosCharge(true);
+                                if (!cmtAutoDeductAccountId) {
+                                  const posAcc = getDefaultBanescoPosAccount(treasuryAccounts);
+                                  if (posAcc) setCmtAutoDeductAccountId(posAcc.id);
+                                }
+                              }
+                            }}
+                            className="mt-0.5 rounded border-amber-400 text-amber-600 focus:ring-amber-500"
+                          />
+                          <div>
+                            <span className="block text-[11px] font-bold text-slate-900">
+                              Descontar automáticamente al cargar/abrir la app o al corte ({cmtRecurrenceFreq === 'DIARIO' ? 'diario' : 'mensual'})
+                            </span>
+                            <span className="block text-[10px] text-slate-500">
+                              Se registra con etiqueta Auto-POS y sin duplicar si ya existe el cargo de esa fecha.
+                            </span>
+                          </div>
+                        </label>
+
+                        {cmtAutoDeductOnOpen && (
+                          <div className="space-y-2 pt-1 border-t border-amber-100">
+                            <div>
+                              <label className="block text-[11px] font-semibold text-slate-700 mb-1">
+                                Cuenta bancaria vinculada *
+                              </label>
+                              <select
+                                value={cmtAutoDeductAccountId}
+                                onChange={(e) => setCmtAutoDeductAccountId(e.target.value)}
+                                className="w-full px-2.5 py-2 rounded-lg border border-slate-200 bg-white text-xs font-medium"
+                              >
+                                <option value="">Auto (Banesco SMCC / POS Bs.)</option>
+                                {treasuryAccounts
+                                  .filter((a) => !a.isPersonalAccount)
+                                  .map((acc) => (
+                                    <option key={acc.id} value={acc.id}>
+                                      {acc.name} ({acc.currency})
+                                    </option>
+                                  ))}
+                              </select>
+                            </div>
+
+                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                              <button
+                                type="button"
+                                onClick={() => setCmtAutoDeductMode('AUTO_DEDUCT')}
+                                className={`text-left px-2.5 py-2 rounded-lg border text-[10px] font-bold cursor-pointer ${
+                                  cmtAutoDeductMode === 'AUTO_DEDUCT'
+                                    ? 'bg-amber-50 border-amber-500 text-amber-950'
+                                    : 'bg-slate-50 border-slate-200 text-slate-600'
+                                }`}
+                              >
+                                Descontar automáticamente
+                                <span className="block font-normal text-slate-500">
+                                  Descuenta al abrir y avisa para conciliar Bs.
+                                </span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setCmtAutoDeductMode('PENDIENTE_CONCILIAR')}
+                                className={`text-left px-2.5 py-2 rounded-lg border text-[10px] font-bold cursor-pointer ${
+                                  cmtAutoDeductMode === 'PENDIENTE_CONCILIAR'
+                                    ? 'bg-blue-50 border-blue-500 text-blue-950'
+                                    : 'bg-slate-50 border-slate-200 text-slate-600'
+                                }`}
+                              >
+                                Pendiente de conciliar
+                                <span className="block font-normal text-slate-500">
+                                  Avisa al corte sin descontar hasta confirmar Bs.
+                                </span>
+                              </button>
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    )}
 
                     {/* Preview of upcoming automatic dates */}
                     {(() => {
@@ -4902,32 +5417,95 @@ export const TreasuryFinanceView: React.FC = () => {
                 </div>
               )}
 
+              {cmtPaymentCurrency === 'BS' && (
+                <div className="grid grid-cols-2 gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => setCmtIsFixedBsAmount(false)}
+                    className={`px-2.5 py-2 rounded-lg border text-[11px] font-bold cursor-pointer ${
+                      !cmtIsFixedBsAmount
+                        ? 'bg-blue-50 border-blue-500 text-blue-900'
+                        : 'bg-white border-slate-200 text-slate-600'
+                    }`}
+                  >
+                    Indexado en USD (BCV del día)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setCmtIsFixedBsAmount(true);
+                      if (!cmtFixedAmountBs && Number(cmtAmountUSD) > 0 && Number(cmtAppliedRate) > 0) {
+                        setCmtFixedAmountBs(((Number(cmtAmountUSD) || 0) * (Number(cmtAppliedRate) || 0)).toFixed(2));
+                      }
+                    }}
+                    className={`px-2.5 py-2 rounded-lg border text-[11px] font-bold cursor-pointer ${
+                      cmtIsFixedBsAmount
+                        ? 'bg-blue-50 border-blue-500 text-blue-900'
+                        : 'bg-white border-slate-200 text-slate-600'
+                    }`}
+                  >
+                    Monto fijo en Bs.
+                  </button>
+                </div>
+              )}
+
               <div className="grid grid-cols-2 gap-3">
                 <div>
-                  <label className="block font-semibold text-slate-700 mb-1">
-                    Monto a Pagar (USD) *
-                  </label>
-                  <input
-                    type="number"
-                    step="any"
-                    min="0.01"
-                    value={cmtAmountUSD}
-                    onChange={(e) => setCmtAmountUSD(e.target.value)}
-                    placeholder="0.00"
-                    className="w-full px-3 py-2 rounded-xl border border-slate-200 font-mono text-sm font-bold focus:outline-none focus:ring-2 focus:ring-slate-900/15"
-                  />
-                  {cmtPaymentCurrency === 'EFECTIVO_USD' ? (
-                    <p className="text-[10px] text-emerald-700 mt-1 font-medium">
-                      Se paga en efectivo dólares ($)
-                    </p>
-                  ) : Number(cmtAmountUSD) > 0 && Number(cmtAppliedRate) > 0 ? (
-                    <p className="text-[11px] text-blue-700 mt-1 font-mono font-bold tabular-nums">
-                      {formatBs((Number(cmtAmountUSD) || 0) * (Number(cmtAppliedRate) || 0))}
-                    </p>
+                  {cmtPaymentCurrency === 'BS' && cmtIsFixedBsAmount ? (
+                    <>
+                      <label className="block font-semibold text-slate-700 mb-1">
+                        Monto fijo (Bs.) *
+                      </label>
+                      <input
+                        type="number"
+                        step="any"
+                        min="0.01"
+                        value={cmtFixedAmountBs}
+                        onChange={(e) => {
+                          setCmtFixedAmountBs(e.target.value);
+                          const val = parseFloat(e.target.value);
+                          const rate = parseFloat(cmtAppliedRate) || bcvRate || 1;
+                          if (val > 0 && rate > 0) {
+                            setCmtAmountUSD((val / rate).toFixed(2));
+                          }
+                        }}
+                        placeholder="807.56"
+                        className="w-full px-3 py-2 rounded-xl border border-blue-300 font-mono text-sm font-bold focus:outline-none focus:ring-2 focus:ring-blue-500/20"
+                      />
+                      {Number(cmtFixedAmountBs) > 0 && Number(cmtAppliedRate) > 0 && (
+                        <p className="text-[11px] text-blue-700 mt-1 font-mono font-bold tabular-nums">
+                          Ref. {formatUSD((Number(cmtFixedAmountBs) || 0) / (Number(cmtAppliedRate) || 1))}
+                        </p>
+                      )}
+                    </>
                   ) : (
-                    <p className="text-[10px] text-slate-400 mt-1">
-                      Ingresa monto y tasa para calcular en Bs
-                    </p>
+                    <>
+                      <label className="block font-semibold text-slate-700 mb-1">
+                        Monto a Pagar (USD) *
+                      </label>
+                      <input
+                        type="number"
+                        step="any"
+                        min="0.01"
+                        value={cmtAmountUSD}
+                        onChange={(e) => setCmtAmountUSD(e.target.value)}
+                        placeholder="0.00"
+                        className="w-full px-3 py-2 rounded-xl border border-slate-200 font-mono text-sm font-bold focus:outline-none focus:ring-2 focus:ring-slate-900/15"
+                      />
+                      {cmtPaymentCurrency === 'EFECTIVO_USD' ? (
+                        <p className="text-[10px] text-emerald-700 mt-1 font-medium">
+                          Se paga en efectivo dólares ($)
+                        </p>
+                      ) : Number(cmtAmountUSD) > 0 && Number(cmtAppliedRate) > 0 ? (
+                        <p className="text-[11px] text-blue-700 mt-1 font-mono font-bold tabular-nums">
+                          {formatBs((Number(cmtAmountUSD) || 0) * (Number(cmtAppliedRate) || 0))}
+                        </p>
+                      ) : (
+                        <p className="text-[10px] text-slate-400 mt-1">
+                          Ingresa monto y tasa para calcular en Bs
+                        </p>
+                      )}
+                    </>
                   )}
                 </div>
 
@@ -8258,6 +8836,223 @@ export const TreasuryFinanceView: React.FC = () => {
                   >
                     <Check className="w-3.5 h-3.5 text-amber-400" />
                     <span>Guardar Cambios</span>
+                  </button>
+                </div>
+              </form>
+            </div>
+          </div>
+        );
+      })()}
+      {/* Modal: Ajustar Bs. / Conciliar Auto-POS */}
+      {(reconcilingMovement || reconcilingCommitment) && (() => {
+        const isMov = Boolean(reconcilingMovement);
+        const targetAcc = treasuryAccounts.find((a) => a.id === recAccountId);
+        const currentBs = reconcilingMovement
+          ? Number(reconcilingMovement.amountBs) || 0
+          : reconcilingCommitment?.isFixedBsAmount && Number(reconcilingCommitment.fixedAmountBs) > 0
+            ? Number(reconcilingCommitment.fixedAmountBs) || 0
+            : (Number(reconcilingCommitment?.amountUSD) || 0) * bcvRate;
+        const parsedNewBs = parseFloat(recActualBs.replace(',', '.'));
+        const validNewBs = Number.isFinite(parsedNewBs) && parsedNewBs > 0 ? parsedNewBs : 0;
+        const diffBs = isMov && validNewBs > 0 ? Math.round((validNewBs - currentBs) * 100) / 100 : 0;
+        const rateUsed =
+          reconcilingMovement && reconcilingMovement.bcvRate > 0
+            ? reconcilingMovement.bcvRate
+            : bcvRate || 1;
+        const projectedAccountBs =
+          targetAcc && targetAcc.currency === 'BS' && validNewBs > 0
+            ? isMov
+              ? Math.round((targetAcc.nativeBalance - diffBs) * 100) / 100
+              : Math.round((targetAcc.nativeBalance - validNewBs) * 100) / 100
+            : null;
+
+        return (
+          <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-xs flex items-center justify-center p-4">
+            <div className="bg-white rounded-2xl border border-slate-200 shadow-2xl w-full max-w-md overflow-hidden">
+              <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between gap-2 bg-slate-50">
+                <div>
+                  <h3 className="text-sm font-bold text-slate-900">
+                    Ajustar Bs. / Conciliar Auto-POS
+                  </h3>
+                  <p className="text-[11px] text-slate-500">
+                    {reconcilingMovement?.description || reconcilingCommitment?.title}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setReconcilingMovement(null);
+                    setReconcilingCommitment(null);
+                  }}
+                  className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <form onSubmit={handleSaveReconciliation} className="p-5 space-y-3.5 text-xs">
+                {recError && (
+                  <div className="p-2.5 rounded-lg bg-rose-50 border border-rose-200 text-rose-700 font-semibold">
+                    {recError}
+                  </div>
+                )}
+
+                <div className="rounded-xl bg-slate-50 border border-slate-200 p-3 flex items-center justify-between gap-2">
+                  <div>
+                    <p className="text-[10px] font-bold uppercase text-slate-500">
+                      {isMov ? 'Descontado actualmente' : 'Estimado (sin descontar)'}
+                    </p>
+                    <p className="text-sm font-bold font-mono text-slate-900 tabular-nums">
+                      {formatBs(currentBs)}
+                    </p>
+                  </div>
+                  <div className="text-right">
+                    <p className="text-[10px] font-bold uppercase text-slate-500">Tasa ref.</p>
+                    <p className="text-xs font-mono font-bold text-slate-700 tabular-nums">
+                      Bs. {rateUsed.toFixed(2)} / $
+                    </p>
+                  </div>
+                </div>
+
+                {!isMov && (
+                  <div>
+                    <label className="block font-semibold text-slate-700 mb-1">
+                      Cuenta bancaria a descontar *
+                    </label>
+                    <select
+                      value={recAccountId}
+                      onChange={(e) => setRecAccountId(e.target.value)}
+                      className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white font-medium"
+                    >
+                      <option value="">Selecciona una cuenta...</option>
+                      {treasuryAccounts
+                        .filter((a) => !a.isPersonalAccount)
+                        .map((acc) => (
+                          <option key={acc.id} value={acc.id}>
+                            {acc.name} ({acc.currency === 'BS' ? formatBs(acc.nativeBalance) : formatUSD(acc.nativeBalance)})
+                          </option>
+                        ))}
+                    </select>
+                  </div>
+                )}
+
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <label className="block font-semibold text-slate-700 mb-1">
+                      Monto real banco (Bs.) *
+                    </label>
+                    <input
+                      type="number"
+                      step="any"
+                      min="0.01"
+                      autoFocus
+                      value={recActualBs}
+                      onChange={(e) => {
+                        setRecActualBs(e.target.value);
+                        setRecError('');
+                      }}
+                      placeholder="Ej: 807.56"
+                      className="w-full px-3 py-2 rounded-xl border border-slate-300 font-mono text-sm font-bold focus:outline-none focus:ring-2 focus:ring-slate-900/15"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-semibold text-slate-700 mb-1">
+                      Fecha del cargo
+                    </label>
+                    <input
+                      type="date"
+                      value={recDate}
+                      onChange={(e) => setRecDate(e.target.value)}
+                      className="w-full px-3 py-2 rounded-xl border border-slate-200 font-mono"
+                    />
+                  </div>
+                </div>
+
+                {validNewBs > 0 && (
+                  <div className="rounded-xl bg-emerald-50/70 border border-emerald-200 p-3 space-y-1 text-[11px]">
+                    <div className="flex justify-between font-mono tabular-nums">
+                      <span className="text-slate-600">Equivalente USD (ref.):</span>
+                      <span className="font-bold text-slate-900">
+                        {formatUSD(validNewBs / rateUsed)}
+                      </span>
+                    </div>
+                    {isMov && (
+                      <div className="flex justify-between font-mono tabular-nums">
+                        <span className="text-slate-600">Diferencia en cuenta:</span>
+                        <span
+                          className={`font-bold ${
+                            diffBs === 0
+                              ? 'text-emerald-700'
+                              : diffBs > 0
+                                ? 'text-rose-700'
+                                : 'text-emerald-700'
+                          }`}
+                        >
+                          {diffBs === 0
+                            ? 'Bs. 0,00'
+                            : diffBs > 0
+                              ? `-${formatBs(diffBs)}`
+                              : `+${formatBs(Math.abs(diffBs))}`}
+                        </span>
+                      </div>
+                    )}
+                    {projectedAccountBs !== null && targetAcc && (
+                      <div className="flex justify-between font-mono tabular-nums pt-1 border-t border-emerald-200/80">
+                        <span className="text-slate-700 font-semibold">
+                          Nuevo saldo {targetAcc.name}:
+                        </span>
+                        <span className="font-bold text-emerald-900">
+                          {formatBs(projectedAccountBs)}
+                        </span>
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                <div className="grid grid-cols-1 gap-2.5">
+                  <div>
+                    <label className="block font-semibold text-slate-700 mb-1">
+                      Referencia bancaria (opcional)
+                    </label>
+                    <input
+                      type="text"
+                      value={recReference}
+                      onChange={(e) => setRecReference(e.target.value)}
+                      placeholder="Ej: 00048291"
+                      className="w-full px-3 py-2 rounded-xl border border-slate-200 font-mono"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-semibold text-slate-700 mb-1">
+                      Nota de conciliación (opcional)
+                    </label>
+                    <input
+                      type="text"
+                      value={recNotes}
+                      onChange={(e) => setRecNotes(e.target.value)}
+                      placeholder="Ej: Según estado de cuenta Banesco"
+                      className="w-full px-3 py-2 rounded-xl border border-slate-200"
+                    />
+                  </div>
+                </div>
+
+                <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-200">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setReconcilingMovement(null);
+                      setReconcilingCommitment(null);
+                    }}
+                    className="px-4 py-2 rounded-xl border border-slate-200 hover:bg-slate-50 text-slate-700 font-semibold cursor-pointer"
+                  >
+                    Cancelar
+                  </button>
+                  <button
+                    type="submit"
+                    className="px-4 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <Check className="w-3.5 h-3.5 text-amber-400" />
+                    Guardar y Conciliar
                   </button>
                 </div>
               </form>

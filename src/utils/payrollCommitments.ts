@@ -251,6 +251,9 @@ export function areSamePeriodForCommitments(
   const freqA = getEffectiveFrequency(a);
   const freqB = getEffectiveFrequency(b);
 
+  if (freqA === 'DIARIO' || freqB === 'DIARIO') {
+    return dueA === dueB;
+  }
   if (freqA === 'SEMANAL' || freqB === 'SEMANAL') {
     return diff <= 5;
   }

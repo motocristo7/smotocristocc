@@ -70,7 +70,10 @@ export const db = (() => {
     return initializeFirestore(
       firestoreApp,
       {
-        experimentalForceLongPolling: true,
+        experimentalAutoDetectLongPolling: true,
+        experimentalLongPollingOptions: {
+          timeoutSeconds: 15,
+        },
         ignoreUndefinedProperties: true,
         localCache: persistentLocalCache({
           tabManager: persistentMultipleTabManager(),
@@ -83,10 +86,17 @@ export const db = (() => {
   }
 })();
 
-// Re-enable Firestore network immediately when the browser regains connectivity
+// Re-enable Firestore network immediately when connectivity returns or tab wakes from background
 if (typeof window !== 'undefined') {
-  window.addEventListener('online', () => {
+  const resumeFirestoreNetwork = () => {
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
     enableNetwork(db).catch(() => {});
+  };
+  window.addEventListener('online', resumeFirestoreNetwork);
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible') {
+      resumeFirestoreNetwork();
+    }
   });
 }
 

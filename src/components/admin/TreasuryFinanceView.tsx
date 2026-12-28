@@ -413,6 +413,7 @@ export const TreasuryFinanceView: React.FC = () => {
     addTreasuryCommitment,
     updateTreasuryCommitment,
     deleteTreasuryCommitment,
+    findDuplicateTreasuryCommitment,
     syncRecurringCommitments,
     markCommitmentPaidFromAccount,
     recordTreasuryMovement,
@@ -847,10 +848,12 @@ export const TreasuryFinanceView: React.FC = () => {
       now.getMonth() + 1
     ).padStart(2, '0')}`;
 
-    // Use commitments of current month + any unpaid commitments carried over
+    // Use commitments of current month + any unpaid commitments carried over,
+    // keeping only one active unpaid occurrence per recurring payroll series
     const monthCommitments = treasuryCommitments.filter(
       (cm) =>
-        (cm.dueDate || '').startsWith(currentMonthPrefix) || !cm.isPaid
+        shouldIncludeCommitmentInPayrollList(cm, activePayrollCommitmentIds) &&
+        ((cm.dueDate || '').startsWith(currentMonthPrefix) || !cm.isPaid)
     );
 
     const targetList =
@@ -951,7 +954,7 @@ export const TreasuryFinanceView: React.FC = () => {
       paidPercent,
       byCategory,
     };
-  }, [treasuryCommitments, totalLiquidityUSD, commitmentCategories]);
+  }, [treasuryCommitments, totalLiquidityUSD, commitmentCategories, activePayrollCommitmentIds]);
 
   const [settlingPendingId, setSettlingPendingId] = useState<string | null>(null);
   const [showPendingPosList, setShowPendingPosList] = useState(true);
@@ -1284,6 +1287,27 @@ export const TreasuryFinanceView: React.FC = () => {
     const isRecurring = cmtRecurrenceFreq !== 'UNICO';
     const dayOfWeek =
       cmtRecurrenceFreq === 'SEMANAL' ? getDayOfWeekYMD(cmtDueDate) : undefined;
+
+    const duplicate = findDuplicateTreasuryCommitment(
+      {
+        title: cmtTitle.trim(),
+        workerName: cleanWorkerName,
+        category: cmtCategory,
+        dueDate: cmtDueDate,
+        linkedPurchaseOrderId: editingCommitment?.linkedPurchaseOrderId,
+        recurrenceFrequency: cmtRecurrenceFreq,
+        isRecurringMonthly: cmtRecurrenceFreq === 'MENSUAL',
+      },
+      editingCommitment?.id
+    );
+    if (duplicate) {
+      setCmtError(
+        `Ya existe un compromiso pendiente equivalente: "${duplicate.title}"${
+          duplicate.workerName ? ` (${duplicate.workerName})` : ''
+        } · Vence: ${duplicate.dueDate} · ${formatUSD(duplicate.amountUSD)}. Edita el existente en lugar de duplicarlo.`
+      );
+      return;
+    }
 
     if (editingCommitment) {
       updateTreasuryCommitment(

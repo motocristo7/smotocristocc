@@ -255,6 +255,12 @@ import {
   DEFAULT_WORK_HOURS_PER_MONTH,
 } from '../utils/payrollAttendance';
 import {
+  areCommitmentsEquivalent,
+  areSamePeriodForCommitments,
+  deduplicateTreasuryCommitments,
+  findMatchingUnpaidCommitment,
+} from '../utils/payrollCommitments';
+import {
   computeDirectCollectionMath,
   deriveDirectCollectionStatus,
 } from '../utils/technicianDirectCollection';
@@ -965,6 +971,18 @@ interface AppContextType {
     options?: { propagateToFuturePending?: boolean }
   ) => TreasuryCommitment | null;
   deleteTreasuryCommitment: (id: string) => void;
+  findDuplicateTreasuryCommitment: (
+    candidate: {
+      title: string;
+      workerName?: string;
+      category: TreasuryCommitmentCategory;
+      dueDate: string;
+      linkedPurchaseOrderId?: string;
+      recurrenceFrequency?: TreasuryCommitmentRecurrence;
+      isRecurringMonthly?: boolean;
+    },
+    excludeId?: string
+  ) => TreasuryCommitment | null;
   syncRecurringCommitments: (options?: {
     targetGroupId?: string;
     forceFillCurrentMonth?: boolean;
@@ -18326,11 +18344,51 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
 
     if (groups.size === 0) return [];
 
+    // Sort groups so the most complete/established series wins if two groups represent the same payment
+    const scoreGroupRepresentative = (cm: TreasuryCommitment): number => {
+      let score = 0;
+      if ((Number(cm.advancesTotalUSD) || 0) > 0.009) score += 1000;
+      if ((Number(cm.reservedUSD) || 0) > 0.009) score += 200;
+      const wLen = (cm.workerName || '').trim().length;
+      if (wLen > 0) score += 100 + Math.min(40, wLen);
+      if (cm.recurrenceActive !== false) score += 50;
+      if (cm.linkedPurchaseOrderId) score += 40;
+      if ((Number(cm.amountUSD) || 0) > 0) score += 20;
+      return score;
+    };
+
+    const orderedGroups = Array.from(groups.entries()).sort(([, itemsA], [, itemsB]) => {
+      const repA = itemsA[itemsA.length - 1];
+      const repB = itemsB[itemsB.length - 1];
+      const diff = scoreGroupRepresentative(repB) - scoreGroupRepresentative(repA);
+      if (diff !== 0) return diff;
+      return (repA.createdAt || '').localeCompare(repB.createdAt || '');
+    });
+
+    const claimedGroupReps: TreasuryCommitment[] = [];
+    const hasEquivalentInPeriod = (
+      rep: TreasuryCommitment,
+      targetDueDate: string,
+      safeGroupId: string
+    ): boolean => {
+      const probe: TreasuryCommitment = {
+        ...rep,
+        dueDate: targetDueDate,
+      };
+      return currentList.some((cm) => {
+        if (sanitizeRecurrenceGroupId(cm.recurrenceGroupId || cm.id) === safeGroupId) return false;
+        return (
+          areCommitmentsEquivalent(probe, cm, currentList) &&
+          areSamePeriodForCommitments(probe, cm)
+        );
+      });
+    };
+
     const createdList: TreasuryCommitment[] = [];
     const nowIso = new Date().toISOString();
     const currentBcvRate = settingsRef.current.bcvRate || 1;
 
-    groups.forEach((items, safeGroupId) => {
+    orderedGroups.forEach(([safeGroupId, items]) => {
       const sorted = [...items].sort(
         (a, b) =>
           (a.dueDate || '').localeCompare(b.dueDate || '') ||
@@ -18342,6 +18400,12 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
       const freq = getEffectiveRecurrenceFrequency(latest);
       if (freq === 'UNICO' || latest.recurrenceActive === false) return;
       if (!parseLocalYMD(latest.dueDate)) return;
+
+      // Skip if another active recurring group already represents this exact same payment commitment
+      if (claimedGroupReps.some((rep) => areCommitmentsEquivalent(rep, latest, currentList))) {
+        return;
+      }
+      claimedGroupReps.push(latest);
 
       const mode: TreasuryCommitmentRecurrenceMode =
         options?.forceFillCurrentMonth
@@ -18364,7 +18428,10 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
             latest.isPaid && datesToCreate.length === 0 && cursor <= nextWeekHorizon;
 
           if (withinCurrentMonth || isImmediateNextAfterPayingLast) {
-            if (!existingDates.has(cursor)) {
+            if (
+              !existingDates.has(cursor) &&
+              !hasEquivalentInPeriod(latest, cursor, safeGroupId)
+            ) {
               datesToCreate.push(cursor);
               existingDates.add(cursor);
             }
@@ -18382,7 +18449,10 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
             guard += 1;
             const occIdCheck = `cmt-${safeGroupId}-${cursor}`;
             const isDeleted = deletedSet.has(occIdCheck);
-            const alreadyExists = existingDates.has(cursor) || existingIds.has(occIdCheck);
+            const alreadyExists =
+              existingDates.has(cursor) ||
+              existingIds.has(occIdCheck) ||
+              hasEquivalentInPeriod(latest, cursor, safeGroupId);
 
             if (!alreadyExists && !isDeleted) {
               datesToCreate.push(cursor);
@@ -18477,6 +18547,17 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
     return createdList;
   };
 
+  const findDuplicateTreasuryCommitment: AppContextType['findDuplicateTreasuryCommitment'] = (
+    candidate,
+    excludeId
+  ) => {
+    return findMatchingUnpaidCommitment(
+      treasuryCommitmentsRef.current,
+      candidate,
+      excludeId ? { excludeId } : undefined
+    );
+  };
+
   const addTreasuryCommitment: AppContextType['addTreasuryCommitment'] = (data) => {
     const now = new Date().toISOString();
     const paymentCurrency: TreasuryCommitmentPaymentCurrency =
@@ -18504,6 +18585,57 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
     const recurrenceMode: TreasuryCommitmentRecurrenceMode | undefined = isRecurring
       ? data.recurrenceMode || 'PROGRESIVO'
       : undefined;
+
+    // Duplicate guard: never create a second unpaid commitment for the same payroll/fixed expense/PO
+    const duplicate = findMatchingUnpaidCommitment(treasuryCommitmentsRef.current, {
+      title: data.title.trim(),
+      workerName: data.workerName?.trim() || undefined,
+      category: data.category,
+      dueDate,
+      linkedPurchaseOrderId: data.linkedPurchaseOrderId || undefined,
+      recurrenceFrequency,
+      isRecurringMonthly: recurrenceFrequency === 'MENSUAL' || Boolean(data.isRecurringMonthly),
+    });
+    if (duplicate) {
+      const nextWorkerName =
+        (duplicate.workerName || '').trim().length >= (data.workerName || '').trim().length
+          ? duplicate.workerName
+          : data.workerName?.trim() || undefined;
+      const incomingNotes = (data.notes || '').trim();
+      const existingNotes = (duplicate.notes || '').trim();
+      const shouldMergeNotes =
+        Boolean(incomingNotes) && !existingNotes.toLowerCase().includes(incomingNotes.toLowerCase());
+      const shouldMergePO = !duplicate.linkedPurchaseOrderId && Boolean(data.linkedPurchaseOrderId);
+
+      if (nextWorkerName !== duplicate.workerName || shouldMergeNotes || shouldMergePO) {
+        const enriched: TreasuryCommitment = {
+          ...duplicate,
+          workerName: nextWorkerName,
+          linkedPurchaseOrderId: duplicate.linkedPurchaseOrderId || data.linkedPurchaseOrderId || undefined,
+          notes: shouldMergeNotes
+            ? existingNotes
+              ? `${existingNotes} | ${incomingNotes}`
+              : incomingNotes
+            : duplicate.notes,
+          updatedAt: now,
+        };
+        pendingSyncTreasuryCommitmentIdsRef.current.add(enriched.id);
+        const updatedList = treasuryCommitmentsRef.current.map((c) =>
+          c.id === enriched.id ? enriched : c
+        );
+        treasuryCommitmentsRef.current = updatedList;
+        setTreasuryCommitments(updatedList);
+        try {
+          safeSetStorageItem(STORAGE_KEYS.TREASURY_COMMITMENTS, JSON.stringify(updatedList));
+        } catch {}
+        syncTreasuryCommitmentToFirestore(enriched)
+          .then(() => pendingSyncTreasuryCommitmentIdsRef.current.delete(enriched.id))
+          .catch(() => {});
+        return enriched;
+      }
+      return duplicate;
+    }
+
     const recurrenceGroupId = isRecurring
       ? sanitizeRecurrenceGroupId(`rec${Date.now()}${Math.random().toString(36).slice(2, 6)}`)
       : undefined;
@@ -18763,6 +18895,87 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
     treasuryCommitmentsRef.current = nextList;
     setTreasuryCommitments(nextList);
   };
+
+  // Auto-deduplicate unpaid commitments (e.g. "SUELDO" Peter Isdael & "SEMANA PETER") once synced
+  const duplicateCommitmentLoserIdsKey = useMemo(() => {
+    if (!isStaff || treasuryCommitments.length < 2) return '';
+    const linkedIds = new Set(
+      expenses.map((e) => e.linkedCommitmentId).filter((id): id is string => Boolean(id))
+    );
+    const res = deduplicateTreasuryCommitments(treasuryCommitments, linkedIds);
+    return res.loserIds.slice().sort().join(',');
+  }, [isStaff, treasuryCommitments, expenses]);
+
+  useEffect(() => {
+    if (!duplicateCommitmentLoserIdsKey || !isStaff) return;
+    if (!firestoreSyncedFlags.current.treasuryCommitments) return;
+
+    const linkedIds = new Set(
+      expensesRef.current
+        .map((e) => e.linkedCommitmentId)
+        .filter((id): id is string => Boolean(id))
+    );
+    const result = deduplicateTreasuryCommitments(treasuryCommitmentsRef.current, linkedIds);
+    if (result.loserIds.length === 0) return;
+
+    recordDeleted('treasuryCommitments', result.loserIds);
+    treasuryCommitmentsRef.current = result.cleanedList;
+    setTreasuryCommitments(result.cleanedList);
+    try {
+      safeSetStorageItem(STORAGE_KEYS.TREASURY_COMMITMENTS, JSON.stringify(result.cleanedList));
+    } catch {}
+
+    result.loserIds.forEach((loserId) => {
+      pendingSyncTreasuryCommitmentIdsRef.current.delete(loserId);
+      removeTreasuryCommitmentFromFirestore(loserId).catch(() => {});
+    });
+
+    result.mergedWinners.forEach((winner) => {
+      pendingSyncTreasuryCommitmentIdsRef.current.add(winner.id);
+      syncTreasuryCommitmentToFirestore(winner)
+        .then(() => pendingSyncTreasuryCommitmentIdsRef.current.delete(winner.id))
+        .catch(() => {});
+    });
+
+    if (result.deactivatedSiblingIds.length > 0) {
+      const deactivatedSet = new Set(result.deactivatedSiblingIds);
+      result.cleanedList
+        .filter((cm) => deactivatedSet.has(cm.id))
+        .forEach((sib) => {
+          pendingSyncTreasuryCommitmentIdsRef.current.add(sib.id);
+          syncTreasuryCommitmentToFirestore(sib)
+            .then(() => pendingSyncTreasuryCommitmentIdsRef.current.delete(sib.id))
+            .catch(() => {});
+        });
+    }
+
+    const relinkEntries = Object.keys(result.relinkMap);
+    if (relinkEntries.length > 0) {
+      const expensesToSync: BusinessExpense[] = [];
+      const nextExpenses = expensesRef.current.map((exp) => {
+        if (!exp.linkedCommitmentId) return exp;
+        const nextCmtId = result.relinkMap[exp.linkedCommitmentId];
+        if (!nextCmtId || nextCmtId === exp.linkedCommitmentId) return exp;
+        const updatedExp: BusinessExpense = {
+          ...exp,
+          linkedCommitmentId: nextCmtId,
+          updatedAt: new Date().toISOString(),
+        };
+        expensesToSync.push(updatedExp);
+        return updatedExp;
+      });
+      if (expensesToSync.length > 0) {
+        expensesRef.current = nextExpenses;
+        setExpenses(nextExpenses);
+        try {
+          safeSetStorageItem(STORAGE_KEYS.EXPENSES, JSON.stringify(nextExpenses));
+        } catch {}
+        expensesToSync.forEach((exp) => {
+          syncExpenseToFirestore(exp).catch(() => {});
+        });
+      }
+    }
+  }, [duplicateCommitmentLoserIdsKey, isStaff]);
 
   // Auto-schedule recurring weekly/biweekly/monthly commitments on mount, data sync, and daily check
   useEffect(() => {
@@ -24937,6 +25150,7 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
         addTreasuryCommitment,
         updateTreasuryCommitment,
         deleteTreasuryCommitment,
+        findDuplicateTreasuryCommitment,
         syncRecurringCommitments,
         markCommitmentPaidFromAccount,
         recordTreasuryMovement,

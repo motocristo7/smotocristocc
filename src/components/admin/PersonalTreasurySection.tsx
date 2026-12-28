@@ -181,6 +181,7 @@ export const PersonalTreasurySection: React.FC<PersonalTreasurySectionProps> = (
     addTreasuryCommitment,
     updateTreasuryCommitment,
     deleteTreasuryCommitment,
+    findDuplicateTreasuryCommitment,
     updateTreasuryMovement,
     deleteTreasuryMovement,
     recordPersonalPayrollPayment,
@@ -1321,6 +1322,26 @@ export const PersonalTreasurySection: React.FC<PersonalTreasurySectionProps> = (
         ? new Date(`${ownerCmtDueDate || todayStr}T12:00:00`).getDay()
         : undefined;
     const cleanWorkerName = ownerCmtWorkerName.trim() || effectiveOwnerAliases[0] || 'Propietario';
+
+    const duplicate = findDuplicateTreasuryCommitment(
+      {
+        title: ownerCmtTitle.trim(),
+        workerName: cleanWorkerName,
+        category: 'NOMINA_SUELDOS',
+        dueDate: ownerCmtDueDate || todayStr,
+        recurrenceFrequency: ownerCmtRecurrence,
+        isRecurringMonthly: ownerCmtRecurrence === 'MENSUAL',
+      },
+      editingOwnerCommitment?.id
+    );
+    if (duplicate) {
+      setOwnerCmtError(
+        `Ya existe un sueldo pendiente equivalente: "${duplicate.title}"${
+          duplicate.workerName ? ` (${duplicate.workerName})` : ''
+        } · Vence: ${duplicate.dueDate} · ${formatUSD(duplicate.amountUSD)}. Edita el existente en lugar de duplicarlo.`
+      );
+      return;
+    }
 
     if (editingOwnerCommitment) {
       const propagate =

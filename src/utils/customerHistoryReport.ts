@@ -514,7 +514,6 @@ export function buildCustomerHistoryWhatsAppMessage(
   const { purchases, abonos, summary } = data;
 
   const activePurchases = purchases.filter((p) => !p.isVoided);
-  const commercialName = safeText(settings?.commercialName || settings?.name, 'MotoCristoc');
   const todayStr = new Date().toLocaleDateString('es-VE', {
     day: '2-digit',
     month: '2-digit',
@@ -523,69 +522,48 @@ export function buildCustomerHistoryWhatsAppMessage(
 
   const purchasesLines =
     activePurchases.length > 0
-      ? activePurchases
-          .slice(0, 12)
-          .map((p) => {
-            const itemsSummary = (p.sale.items || [])
-              .slice(0, 3)
-              .map((i) => `${safeNum(i.quantity, 1)}x ${safeText(i.name, 'Artículo')}`)
-              .join(', ');
-            const extraItems =
-              (p.sale.items || []).length > 3 ? ` (+${(p.sale.items || []).length - 3} más)` : '';
-            const statusPart =
-              p.pendingUSD > 0.01
-                ? `Abonado: ${formatUSD(p.paidUSD)} | *Pendiente: ${formatUSD(p.pendingUSD)}*`
-                : 'Pagado';
-            return `• *#${safeText(p.sale.invoiceNumber, 'S/N')}* (${formatShortDateVE(p.sale.createdAt)} · ${p.conditionLabel})\n  ${itemsSummary}${extraItems}\n  Total: *${formatUSD(p.totalUSD)}* · ${statusPart}`;
-          })
-          .join('\n')
-      : '• Sin compras registradas.';
+      ? activePurchases.slice(0, 12).map((p) => {
+          const statusPart =
+            p.pendingUSD > 0.01
+              ? `Abono: ${formatUSD(p.paidUSD)} / Resta: ${formatUSD(p.pendingUSD)}`
+              : 'Pagado';
+          return `• #${safeText(p.sale.invoiceNumber, 'S/N')} (${formatShortDateVE(p.sale.createdAt)}): ${formatUSD(p.totalUSD)} · ${statusPart}`;
+        })
+      : ['• Sin compras'];
 
   const abonosLines =
     abonos.length > 0
-      ? abonos
-          .slice(0, 15)
-          .map((a) => {
-            const refPart = a.reference ? ` · Ref: ${a.reference}` : '';
-            const amountText =
-              a.currencyMode === 'BS'
-                ? `${formatBs(a.amountBs)} (${formatUSD(a.amountUSD)})`
-                : `${formatUSD(a.amountUSD)} (${formatBs(a.amountBs)})`;
-            return `• ${formatShortDateVE(a.date)} · *${a.referenceNumber}* — *${amountText}*\n  ${a.paymentMethod}${refPart}`;
-          })
-          .join('\n')
-      : '• No hay abonos registrados.';
+      ? abonos.slice(0, 15).map((a) => {
+          const refPart = a.reference ? ` · Ref:${a.reference}` : '';
+          const amountText =
+            a.currencyMode === 'BS'
+              ? `${formatBs(a.amountBs)} (${formatUSD(a.amountUSD)})`
+              : `${formatUSD(a.amountUSD)} (${formatBs(a.amountBs)})`;
+          return `• ${formatShortDateVE(a.date)} #${a.referenceNumber}: ${amountText} · ${a.paymentMethod}${refPart}`;
+        })
+      : ['• Sin abonos'];
 
   const bankDetails = settings?.bankDetails;
-  const paymentSection =
+  const paymentLines =
     summary.totalPendingUSD > 0.01 && bankDetails
-      ? `\n\n💳 *DATOS PARA CANCELAR SALDO PENDIENTE:*\n• Pago Móvil: ${safeText(bankDetails.pagoMovilBank)} · Tel: ${safeText(bankDetails.pagoMovilPhone)} · RIF: ${safeText(bankDetails.pagoMovilId)}\n• Transferencia: ${safeText(bankDetails.bankTransferName)} (Cta: ${safeText(bankDetails.bankTransferAccount)})\n• *Saldo Pendiente:* ${formatUSD(summary.totalPendingUSD)} (${formatBs(summary.totalPendingBs)} a tasa BCV Bs. ${rate.toFixed(2)})`
-      : '\n\n✅ *Tu cuenta se encuentra totalmente al día. ¡Gracias por tu preferencia!*';
+      ? [
+          `Pago Móvil: ${safeText(bankDetails.pagoMovilBank)} · ${safeText(bankDetails.pagoMovilPhone)} · ${safeText(bankDetails.pagoMovilId)}`,
+          `Transferencia: ${safeText(bankDetails.bankTransferAccount)} (${safeText(bankDetails.bankTransferName)})`,
+        ]
+      : ['Estado: Al día ($0.00)'];
 
-  const appOrigin = getPublicAppOrigin().replace(/\/+$/, '');
-
-  const message = `📋 *ESTADO DE CUENTA E HISTORIAL DE CLIENTE*
-🏪 *${commercialName}* · ${todayStr}
-───────────────────────
-👤 *Cliente:* ${safeText(customer.name, 'Cliente')}
-🪪 *Documento:* ${safeText(customer.documentId, 'No registrado')}
-📱 *Teléfono:* ${safeText(customer.phone, 'No registrado')}
-
-📊 *RESUMEN FINANCIERO (Tasa BCV: Bs. ${rate.toFixed(2)})*
-• Total Comprado (${summary.purchaseCount}): *${formatUSD(summary.totalPurchasedUSD)}* (${formatBs(summary.totalPurchasedBs)})
-• Total Pagado / Abonado: *${formatUSD(summary.totalPaidUSD)}* (${formatBs(summary.totalPaidBs)})
-• Abonos Registrados (${summary.abonosCount}): *${formatUSD(summary.totalAbonosUSD)}*
-• *Saldo Pendiente:* *${formatUSD(summary.totalPendingUSD)}* (${formatBs(summary.totalPendingBs)})
-
-🛒 *HISTORIAL DE COMPRAS${activePurchases.length > 12 ? ` (Últimas 12 de ${activePurchases.length})` : ''}:*
-${purchasesLines}
-
-💵 *HISTORIAL DE ABONOS REALIZADOS${abonos.length > 15 ? ` (Últimos 15 de ${abonos.length})` : ''}:*
-${abonosLines}${paymentSection}
-
-───────────────────────
-📎 *Nota:* También podemos adjuntarte este reporte en PDF.
-🛵 Catálogo en vivo: ${appOrigin}/`;
+  const message = [
+    `*SMCC · Estado de Cuenta · ${todayStr}*`,
+    `Cliente: ${safeText(customer.name, 'Cliente')}${customer.documentId ? ` · ${safeText(customer.documentId)}` : ''}`,
+    `Total: ${formatUSD(summary.totalPurchasedUSD)} / Pagado: ${formatUSD(summary.totalPaidUSD)} / Resta: ${formatUSD(summary.totalPendingUSD)} (${formatBs(summary.totalPendingBs)})`,
+    `Tasa BCV: ${rate.toFixed(2)}`,
+    `Compras (${activePurchases.length}${activePurchases.length > 12 ? ', últ. 12' : ''}):`,
+    ...purchasesLines,
+    `Abonos (${abonos.length}${abonos.length > 15 ? ', últ. 15' : ''}):`,
+    ...abonosLines,
+    ...paymentLines,
+    `PDF disponible bajo solicitud.`,
+  ].join('\n');
 
   return {
     message,

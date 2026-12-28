@@ -10940,17 +10940,26 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
     return targetSales.length;
   };
 
-  // Cuentas por Cobrar & Créditos Computados (Excluye ventas anuladas o canceladas; incluye Pago Mixto con parte a crédito)
+  // Cuentas por Cobrar & Créditos Computados (Excluye ventas anuladas, canceladas y órdenes de garantía; incluye Pago Mixto con parte a crédito)
+  const warrantyServiceOrderIds = useMemo(() => {
+    const ids = new Set<string>();
+    serviceOrders.forEach((o) => {
+      if (o?.isWarranty) ids.add(o.id);
+    });
+    return ids;
+  }, [serviceOrders]);
+
   const pendingCreditSales = useMemo(() => {
-    return sales.filter(
-      (s) =>
-        isSaleWithCredit(s) &&
-        !s.isVoided &&
-        s.creditStatus !== 'PAGADO' &&
-        s.creditStatus !== 'ANULADO' &&
-        (s.total - (s.creditPaidAmount || 0)) > 0.01
-    );
-  }, [sales]);
+    return sales.filter((s) => {
+      if (!isSaleWithCredit(s)) return false;
+      if (s.isVoided || s.creditStatus === 'PAGADO' || s.creditStatus === 'ANULADO') return false;
+      if (s.serviceOrderId && warrantyServiceOrderIds.has(s.serviceOrderId)) return false;
+      if (s.id.startsWith('sale-srv-') && warrantyServiceOrderIds.has(s.id.slice('sale-srv-'.length))) {
+        return false;
+      }
+      return s.total - (s.creditPaidAmount || 0) > 0.01;
+    });
+  }, [sales, warrantyServiceOrderIds]);
 
   const overdueCreditSales = useMemo(() => {
     const today = new Date().toISOString().split('T')[0];
@@ -11144,11 +11153,15 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
     }
 
     const isMlCover = isCover && order.coverProduction?.purchaseChannel === 'MERCADOLIBRE';
+    const isWarrantyOrder = Boolean(order.isWarranty);
     const isPaidFull = paySummary.paymentStatus === 'PAGADO' || totalUSD <= 0;
 
     let paymentType: SalePaymentType;
     if (isMlCover) {
       paymentType = 'MERCADOLIBRE';
+    } else if (isWarrantyOrder) {
+      // Garantía nunca genera cuenta por cobrar / crédito
+      paymentType = 'CONTADO';
     } else if (isPaidFull) {
       paymentType =
         existingSale?.paymentType === 'CREDITO' && orderPayments.length > 1
@@ -11388,6 +11401,29 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
     const rate = order.bcvRate || existingSale?.bcvRate || settingsRef.current.bcvRate || 1;
     const paySummary = getServiceOrderPaymentSummary(order, rate);
     const totalUSD = Math.max(0, Math.round((Number(order.totalCost) || 0) * 100) / 100);
+
+    // Órdenes de garantía sin pago cobrado no deben existir en Cuentas por Cobrar ni en Ventas
+    if (order.isWarranty && paySummary.paidUSD <= 0.009) {
+      reconciledWorkshopOrderSigRef.current.delete(order.id);
+      if (existingSale) {
+        clearSalePendingSync(existingSale.id);
+        const nextSalesList = salesRef.current.filter((s) => s.id !== existingSale.id);
+        salesRef.current = nextSalesList;
+        setSales(nextSalesList);
+        try {
+          idbSet(IDB_CACHE_KEYS.SALES, nextSalesList).catch(() => {});
+        } catch {}
+        removeSaleFromFirestore(existingSale.id).catch((err) =>
+          console.warn('Firestore delete warranty sale error:', err)
+        );
+        fetch(`/api/sales/${existingSale.id}`, {
+          method: 'DELETE',
+          keepalive: true,
+        }).catch(() => {});
+      }
+      return null;
+    }
+
     // No crear filas en $0 mientras la orden aún no tiene presupuesto ni pago; en cuanto tenga monto o abono se sincroniza
     if (!existingSale && totalUSD <= 0 && paySummary.paidUSD <= 0) {
       return null;
@@ -11500,6 +11536,7 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
     }
 
     const touchedSales: Sale[] = [];
+    const warrantySalesToRemove: Sale[] = [];
     for (const order of serviceOrders) {
       if (!order || order.sourceSaleId || DEMO_SERVICE_ORDER_IDS.has(order.id)) continue;
       const saleId = `sale-srv-${order.id}`;
@@ -11509,6 +11546,16 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
       const rate = order.bcvRate || existingSale?.bcvRate || settingsRef.current.bcvRate || 1;
       const paySummary = getServiceOrderPaymentSummary(order, rate);
       const totalUSD = Math.max(0, Math.round((Number(order.totalCost) || 0) * 100) / 100);
+
+      // Si es garantía y no tiene pago registrado, retirar cualquier cuenta por cobrar / venta sincronizada existente
+      if (order.isWarranty && paySummary.paidUSD <= 0.009) {
+        reconciledWorkshopOrderSigRef.current.delete(order.id);
+        if (existingSale) {
+          warrantySalesToRemove.push(existingSale);
+        }
+        continue;
+      }
+
       if (!existingSale && totalUSD <= 0 && paySummary.paidUSD <= 0) continue;
 
       const candidate = buildSaleFromWorkshopOrder(order, existingSale);
@@ -11525,14 +11572,17 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
       touchedSales.push(candidate);
     }
 
-    if (touchedSales.length === 0) return;
+    if (touchedSales.length === 0 && warrantySalesToRemove.length === 0) return;
 
+    const removeIds = new Set(warrantySalesToRemove.map((s) => s.id));
     const touchedById = new Map<string, Sale>(touchedSales.map((s) => [s.id, s]));
     const mergedMap = new Map<string, Sale>();
     for (const s of salesRef.current) {
+      if (removeIds.has(s.id)) continue;
       mergedMap.set(s.id, touchedById.get(s.id) || s);
     }
     for (const s of touchedSales) {
+      if (removeIds.has(s.id)) continue;
       mergedMap.set(s.id, s);
     }
 
@@ -11545,10 +11595,67 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
       idbSet(IDB_CACHE_KEYS.SALES, mergedSales).catch(() => {});
     } catch {}
 
+    warrantySalesToRemove.forEach((sale) => {
+      clearSalePendingSync(sale.id);
+      removeSaleFromFirestore(sale.id).catch((err) =>
+        console.warn('Firestore cleanup warranty sale error:', err)
+      );
+      fetch(`/api/sales/${sale.id}`, {
+        method: 'DELETE',
+        keepalive: true,
+      }).catch(() => {});
+    });
+
     touchedSales.forEach((sale) => {
       syncSaleWithRetry(sale);
     });
   }, [isStaff, isSalesHistoryLoaded, isWorkshopOrdersLoaded, serviceOrders]);
+
+  // Limpieza adicional si una venta sincronizada de una orden de garantía sin pago llega después desde Firestore
+  const staleWarrantySyncedSaleIdsKey = useMemo(() => {
+    if (!isStaff || !isSalesHistoryLoaded || warrantyServiceOrderIds.size === 0) return '';
+    const orderById = new Map(serviceOrders.map((o) => [o.id, o]));
+    return sales
+      .filter((s) => {
+        const oid =
+          s.serviceOrderId ||
+          (s.id.startsWith('sale-srv-') ? s.id.slice('sale-srv-'.length) : '');
+        if (!oid || !warrantyServiceOrderIds.has(oid)) return false;
+        const ord = orderById.get(oid);
+        if (!ord || !ord.isWarranty) return false;
+        const paySummary = getServiceOrderPaymentSummary(
+          ord,
+          ord.bcvRate || s.bcvRate || settingsRef.current.bcvRate || 1
+        );
+        return paySummary.paidUSD <= 0.009;
+      })
+      .map((s) => s.id)
+      .sort()
+      .join(',');
+  }, [isStaff, isSalesHistoryLoaded, sales, serviceOrders, warrantyServiceOrderIds]);
+
+  useEffect(() => {
+    if (!staleWarrantySyncedSaleIdsKey) return;
+    const ids = staleWarrantySyncedSaleIdsKey.split(',').filter(Boolean);
+    if (ids.length === 0) return;
+    const idSet = new Set(ids);
+    const nextSales = salesRef.current.filter((s) => !idSet.has(s.id));
+    salesRef.current = nextSales;
+    setSales(nextSales);
+    try {
+      idbSet(IDB_CACHE_KEYS.SALES, nextSales).catch(() => {});
+    } catch {}
+    ids.forEach((id) => {
+      clearSalePendingSync(id);
+      removeSaleFromFirestore(id).catch((err) =>
+        console.warn('Firestore cleanup stale warranty sale error:', err)
+      );
+      fetch(`/api/sales/${id}`, {
+        method: 'DELETE',
+        keepalive: true,
+      }).catch(() => {});
+    });
+  }, [staleWarrantySyncedSaleIdsKey]);
 
   // Workshop Service Orders
   const createServiceOrder = (
@@ -12033,7 +12140,9 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
       });
     }
 
-    syncWorkshopOrderToSale(mergedDraft);
+    syncWorkshopOrderToSale(mergedDraft, {
+      allowRecreateDeleted: Boolean(existingOrder.isWarranty) && cleanUpdates.isWarranty === false,
+    });
 
     return mergedDraft;
   };

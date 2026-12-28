@@ -6766,6 +6766,9 @@ export const ServiceOrdersView: React.FC<ServiceOrdersViewProps> = ({ mode = 'AL
                           </button>
                         </div>
                       )}
+                      <p className="text-[11px] text-indigo-800 bg-white/70 border border-indigo-200 rounded-lg px-2.5 py-1.5">
+                        Por ser garantía, esta orden no se agregará a Cuentas por Cobrar.
+                      </p>
                     </div>
                   )}
                 </div>
@@ -8696,6 +8699,9 @@ export const ServiceOrdersView: React.FC<ServiceOrdersViewProps> = ({ mode = 'AL
                               className="w-full p-2 rounded-lg border border-indigo-200 bg-white text-xs"
                             />
                           </div>
+                          <p className="text-[11px] text-indigo-800 bg-white/70 border border-indigo-200 rounded-lg px-2.5 py-1.5">
+                            Por ser garantía, esta orden no se agregará a Cuentas por Cobrar.
+                          </p>
                         </div>
                       )}
                     </div>

@@ -218,11 +218,10 @@ export const CustomerPendingAccountsModal: React.FC<CustomerPendingAccountsModal
         ? 'Pago Mixto (Crédito)'
         : 'Crédito';
     const message = [
-      `Hola *${settings.commercialName}*, soy *${displayCustomerName || 'Cliente'}* (Cédula: ${displayCustomerDocument}).`,
-      `Deseo reportar un abono/pago para mi cuenta pendiente (${modalidad}):`,
-      `▪ Factura: *${sale.invoiceNumber}*`,
-      `▪ Saldo pendiente: *${formatUSD(pendingUSD)}* (${formatBs(pendingBs)} a tasa BCV ${settings.bcvRate.toFixed(2)})`,
-      `Por favor confirmar recepción del comprobante.`,
+      `*SMCC · Reporte de Pago (${modalidad})*`,
+      `Cliente: ${displayCustomerName || 'Cliente'} · CI: ${displayCustomerDocument}`,
+      `Factura: #${sale.invoiceNumber}`,
+      `Pendiente: ${formatUSD(pendingUSD)} (${formatBs(pendingBs)}) · BCV ${settings.bcvRate.toFixed(2)}`,
     ].join('\n');
     return buildWhatsAppSendUrl(settings.whatsapp, message);
   };

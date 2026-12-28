@@ -106,14 +106,7 @@ export const AdminDashboard: React.FC = () => {
   };
 
   const handleShareStoreWhatsApp = () => {
-    const text = `¡Hola! 👋 Te invitamos a visitar *${storeName}*, nuestra tienda online de repuestos, lubricantes y tapicería para motos:
-
-🏍️ Stock físico en tiempo real
-💵 Precios en Dólares ($) y Bolívares (Bs.) a tasa oficial BCV
-📦 Envíos nacionales (MRW, Zoom, Tealca) o retiro en taller en Mérida
-
-Ingresa directamente desde tu teléfono aquí:
-👉 ${publicStoreUrl}`;
+    const text = `*SMCC · ${storeName}*\nStock real · USD/Bs (BCV) · Envíos nacionales\n${publicStoreUrl}`;
 
     const url = `https://api.whatsapp.com/send?text=${encodeURIComponent(text)}`;
     window.open(url, '_blank', 'noopener,noreferrer');

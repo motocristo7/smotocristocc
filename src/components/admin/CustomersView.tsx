@@ -324,7 +324,7 @@ export const CustomersView: React.FC = () => {
   };
 
   const handleOpenWhatsAppChat = (customer: Customer) => {
-    const text = `Hola *${customer.name}*, te saludamos desde *${settings.commercialName}*. ¿En qué podemos ayudarte el día de hoy con tu motocicleta o repuesto?`;
+    const text = `*SMCC* · Hola ${customer.name}, ¿en qué podemos ayudarte?`;
     const url = `https://api.whatsapp.com/send?phone=${sanitizePhone(customer.phone)}&text=${encodeURIComponent(text)}`;
     window.open(url, '_blank', 'noopener,noreferrer');
   };

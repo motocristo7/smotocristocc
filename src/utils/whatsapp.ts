@@ -257,48 +257,31 @@ Catálogo: ${CATALOG_SHARE_URL}`;
  */
 export function buildMercadoLibreDeliveryStatusWhatsAppMessage(
   sale: Sale,
-  settings: BusinessSettings
+  _settings: BusinessSettings
 ): { message: string; url: string } {
-  const businessName = (settings.commercialName || settings.name || 'MotoCristoc').toUpperCase();
   const statusMeta = getMercadoLibreDeliveryStatusMeta(sale);
   const trackingUrl = buildMercadoLibreTrackingUrl(sale);
   const itemsText = sale.items
-    .map((item) => `▪ ${item.quantity}x ${item.name}`)
+    .map((item) => `• ${item.quantity}x ${item.name}`)
     .join('\n');
 
-  const deliveryInfo = statusMeta.isPickup
-    ? `🏪 *Modalidad:* Retiro en nuestra Tienda Física`
-    : `🚚 *Agencia de Envío:* *${sale.mercadolibreShippingCourier || 'Encomienda'}*${
-        sale.mercadolibreTrackingNumber
-          ? `\n🔎 *Número de Guía:* *${sale.mercadolibreTrackingNumber}*`
-          : ''
-      }`;
+  const deliveryLines = statusMeta.isPickup
+    ? ['Modalidad: Retiro en tienda']
+    : [
+        `Envío: ${sale.mercadolibreShippingCourier || 'Encomienda'}`,
+        ...(sale.mercadolibreTrackingNumber
+          ? [`Guía: ${sale.mercadolibreTrackingNumber}`]
+          : []),
+      ];
 
-  const statusEmoji = statusMeta.isDelivered ? '✅' : '⏳';
-  const headerTitle = statusMeta.isDelivered
-    ? statusMeta.isPickup
-      ? 'COMPRA ENTREGADA EN TIENDA FÍSICA'
-      : '¡TU ENVÍO YA FUE ENTREGADO EN LA AGENCIA!'
-    : statusMeta.isPickup
-      ? 'COMPRA LISTA PARA RETIRO EN TIENDA'
-      : 'ENVÍO EN ESPERA DE ENTREGA EN AGENCIA';
-
-  const message = `📦 *ACTUALIZACIÓN DE TU COMPRA MERCADOLIBRE* · *${businessName}*
-───────────────────────
-${statusEmoji} *${headerTitle}*
-Hola *${sale.customerName}*, te informamos el estatus actualizado de tu compra:
-
-🧾 *Factura:* #${sale.invoiceNumber}
-${deliveryInfo}
-📍 *Estatus actual:* *${statusMeta.headline}*
-
-🛒 *Artículos:*
-${itemsText}
-
-🔎 *Consulta el seguimiento en tiempo real aquí:*
-🔗 ${trackingUrl}
-
-¡Gracias por tu compra en ${settings.commercialName || settings.name}! 🛵💨`;
+  const message = [
+    `*SMCC · Envío MercadoLibre #${sale.invoiceNumber}*`,
+    `Cliente: ${sale.customerName}`,
+    ...deliveryLines,
+    `Estado: ${statusMeta.headline}`,
+    itemsText,
+    `Rastreo: ${trackingUrl}`,
+  ].join('\n');
 
   const url = buildWhatsAppSendUrl(sale.customerPhone, message);
   return { message, url };
@@ -377,7 +360,6 @@ export function buildServiceStatusWhatsAppMessage(order: ServiceOrder, settings:
   const rate = order.bcvRate || settings.bcvRate;
   const totalBs = order.totalCostBs || order.totalCost * rate;
   const appOrigin = getPublicAppOrigin();
-  const brandName = (settings.commercialName || settings.name || 'Servimotos Cristo Centro').trim();
   const trackingLink = `${appOrigin}/?trackPhone=${encodeURIComponent(order.customerPhone)}`;
 
   const isSeatOrder = order.entryType === 'ASIENTO';
@@ -391,7 +373,7 @@ export function buildServiceStatusWhatsAppMessage(order: ServiceOrder, settings:
       statusLabel = 'En proceso';
       break;
     case 'CULMINADA':
-      statusLabel = 'Listo para entrega';
+      statusLabel = 'Listo';
       break;
     case 'ENTREGADA':
       statusLabel = 'Entregado';
@@ -404,54 +386,56 @@ export function buildServiceStatusWhatsAppMessage(order: ServiceOrder, settings:
       const ext = s.isExternal
         ? ` (Externo${s.externalProvider ? ` · ${s.externalProvider.trim()}` : ''})`
         : '';
-      detailLines.push(`• ${s.name}${ext} (${formatUSD(s.cost)})`);
+      detailLines.push(`• ${s.name}${ext}: ${formatUSD(s.cost)}`);
     });
   } else if (order.laborCost > 0) {
-    detailLines.push(`• Mano de obra (${formatUSD(order.laborCost)})`);
+    detailLines.push(`• Mano de obra: ${formatUSD(order.laborCost)}`);
   }
 
   if (order.partsUsed.length > 0) {
     order.partsUsed.forEach((p) => {
-      detailLines.push(`• ${p.quantity}x ${p.name} (${formatUSD(p.total)})`);
+      detailLines.push(`• ${p.quantity}x ${p.name}: ${formatUSD(p.total)}`);
     });
   }
 
   const vehicleLine = isSeatOrder
     ? `Asiento: ${moto.model || 'N/A'}`
-    : `Moto: ${moto.brand} ${moto.model} · Placa ${moto.plate.toUpperCase()}`;
+    : `Moto: ${moto.brand} ${moto.model} · Placa: ${moto.plate.toUpperCase()}`;
 
   const paySummary = getServiceOrderPaymentSummary(order, rate);
   const paymentStatusLine =
     paySummary.paymentStatus === 'PAGADO'
-      ? `*Estado:* Pagado · ${formatUSD(paySummary.paidUSD)} (${formatBs(paySummary.paidBs)})`
+      ? `Estado: Pagado (${formatUSD(paySummary.paidUSD)} / ${formatBs(paySummary.paidBs)})`
       : paySummary.paymentStatus === 'ABONO'
-      ? `*Estado:* Abono (${formatUSD(paySummary.paidUSD)}) · Restante: ${formatUSD(paySummary.remainingUSD)} (${formatBs(paySummary.remainingBs)})`
-      : `*Estado:* Pendiente por pagar`;
+      ? `Abono: ${formatUSD(paySummary.paidUSD)} · Resta: ${formatUSD(paySummary.remainingUSD)} (${formatBs(paySummary.remainingBs)})`
+      : `Estado: Pendiente por pagar`;
 
-  const paymentCoordsLine =
-    paySummary.paymentStatus === 'PAGADO'
-      ? ''
-      : `\nPago Móvil: ${settings.bankDetails.pagoMovilBank || '0134 - Banesco'} · ${settings.bankDetails.pagoMovilPhone || '0412-2242450'} · ${settings.bankDetails.pagoMovilId || 'V-19996141'}`;
+  const lines = [
+    `*SMCC · ${isSeatOrder ? 'Tapicería' : 'Taller'} #${order.orderNumber} (${statusLabel})*`,
+    `Cliente: ${order.customerName}`,
+    vehicleLine,
+    `Servicio: ${order.serviceType} · ${order.reportedIssue}`,
+    ...(order.diagnosis ? [`Diagnóstico: ${order.diagnosis}`] : []),
+    ...(order.isWarranty
+      ? [
+          `Garantía${order.warrantyOriginalOrderNumber ? ` (Ref: ${order.warrantyOriginalOrderNumber})` : ''}${
+            order.warrantyNotes ? `: ${order.warrantyNotes}` : ''
+          }`,
+        ]
+      : []),
+    ...detailLines,
+    `Total: ${formatUSD(order.totalCost)} (${formatBs(totalBs)})`,
+    paymentStatusLine,
+    ...(order.estimatedDelivery ? [`Entrega est.: ${order.estimatedDelivery}`] : []),
+    ...(paySummary.paymentStatus !== 'PAGADO'
+      ? [
+          `Pago Móvil: ${settings.bankDetails.pagoMovilBank || '0134 - Banesco'} · ${settings.bankDetails.pagoMovilPhone || '0412-2242450'} · ${settings.bankDetails.pagoMovilId || 'V-19996141'}`,
+        ]
+      : []),
+    `Seguimiento: ${trackingLink}`,
+  ];
 
-  const warrantyLine = order.isWarranty
-    ? `\nGarantía${order.warrantyOriginalOrderNumber ? ` (Ref: ${order.warrantyOriginalOrderNumber})` : ''}${order.warrantyNotes ? `: ${order.warrantyNotes}` : ''}`
-    : '';
-
-  const detailsBlock = detailLines.length > 0 ? `\n\n${detailLines.join('\n')}` : '';
-
-  const message = `*${brandName}*
-${isSeatOrder ? 'Orden de Asiento' : 'Orden de Taller'} #${order.orderNumber} · ${statusLabel}
-
-Cliente: ${order.customerName}
-${vehicleLine}
-Servicio: ${order.serviceType} · ${order.reportedIssue}${order.diagnosis ? `\nDiagnóstico: ${order.diagnosis}` : ''}${warrantyLine}${detailsBlock}
-
-*Total:* ${formatUSD(order.totalCost)} (${formatBs(totalBs)})
-${paymentStatusLine}${order.estimatedDelivery ? `\nEntrega estimada: ${order.estimatedDelivery}` : ''}${paymentCoordsLine}
-
-Seguimiento: ${trackingLink}
-Catálogo: ${CATALOG_SHARE_URL}`;
-
+  const message = lines.join('\n');
   const url = buildWhatsAppSendUrl(order.customerPhone, message);
 
   return { message, url };
@@ -463,65 +447,51 @@ Catálogo: ${CATALOG_SHARE_URL}`;
 export function buildStoreOrderWhatsAppMessage(order: OnlineOrder, settings: BusinessSettings): { message: string; url: string } {
   const rate = order.bcvRate || settings.bcvRate;
   const madeToOrderItems = order.items.filter((item) => item.isMadeToOrder);
-  const itemsText = order.items
-    .map((item) => {
-      const mtoSuffix = item.isMadeToOrder
-        ? ` [Bajo pedido: ${item.productionTimeLabel || '12 a 24 horas'}]`
+  const itemsLines = order.items.map((item) => {
+    const mtoSuffix = item.isMadeToOrder
+      ? ` [Bajo pedido: ${item.productionTimeLabel || '12-24h'}]`
+      : '';
+    const wholesaleSuffix =
+      item.wholesaleDiscountPct && item.wholesaleDiscountPct > 0
+        ? ` (-${item.wholesaleDiscountPct}%)`
         : '';
-      const wholesaleSuffix =
-        item.wholesaleDiscountPct && item.wholesaleDiscountPct > 0
-          ? ` (-${item.wholesaleDiscountPct}% Mayor)`
-          : '';
-      return `▪ ${item.quantity}x ${item.name}${wholesaleSuffix}${mtoSuffix} - ${formatUSD(item.total)} (${formatBs(item.total * rate)})`;
-    })
-    .join('\n');
+    return `• ${item.quantity}x ${item.name}${wholesaleSuffix}${mtoSuffix}: ${formatUSD(item.total)}`;
+  });
 
-  const productionNotice =
-    madeToOrderItems.length > 0
-      ? `\n⏳ *TIEMPO DE FABRICACIÓN:* Incluye artículo(s) fabricados bajo pedido (${
-          madeToOrderItems[0].productionTimeLabel || '12 a 24 horas'
-        }, sujeto a posibles retrasos por cortes de luz).\n`
-      : '';
-
-  const wholesaleSummaryBlock =
-    order.wholesaleDiscountTotal && order.wholesaleDiscountTotal > 0
-      ? `🏷️ *Subtotal Regular:* ${formatUSD(order.subtotalBeforeDiscount || order.total + order.wholesaleDiscountTotal)}\n✨ *Descuento al Mayor:* -${formatUSD(order.wholesaleDiscountTotal)}\n`
-      : '';
-
-  let deliverySection = '';
+  const deliveryLines: string[] = [];
   if (order.deliveryType === 'ENVIO_NACIONAL') {
-    deliverySection = `📦 *MODALIDAD: ENVÍO NACIONAL (${order.shippingAgency || 'MRW / ZOOM / TEALCA'})*
-🏢 *Agencia:* ${order.agencyAddress || 'Dirección de agencia'}, ${order.customerCity || ''} - ${order.customerState || ''}
-👤 *Destinatario:* ${order.recipientName || order.customerName}
-🆔 *Cédula:* ${order.recipientDocument || 'No especificada'}
-📱 *Teléfono de Retiro:* ${order.recipientPhone || order.customerPhone}`;
+    deliveryLines.push(
+      `Envío: ${order.shippingAgency || 'Encomienda'} · ${order.customerCity || ''} ${order.customerState || ''}`.trim()
+    );
+    if (order.agencyAddress) deliveryLines.push(`Agencia: ${order.agencyAddress}`);
+    deliveryLines.push(
+      `Recibe: ${order.recipientName || order.customerName} · CI: ${order.recipientDocument || 'N/A'} · Tel: ${order.recipientPhone || order.customerPhone}`
+    );
   } else if (order.deliveryType === 'DOMICILIO') {
-    deliverySection = `🛵 *MODALIDAD: DELIVERY LOCAL (MÉRIDA)*
-📍 *Dirección:* ${order.customerAddress || 'No especificada'}, ${order.customerCity || ''} - ${order.customerState || ''}`;
+    deliveryLines.push(
+      `Delivery: ${order.customerAddress || 'N/A'} (${order.customerCity || ''} - ${order.customerState || ''})`
+    );
   } else {
-    deliverySection = `🏬 *MODALIDAD: RETIRO EN TIENDA / SEDE*
-📍 *Sede:* ${settings.city} - ${settings.address}`;
+    deliveryLines.push(`Entrega: Retiro en tienda (${settings.city})`);
   }
 
-  const storeBrand = settings.onlineStoreName || 'Mercado Moto CC';
-  const message = `🛍️ *NUEVO PEDIDO - ${storeBrand.toUpperCase()} #${order.orderCode}*
-───────────────────────
-Hola *${settings.commercialName}*, acabo de realizar una compra desde su tienda online *${storeBrand}*:
-
-👤 *Cliente:* ${order.customerName}
-📱 *Teléfono:* ${order.customerPhone}
-${deliverySection}
-
-📦 *PRODUCTOS:*
-${itemsText}
-${productionNotice}───────────────────────
-${wholesaleSummaryBlock}💵 *TOTAL A PAGAR (USD): ${formatUSD(order.total)}*
-📊 *Tasa BCV:* Bs. ${rate.toFixed(2)}
-🇻🇪 *TOTAL EN BOLÍVARES: ${formatBs(order.totalBs || order.total * rate)}*
-───────────────────────
-💳 *Método seleccionado:* ${order.paymentMethod}
-${order.paymentProofReference ? `🧾 Ref. / Comprobante: ${order.paymentProofReference}\n` : ''}${order.notes ? `📝 Notas: ${order.notes}\n` : ''}
-Quedo atento a la confirmación y guía de envío de mi pedido. ¡Muchas gracias!`;
+  const message = [
+    `*SMCC · Pedido Online #${order.orderCode}*`,
+    `Cliente: ${order.customerName} · ${order.customerPhone}`,
+    ...deliveryLines,
+    ...itemsLines,
+    ...(madeToOrderItems.length > 0
+      ? [`Fabricación: ${madeToOrderItems[0].productionTimeLabel || '12-24h'}`]
+      : []),
+    ...(order.wholesaleDiscountTotal && order.wholesaleDiscountTotal > 0
+      ? [
+          `Subtotal: ${formatUSD(order.subtotalBeforeDiscount || order.total + order.wholesaleDiscountTotal)} · Desc.: -${formatUSD(order.wholesaleDiscountTotal)}`,
+        ]
+      : []),
+    `Total: ${formatUSD(order.total)} (${formatBs(order.totalBs || order.total * rate)}) · BCV ${rate.toFixed(2)}`,
+    `Pago: ${order.paymentMethod}${order.paymentProofReference ? ` · Ref: ${order.paymentProofReference}` : ''}`,
+    ...(order.notes ? [`Nota: ${order.notes}`] : []),
+  ].join('\n');
 
   const url = buildWhatsAppSendUrl(settings.whatsapp, message);
 
@@ -536,61 +506,54 @@ export function buildCreditReminderWhatsAppMessage(
   settings: BusinessSettings
 ): { message: string; url: string } {
   const rate = sale.bcvRate || settings.bcvRate;
-  const businessName = (settings.commercialName || settings.name || 'MotoCristoc').toUpperCase();
-  const pendingUSD = Math.max(0, sale.total - (sale.creditPaidAmount || 0));
+  const paidUSD = sale.creditPaidAmount || 0;
+  const pendingUSD = Math.max(0, sale.total - paidUSD);
   const pendingBs = pendingUSD * rate;
 
-  // Calculate overdue status
-  let dueDateText = sale.creditDueDate || 'A convenir';
-  let statusAlert = '';
+  const dueDateText = sale.creditDueDate || 'A convenir';
+  let statusAlert = `Vence: ${dueDateText}`;
   if (sale.creditDueDate) {
     const today = new Date();
     today.setHours(0, 0, 0, 0);
     const due = new Date(sale.creditDueDate);
     due.setHours(0, 0, 0, 0);
-    const diffTime = due.getTime() - today.getTime();
-    const diffDays = Math.ceil(diffTime / (1000 * 60 * 60 * 24));
+    const diffDays = Math.ceil((due.getTime() - today.getTime()) / (1000 * 60 * 60 * 24));
 
     if (diffDays < 0) {
-      statusAlert = `⚠️ *ESTADO: VENCIDO HACE ${Math.abs(diffDays)} DÍA(S)*`;
+      statusAlert = `Vencido hace ${Math.abs(diffDays)} día(s) (${dueDateText})`;
     } else if (diffDays === 0) {
-      statusAlert = `⚠️ *ESTADO: VENCE HOY*`;
+      statusAlert = `Vence hoy (${dueDateText})`;
     } else {
-      statusAlert = `⏳ *Vence en:* ${diffDays} día(s) (${dueDateText})`;
+      statusAlert = `Vence en ${diffDays} día(s) (${dueDateText})`;
     }
   }
 
-  const itemsText = sale.items
-    .map((item) => `▪ ${item.quantity}x ${item.name} (${formatUSD(item.total)})`)
-    .join('\n');
+  const itemsLines = sale.items.map(
+    (item) => `• ${item.quantity}x ${item.name}: ${formatUSD(item.total)}`
+  );
 
   const appOrigin = getPublicAppOrigin();
   const qrImageLink = `${appOrigin}${settings.bankDetails.pagoMovilQrUrl || '/assets/pagomovil_qr.jpeg'}`;
-
   const isApartadoSale = sale.paymentType === 'APARTADO';
-  const message = `🏍️ *${businessName}* - Recordatorio de ${isApartadoSale ? 'Apartado' : 'Pago'}
-Hola estimado(a) *${sale.customerName}*, un cordial saludo.
+  const issueDate = new Date(sale.createdAt).toLocaleDateString('es-VE');
 
-${isApartadoSale ? 'Le escribimos para recordarle amablemente el saldo pendiente de su *Sistema de Apartado* para completar el retiro de su mercancía:' : 'Le escribimos para recordarle amablemente el saldo pendiente de su compra a crédito:'}
+  const totalsLine =
+    paidUSD > 0
+      ? `Total: ${formatUSD(sale.total)} / Abono: ${formatUSD(paidUSD)} / Resta: ${formatUSD(pendingUSD)} (${formatBs(pendingBs)})`
+      : `Total: ${formatUSD(sale.total)} / Resta: ${formatUSD(pendingUSD)} (${formatBs(pendingBs)})`;
 
-📋 *${isApartadoSale ? 'Comprobante de Apartado' : 'Factura / Nota de Crédito'}:* #${sale.invoiceNumber}
-📅 *Fecha de Emisión:* ${new Date(sale.createdAt).toLocaleDateString('es-VE')}
-${statusAlert ? `${statusAlert}\n` : ''}
-🛒 *Repuestos / Servicios:*
-${itemsText}
-
-💵 *Total de la Factura:* ${formatUSD(sale.total)}
-${(sale.creditPaidAmount || 0) > 0 ? `✅ *Monto Abonado:* ${formatUSD(sale.creditPaidAmount || 0)}\n` : ''}🚨 *SALDO PENDIENTE:* *${formatUSD(pendingUSD)}*
-📊 *Equivalente en Bolívares:* *${formatBs(pendingBs)}* (Tasa BCV: ${rate.toFixed(2)})
-
-📲 *Datos para realizar su pago:*
-🏦 *Banco:* ${settings.bankDetails.pagoMovilBank || '0134 - Banesco'}
-📱 *Pago Móvil:* ${settings.bankDetails.pagoMovilPhone || '0412-2242450'}
-🆔 *C.I. / RIF:* ${settings.bankDetails.pagoMovilId || 'V-19996141'}
-🏛️ *Transferencia Banesco:* ${settings.bankDetails.bankTransferAccount || '0134-0030-08-0301034334'} (${settings.bankDetails.bankTransferRif || settings.rif})
-${settings.bankDetails.binancePayId ? `🟡 *Binance Pay ID:* ${settings.bankDetails.binancePayId}\n` : ''}🖼️ *QR Pago Móvil:* ${qrImageLink}
-
-Por favor, una vez realice su abono o pago, envíenos el capture o número de referencia por este medio para registrarlo en su estado de cuenta. ¡Muchas gracias por su preferencia!`;
+  const message = [
+    `*SMCC · Recordatorio ${isApartadoSale ? 'Apartado' : 'Crédito'} #${sale.invoiceNumber}*`,
+    `Cliente: ${sale.customerName}`,
+    `Emisión: ${issueDate} · ${statusAlert}`,
+    ...itemsLines,
+    totalsLine,
+    `Tasa BCV: ${rate.toFixed(2)}`,
+    `Pago Móvil: ${settings.bankDetails.pagoMovilBank || '0134 - Banesco'} · ${settings.bankDetails.pagoMovilPhone || '0412-2242450'} · ${settings.bankDetails.pagoMovilId || 'V-19996141'}`,
+    `Transferencia: ${settings.bankDetails.bankTransferAccount || '0134-0030-08-0301034334'} (${settings.bankDetails.bankTransferRif || settings.rif})`,
+    ...(settings.bankDetails.binancePayId ? [`Binance Pay ID: ${settings.bankDetails.binancePayId}`] : []),
+    `QR: ${qrImageLink}`,
+  ].join('\n');
 
   const url = buildWhatsAppSendUrl(sale.customerPhone, message);
 
@@ -612,7 +575,6 @@ export function buildCreditPaymentReceiptWhatsAppMessage(
       ? payment.bcvRate
       : settings.bcvRate || sale.bcvRate || 1;
   const rate = paymentRate;
-  const businessName = (settings.commercialName || settings.name || 'MotoCristoc').toUpperCase();
   const isApartado = sale.paymentType === 'APARTADO';
 
   const totalPaidAfterUSD = Math.round((sale.creditPaidAmount || 0) * 100) / 100;
@@ -632,25 +594,7 @@ export function buildCreditPaymentReceiptWhatsAppMessage(
     year: 'numeric',
   });
 
-  const appOrigin = getPublicAppOrigin().replace(/\/+$/, '');
   const hasOtherPendingAccounts = Math.abs(totalDebtAfterUSD - remainingInvoiceUSD) > 0.01;
-
-  const balanceSection =
-    remainingInvoiceUSD <= 0.01
-      ? `🎉 *ESTADO DE ESTA ${isApartado ? 'NOTA DE APARTADO' : 'FACTURA'}: PAGADA AL 100% ($0.00 pendiente)*`
-      : `🚨 *MONTO ACTUAL QUE DEBE EN ESTA ${isApartado ? 'NOTA' : 'FACTURA'}:* *${formatUSD(remainingInvoiceUSD)}* | *${formatBs(remainingInvoiceBs)}*`;
-
-  const consolidatedDebtLine = hasOtherPendingAccounts
-    ? `\n📌 *DEUDA TOTAL ACTUAL QUE DEBE (TODAS SUS CUENTAS):* *${formatUSD(totalDebtAfterUSD)}* | *${formatBs(totalDebtAfterBs)}*`
-    : totalDebtAfterUSD <= 0.01
-    ? `\n🟢 *SALDO TOTAL ACTUAL DE SU CUENTA:* *$0.00 (AL DÍA)* 🙌`
-    : '';
-
-  const paymentAccountsBlock =
-    totalDebtAfterUSD > 0.01
-      ? `\n\n📲 *Datos para sus próximos abonos:*\n🏦 *Banco:* ${settings.bankDetails.pagoMovilBank || '0134 - Banesco'}\n📱 *Pago Móvil:* ${settings.bankDetails.pagoMovilPhone || '0412-2242450'}\n🆔 *C.I. / RIF:* ${settings.bankDetails.pagoMovilId || 'V-19996141'}`
-      : '';
-
   const paidBs = payment.amountBs || payment.amountUSD * (payment.bcvRate || rate);
   const paidInBs =
     payment.currencyMode === 'BS' ||
@@ -660,29 +604,34 @@ export function buildCreditPaymentReceiptWhatsAppMessage(
         payment.paymentMethod === 'Punto de Venta (Bs)' ||
         payment.paymentMethod === 'Transferencia Bancaria Bs'));
   const paidTodayDisplay = paidInBs
-    ? `*${formatBs(paidBs)}* (Equiv. *${formatUSD(payment.amountUSD)}* BCV)`
-    : `*${formatUSD(payment.amountUSD)}* (Equiv. *${formatBs(paidBs)}* BCV)`;
+    ? `${formatBs(paidBs)} (${formatUSD(payment.amountUSD)})`
+    : `${formatUSD(payment.amountUSD)} (${formatBs(paidBs)})`;
 
-  const message = `✅ *COMPROBANTE DE ABONO RECIBIDO* - *${businessName}*
-───────────────────────
-Hola estimado(a) *${sale.customerName}*, hemos aplicado exitosamente su abono en su cuenta:
+  const statusText =
+    remainingInvoiceUSD <= 0.01
+      ? 'Resta: $0.00 (Pagado)'
+      : `Resta: ${formatUSD(remainingInvoiceUSD)} (${formatBs(remainingInvoiceBs)})`;
 
-📋 *${isApartado ? 'Comprobante de Apartado' : 'Factura'}:* #${sale.invoiceNumber}
-📅 *Fecha del Abono:* ${dateStr}
-💵 *MONTO ABONADO:* ${paidTodayDisplay}
-💳 *Método:* ${payment.paymentMethod}
-${payment.reference ? `🔖 *Referencia:* ${payment.reference}\n` : ''}${payment.notes ? `📝 *Nota:* ${payment.notes}\n` : ''}───────────────────────
-📊 *Total de la ${isApartado ? 'nota' : 'factura'}:* ${formatUSD(sale.total)} (${formatBs(sale.total * rate)})
-✅ *Total abonado acumulado:* ${formatUSD(totalPaidAfterUSD)} (${formatBs(totalPaidAfterUSD * rate)})
-${balanceSection}${consolidatedDebtLine}
-_(Tasa Oficial BCV de la fecha del abono: Bs. ${rate.toFixed(2)})_${paymentAccountsBlock}
+  const lines = [
+    `*SMCC · Abono ${isApartado ? 'Apartado' : 'Crédito'} #${sale.invoiceNumber}*`,
+    `Cliente: ${sale.customerName} · Fecha: ${dateStr}`,
+    `Abono: ${paidTodayDisplay} · ${payment.paymentMethod}${payment.reference ? ` · Ref: ${payment.reference}` : ''}`,
+    ...(payment.notes ? [`Nota: ${payment.notes}`] : []),
+    `Total: ${formatUSD(sale.total)} / Abonado: ${formatUSD(totalPaidAfterUSD)} / ${statusText}`,
+    ...(hasOtherPendingAccounts
+      ? [`Deuda total: ${formatUSD(totalDebtAfterUSD)} (${formatBs(totalDebtAfterBs)})`]
+      : totalDebtAfterUSD <= 0.01
+      ? ['Cuenta total: $0.00 (Al día)']
+      : []),
+    `Tasa BCV: ${rate.toFixed(2)}`,
+    ...(totalDebtAfterUSD > 0.01
+      ? [
+          `Pago Móvil: ${settings.bankDetails.pagoMovilBank || '0134 - Banesco'} · ${settings.bankDetails.pagoMovilPhone || '0412-2242450'} · ${settings.bankDetails.pagoMovilId || 'V-19996141'}`,
+        ]
+      : []),
+  ];
 
-───────────────────────
-🔥🛵 *¡ENTRA EN NUESTRA TIENDA ONLINE PARA MÁS REPUESTOS Y OFERTAS!*
-👉 *${appOrigin}/* 👈
-
-¡Muchas gracias por su pago y confianza! 🔧`;
-
+  const message = lines.join('\n');
   const url = buildWhatsAppSendUrl(sale.customerPhone, message);
 
   return { message, url };
@@ -696,8 +645,6 @@ export function buildCustomerGeneralPaymentReceiptWhatsAppMessage(
   settings: BusinessSettings
 ): { message: string; url: string } {
   const rate = result.bcvRate || settings.bcvRate || 1;
-  const businessName = (settings.commercialName || settings.name || 'MotoCristoc').toUpperCase();
-  const appOrigin = getPublicAppOrigin().replace(/\/+$/, '');
 
   const dateStr = new Date(result.date).toLocaleDateString('es-VE', {
     timeZone: 'America/Caracas',
@@ -708,53 +655,38 @@ export function buildCustomerGeneralPaymentReceiptWhatsAppMessage(
 
   const paidInBs = result.currencyMode === 'BS';
   const paidTodayDisplay = paidInBs
-    ? `*${formatBs(result.totalAppliedBs)}* (Equiv. *${formatUSD(result.totalAppliedUSD)}* BCV)`
-    : `*${formatUSD(result.totalAppliedUSD)}* (Equiv. *${formatBs(result.totalAppliedBs)}* BCV)`;
+    ? `${formatBs(result.totalAppliedBs)} (${formatUSD(result.totalAppliedUSD)})`
+    : `${formatUSD(result.totalAppliedUSD)} (${formatBs(result.totalAppliedBs)})`;
 
-  const breakdownLines = result.allocations
-    .map((alloc, idx) => {
-      const issueDate = new Date(alloc.createdAt).toLocaleDateString('es-VE');
-      const statusTag = alloc.paidInFull
-        ? '✅ PAGADA AL 100%'
-        : `⏳ Abono parcial (resta ${formatUSD(alloc.remainingAfterUSD)})`;
-      return `${idx + 1}. *${alloc.invoiceNumber}* (${issueDate}): -${formatUSD(alloc.appliedUSD)} → ${statusTag}`;
-    })
-    .join('\n');
+  const breakdownLines = result.allocations.map((alloc) => {
+    const statusTag = alloc.paidInFull ? 'Pagado' : `Resta ${formatUSD(alloc.remainingAfterUSD)}`;
+    return `• #${alloc.invoiceNumber}: -${formatUSD(alloc.appliedUSD)} (${statusTag})`;
+  });
 
   const totalAfterUSD = Math.max(0, Math.round(result.totalCustomerDebtAfterUSD * 100) / 100);
   const totalAfterBs = totalAfterUSD * rate;
 
   const balanceLine =
     totalAfterUSD <= 0.01
-      ? `🎉 *SALDO TOTAL ACTUAL DE SU CUENTA: $0.00 (AL DÍA)* 🙌`
-      : `🚨 *DEUDA TOTAL RESTANTE ACTUAL:* *${formatUSD(totalAfterUSD)}* | *${formatBs(totalAfterBs)}*`;
+      ? `Anterior: ${formatUSD(result.totalCustomerDebtBeforeUSD)} / Resta: $0.00 (Al día)`
+      : `Anterior: ${formatUSD(result.totalCustomerDebtBeforeUSD)} / Resta: ${formatUSD(totalAfterUSD)} (${formatBs(totalAfterBs)})`;
 
-  const paymentAccountsBlock =
-    totalAfterUSD > 0.01
-      ? `\n\n📲 *Datos para sus próximos abonos:*\n🏦 *Banco:* ${settings.bankDetails.pagoMovilBank || '0134 - Banesco'}\n📱 *Pago Móvil:* ${settings.bankDetails.pagoMovilPhone || '0412-2242450'}\n🆔 *C.I. / RIF:* ${settings.bankDetails.pagoMovilId || 'V-19996141'}`
-      : '';
+  const lines = [
+    `*SMCC · Abono General*`,
+    `Cliente: ${result.customerName} · Fecha: ${dateStr}`,
+    `Abono: ${paidTodayDisplay} · ${result.paymentMethod}${result.reference ? ` · Ref: ${result.reference}` : ''}`,
+    ...(result.notes ? [`Nota: ${result.notes}`] : []),
+    ...breakdownLines,
+    balanceLine,
+    `Tasa BCV: ${rate.toFixed(2)}`,
+    ...(totalAfterUSD > 0.01
+      ? [
+          `Pago Móvil: ${settings.bankDetails.pagoMovilBank || '0134 - Banesco'} · ${settings.bankDetails.pagoMovilPhone || '0412-2242450'} · ${settings.bankDetails.pagoMovilId || 'V-19996141'}`,
+        ]
+      : []),
+  ];
 
-  const message = `✅ *COMPROBANTE DE ABONO GENERAL* - *${businessName}*
-───────────────────────
-Hola estimado(a) *${result.customerName}*, hemos registrado exitosamente su abono general y lo descontamos en orden desde sus facturas más antiguas:
-
-📅 *Fecha del Abono:* ${dateStr}
-💵 *MONTO ABONADO:* ${paidTodayDisplay}
-💳 *Método:* ${result.paymentMethod}
-${result.reference ? `🔖 *Referencia:* ${result.reference}\n` : ''}${result.notes ? `📝 *Nota:* ${result.notes}\n` : ''}───────────────────────
-📋 *DETALLE DE DESCUENTO POR ANTIGÜEDAD:*
-${breakdownLines}
-───────────────────────
-📊 *Deuda anterior:* ${formatUSD(result.totalCustomerDebtBeforeUSD)}
-${balanceLine}
-_(Tasa Oficial BCV de la fecha del abono: Bs. ${rate.toFixed(2)})_${paymentAccountsBlock}
-
-───────────────────────
-🔥🛵 *¡ENTRA EN NUESTRA TIENDA ONLINE PARA MÁS REPUESTOS Y OFERTAS!*
-👉 *${appOrigin}/* 👈
-
-¡Muchas gracias por su pago y confianza! 🔧`;
-
+  const message = lines.join('\n');
   const url = buildWhatsAppSendUrl(result.customerPhone, message);
   return { message, url };
 }
@@ -769,44 +701,31 @@ export function buildCustomerAccountStatementWhatsAppMessage(
   settings: BusinessSettings
 ): { message: string; url: string } {
   const rate = settings.bcvRate;
-  const businessName = (settings.commercialName || settings.name || 'MotoCristoc').toUpperCase();
 
   const totalDebtUSD = pendingSales.reduce((sum, s) => {
     return sum + Math.max(0, s.total - (s.creditPaidAmount || 0));
   }, 0);
   const totalDebtBs = totalDebtUSD * rate;
 
-  const invoicesList = pendingSales
-    .map((s) => {
-      const pendingThis = Math.max(0, s.total - (s.creditPaidAmount || 0));
-      const label = s.paymentType === 'APARTADO' ? 'Apartado' : 'Factura';
-      return `▪ *${label} #${s.invoiceNumber}* (${s.paymentType === 'APARTADO' ? 'Retiro límite' : 'Vence'}: ${s.creditDueDate || 'Pendiente'})\n  Saldo: *${formatUSD(pendingThis)}* (${formatBs(pendingThis * rate)})`;
-    })
-    .join('\n\n');
+  const invoiceLines = pendingSales.map((s) => {
+    const pendingThis = Math.max(0, s.total - (s.creditPaidAmount || 0));
+    const label = s.paymentType === 'APARTADO' ? 'Apartado' : 'Factura';
+    return `• ${label} #${s.invoiceNumber} (${s.creditDueDate || 'S/F'}): ${formatUSD(pendingThis)} (${formatBs(pendingThis * rate)})`;
+  });
 
   const appOrigin = getPublicAppOrigin();
   const qrImageLink = `${appOrigin}${settings.bankDetails.pagoMovilQrUrl || '/assets/pagomovil_qr.jpeg'}`;
 
-  const message = `📋 *ESTADO DE CUENTA DE CRÉDITO* - *${businessName}*
-Estimado(a) *${customerName}*, le enviamos el resumen consolidado de sus cuentas pendientes:
-
-📑 *Facturas por Cobrar (${pendingSales.length}):*
-${invoicesList}
-
-───────────────────────
-🚨 *TOTAL GENERAL PENDIENTE: ${formatUSD(totalDebtUSD)}*
-🇻🇪 *TOTAL EN BOLÍVARES: ${formatBs(totalDebtBs)}*
-(Calculado a Tasa Oficial BCV: Bs. ${rate.toFixed(2)})
-───────────────────────
-
-📲 *Cuentas para su pago:*
-🏦 *Banco:* ${settings.bankDetails.pagoMovilBank || '0134 - Banesco'}
-📱 *Pago Móvil:* ${settings.bankDetails.pagoMovilPhone || '0412-2242450'}
-🆔 *C.I./RIF:* ${settings.bankDetails.pagoMovilId || 'V-19996141'}
-🏛️ *Transferencia:* ${settings.bankDetails.bankTransferAccount || '0134-0030-08-0301034334'} (${settings.bankDetails.bankTransferRif || settings.rif})
-${settings.bankDetails.binancePayId ? `🟡 *Binance Pay ID:* ${settings.bankDetails.binancePayId}\n` : ''}🖼️ *QR Pago Móvil:* ${qrImageLink}
-
-Agradecemos reportar su comprobante de pago por este medio. ¡Estamos a su entera orden!`;
+  const message = [
+    `*SMCC · Estado de Cuenta*`,
+    `Cliente: ${customerName}`,
+    ...invoiceLines,
+    `Total pendiente: ${formatUSD(totalDebtUSD)} (${formatBs(totalDebtBs)}) · BCV ${rate.toFixed(2)}`,
+    `Pago Móvil: ${settings.bankDetails.pagoMovilBank || '0134 - Banesco'} · ${settings.bankDetails.pagoMovilPhone || '0412-2242450'} · ${settings.bankDetails.pagoMovilId || 'V-19996141'}`,
+    `Transferencia: ${settings.bankDetails.bankTransferAccount || '0134-0030-08-0301034334'} (${settings.bankDetails.bankTransferRif || settings.rif})`,
+    ...(settings.bankDetails.binancePayId ? [`Binance Pay ID: ${settings.bankDetails.binancePayId}`] : []),
+    `QR: ${qrImageLink}`,
+  ].join('\n');
 
   const url = buildWhatsAppSendUrl(customerPhone, message);
 
@@ -1088,49 +1007,26 @@ export function buildOpenAccountWhatsAppMessage(
   settings: BusinessSettings
 ): { message: string; url: string } {
   const rate = settings.bcvRate || account.bcvRate;
-  const businessName = (settings.commercialName || settings.name || 'MotoCristoc').toUpperCase();
   const totalUSD = Math.round((account.subtotal || 0) * 100) / 100;
   const totalBs = Math.round(totalUSD * rate * 100) / 100;
 
   const itemsLines =
     account.items.length > 0
-      ? account.items
-          .map((item) => {
-            const timeLabel = item.addedAt
-              ? new Date(item.addedAt).toLocaleTimeString('es-VE', {
-                  hour: '2-digit',
-                  minute: '2-digit',
-                })
-              : '';
-            return `▪ ${item.quantity}x ${item.name} — *${formatUSD(item.total)}*${timeLabel ? ` _(${timeLabel})_` : ''}`;
-          })
-          .join('\n')
-      : '▪ Sin repuestos cargados todavía';
+      ? account.items.map((item) => `• ${item.quantity}x ${item.name}: ${formatUSD(item.total)}`)
+      : ['• Sin artículos'];
 
-  const workshopLine = account.workshopName ? `🔧 *Taller / Mecánico:* ${account.workshopName}\n` : '';
-  const motoLine = account.motorcycleInfo ? `🏍️ *Moto / Placa:* ${account.motorcycleInfo}\n` : '';
+  const lines = [
+    `*SMCC · Cuenta Abierta #${account.accountNumber}*`,
+    `Cliente: ${account.customerName}${account.customerDocument ? ` · ${account.customerDocument}` : ''}`,
+    ...(account.workshopName ? [`Taller: ${account.workshopName}`] : []),
+    ...(account.motorcycleInfo ? [`Moto: ${account.motorcycleInfo}`] : []),
+    ...itemsLines,
+    `Total: ${formatUSD(totalUSD)} (${formatBs(totalBs)}) · BCV ${rate.toFixed(2)}`,
+    `Pago Móvil: ${settings.bankDetails.pagoMovilBank || '0134 - Banesco'} · ${settings.bankDetails.pagoMovilPhone || '0412-2242450'} · ${settings.bankDetails.pagoMovilId || 'V-19996141'}`,
+    ...(settings.bankDetails.binancePayId ? [`Binance Pay ID: ${settings.bankDetails.binancePayId}`] : []),
+  ];
 
-  const message = `📋 *ESTADO DE CUENTA ABIERTA DEL DÍA* · *${businessName}*
-───────────────────────
-Hola *${account.customerName}*, te enviamos el resumen actualizado de los repuestos cargados a tu cuenta hoy:
-
-🔖 *Cuenta:* #${account.accountNumber}
-${account.customerDocument ? `🆔 *C.I./RIF:* ${account.customerDocument}\n` : ''}${workshopLine}${motoLine}
-🔩 *Repuestos Retirados (${account.items.length}):*
-${itemsLines}
-
-───────────────────────
-💵 *TOTAL ACUMULADO HOY:* *${formatUSD(totalUSD)}*
-🇻🇪 *Equivalente en Bolívares:* *${formatBs(totalBs)}* _(Tasa BCV: Bs. ${rate.toFixed(2)})_
-───────────────────────
-
-📲 *Datos para cancelar al finalizar el día:*
-🏦 *Banco:* ${settings.bankDetails.pagoMovilBank || '0134 - Banesco'}
-📱 *Pago Móvil:* ${settings.bankDetails.pagoMovilPhone || '0412-2242450'}
-🆔 *C.I. / RIF:* ${settings.bankDetails.pagoMovilId || 'V-19996141'}
-${settings.bankDetails.binancePayId ? `🟡 *Binance Pay ID:* ${settings.bankDetails.binancePayId}\n` : ''}
-¡Estamos a la orden para cualquier otro repuesto que necesite tu moto! 🛵🔧`;
-
+  const message = lines.join('\n');
   const url = buildWhatsAppSendUrl(account.customerPhone, message);
   return { message, url };
 }

@@ -215,16 +215,28 @@ export const AccountsReceivableView: React.FC = () => {
     }
   };
 
-  // Filter only pending active credit/apartado/mixto-con-crédito sales (excludes fully paid and voided/anuladas)
+  const warrantyOrderIds = useMemo(() => {
+    const ids = new Set<string>();
+    serviceOrders.forEach((o) => {
+      if (o?.isWarranty) ids.add(o.id);
+    });
+    return ids;
+  }, [serviceOrders]);
+
+  // Filter only pending active credit/apartado/mixto-con-crédito sales (excludes fully paid, voided/anuladas and warranty workshop orders)
   const allPendingSales = useMemo(() => {
     return sales.filter((s) => {
       if (!isSaleWithCredit(s)) return false;
       if (s.creditStatus === 'PAGADO') return false;
       if (s.creditStatus === 'ANULADO' || s.isVoided) return false;
+      if (s.serviceOrderId && warrantyOrderIds.has(s.serviceOrderId)) return false;
+      if (s.id.startsWith('sale-srv-') && warrantyOrderIds.has(s.id.slice('sale-srv-'.length))) {
+        return false;
+      }
       const pendingUSD = Math.max(0, s.total - (s.creditPaidAmount || 0));
       return pendingUSD > 0.01;
     });
-  }, [sales]);
+  }, [sales, warrantyOrderIds]);
 
   // All paid credit/apartado/mixto-con-crédito sales (history / audit)
   const allPaidCreditSales = useMemo(() => {
@@ -895,17 +907,17 @@ export const AccountsReceivableView: React.FC = () => {
     if (cr.pendingWorkshopDebts.length > 0) {
       const wsLines = cr.pendingWorkshopDebts.map(
         (w) =>
-          `• Orden ${w.order.orderNumber} (Cliente: ${w.order.customerName} · ${getPaymentConceptLabel(w.dc.paymentConcept)}): Pendiente ${formatUSD(w.dc.remainingDebtUSD)}`
+          `• ${w.order.orderNumber} (${w.order.customerName} · ${getPaymentConceptLabel(w.dc.paymentConcept)}): ${formatUSD(w.dc.remainingDebtUSD)}`
       );
       const wsSection = [
-        cr.pendingSales.length > 0 ? '' : `Hola *${cr.customerName}*, te compartimos tu estado de cuenta con *${settings.commercialName || settings.name || 'Servimotos Cristo Centro'}*:`,
-        '*Cobros de Taller Pendientes (Deuda USD):*',
+        ...(cr.pendingSales.length > 0
+          ? []
+          : [`*SMCC · Estado de Cuenta*`, `Cliente: ${cr.customerName}`]),
+        `Cobros de taller:`,
         ...wsLines,
-        `*Total Acumulado (incluyendo taller):* ${formatUSD(cr.totalDebtUSD)} (${formatBs(cr.totalDebtBs)})`,
-      ]
-        .filter((l) => l !== undefined)
-        .join('\n');
-      finalMessage = cr.pendingSales.length > 0 ? `${baseMessage}\n\n${wsSection}` : wsSection;
+        `Total acumulado: ${formatUSD(cr.totalDebtUSD)} (${formatBs(cr.totalDebtBs)})`,
+      ].join('\n');
+      finalMessage = cr.pendingSales.length > 0 ? `${baseMessage}\n${wsSection}` : wsSection;
     }
     const cleanPhone = (cr.customerPhone || '').replace(/\D/g, '');
     const waPhone = cleanPhone.startsWith('0') ? `58${cleanPhone.slice(1)}` : cleanPhone;

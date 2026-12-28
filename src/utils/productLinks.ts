@@ -147,15 +147,15 @@ export async function copyTextToClipboard(text: string): Promise<boolean> {
 export function buildProductWhatsAppShareUrl(
   product: Product,
   bcvRate: number,
-  commercialName: string,
+  _commercialName: string,
   storeOrigin?: string
 ): string {
   const link = buildProductShareUrl(product, storeOrigin);
   const priceUsd = formatUSD(product.salePrice);
   const priceBs = formatBs(product.salePrice * bcvRate);
   const compatLine = product.compatibility?.trim()
-    ? `\n🏍️ *Compatible con:* ${product.compatibility.trim()}`
+    ? `\nCompatibilidad: ${product.compatibility.trim()}`
     : '';
-  const text = `🔧 *${product.name}*${compatLine}\n💵 *Precio:* ${priceUsd} (${priceBs} a tasa BCV)\n🛒 *Ver fotos, detalles y comprar aquí:*\n${link}\n\n— *${commercialName}*`;
+  const text = `*SMCC · ${product.name}*${compatLine}\nPrecio: ${priceUsd} (${priceBs} BCV)\nLink: ${link}`;
   return `https://api.whatsapp.com/send?text=${encodeURIComponent(text)}`;
 }

@@ -59,26 +59,26 @@ export const OrdersView: React.FC = () => {
     let statusText = '';
     switch (order.status) {
       case 'PENDIENTE_PAGO':
-        statusText = 'hemos recibido tu orden y estamos a la espera de la confirmación del Pago Móvil o transferencia';
+        statusText = 'Pendiente de confirmación de pago';
         break;
       case 'CONFIRMADO':
       case 'EN_ALISTAMIENTO':
-        statusText = 'tu pago ha sido verificado y tus repuestos ya están en alistamiento y empaque';
+        statusText = 'Pago confirmado · En alistamiento';
         break;
       case 'LISTO_ENTREGA':
         if (order.deliveryType === 'ENVIO_NACIONAL') {
-          statusText = `tu encomienda ha sido alistada y entregada a la agencia ${order.shippingAgency || 'de encomienda'} para su traslado a ${order.customerCity || 'tu ciudad'}`;
+          statusText = `Despachado por ${order.shippingAgency || 'encomienda'} (${order.customerCity || 'destino'})`;
         } else if (order.deliveryType === 'DOMICILIO') {
-          statusText = 'tu pedido va en camino a tu dirección en Mérida con nuestro mensajero motorizado';
+          statusText = 'En camino (delivery local)';
         } else {
-          statusText = `tu pedido ya está listo para que lo retires en nuestra sede en ${settings.city}`;
+          statusText = `Listo para retiro (${settings.city})`;
         }
         break;
       case 'ENTREGADO':
-        statusText = 'tu pedido ha sido entregado exitosamente. ¡Gracias por confiar en Servimotos Venezuela!';
+        statusText = 'Entregado';
         break;
       case 'CANCELADO':
-        statusText = 'tu pedido ha sido cancelado y el stock se ha reintegrado al sistema';
+        statusText = 'Cancelado';
         break;
     }
 
@@ -91,15 +91,20 @@ export const OrdersView: React.FC = () => {
         order.shipmentTracking.trackingUrl,
         settings.shippingAgencyLinks
       );
-      trackingLines.push(`\n📦 *Seguimiento de Envío (${agencyLabel}):*`);
-      trackingLines.push(`• Estatus: *${trackStatusLabel}*`);
+      trackingLines.push(`Envío: ${agencyLabel} · ${trackStatusLabel}`);
       if (order.shipmentTracking.guideNumber) {
-        trackingLines.push(`• N° de Guía: *${order.shipmentTracking.guideNumber}*`);
+        trackingLines.push(`Guía: ${order.shipmentTracking.guideNumber}`);
       }
-      trackingLines.push(`• Portal de rastreo: ${portalUrl}`);
+      trackingLines.push(`Rastreo: ${portalUrl}`);
     }
 
-    const message = `Hola *${order.customerName}*, te informamos de *${settings.commercialName}* sobre tu pedido *#${order.orderCode}*:\n\nℹ️ ${statusText}.${trackingLines.length > 0 ? `\n${trackingLines.join('\n')}` : ''}\n\nTotal: ${formatUSD(order.total)} (${formatBs(totalBs)} a tasa BCV Bs. ${orderRate.toFixed(2)})\nSi tienes alguna duda escríbenos directamente por aquí. ¡Buenas rutas! 🏍️💨`;
+    const message = [
+      `*SMCC · Pedido #${order.orderCode}*`,
+      `Cliente: ${order.customerName}`,
+      `Estado: ${statusText}`,
+      ...trackingLines,
+      `Total: ${formatUSD(order.total)} (${formatBs(totalBs)}) · BCV ${orderRate.toFixed(2)}`,
+    ].join('\n');
     const url = `https://api.whatsapp.com/send?phone=${sanitizePhone(order.customerPhone)}&text=${encodeURIComponent(message)}`;
 
     setWhatsappModalData({

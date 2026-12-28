@@ -1283,47 +1283,41 @@ export const SeatCoverOrdersPanel: React.FC<SeatCoverOrdersPanelProps> = ({
     const stage = deriveSeatCoverStage(cp);
     const stageLabel =
       stage === 'ENTREGADO_AGENCIA'
-        ? `Entregado en agencia de envíos (${cp?.shippingAgency || 'Agencia'})`
+        ? `Entregado en agencia (${cp?.shippingAgency || 'Agencia'})`
         : stage === 'ENTREGADO_CLIENTE'
         ? 'Entregado'
         : stage === 'COSIDO'
-        ? 'Cosido y listo para despacho / retiro'
+        ? 'Listo (cosido)'
         : stage === 'CORTADO'
-        ? 'Cortado (pasando a costura)'
-        : 'Recibido en tapicería';
+        ? 'Cortado (pasa a costura)'
+        : 'Recibido';
 
-    const brandName = (settings.commercialName || settings.name || 'Servimotos Cristo Centro').trim();
     const lines = [
-      `*${brandName}*`,
-      `Forro de Asiento #${order.orderNumber}`,
-      ``,
-      `• Modelo: ${cp?.coverModel || order.motorcycle?.model || 'Forro de asiento'}${
+      `*SMCC · Forro de Asiento #${order.orderNumber}*`,
+      `Modelo: ${cp?.coverModel || order.motorcycle?.model || 'Forro de asiento'}${
         cp?.coverColorMaterial ? ` (${cp.coverColorMaterial})` : ''
       }`,
-      `• Progreso: ${stageLabel}`,
-      `• Cortado: ${cp?.isCut ? 'Sí' : 'Pendiente'}`,
-      `• Cosido: ${cp?.isSewn ? 'Sí' : 'Pendiente'}`,
+      `Estado: ${stageLabel}`,
+      `Cortado: ${cp?.isCut ? 'Sí' : 'Pendiente'} / Cosido: ${cp?.isSewn ? 'Sí' : 'Pendiente'}`,
     ];
 
     if (cp?.deliveryMode === 'ENVIO') {
       lines.push(
-        `• Agencia: ${cp?.isDeliveredToAgency ? `Entregado (${cp.shippingAgency || 'Agencia'})` : 'Pendiente'}`
+        `Agencia: ${cp?.isDeliveredToAgency ? `Entregado (${cp.shippingAgency || 'Agencia'})` : 'Pendiente'}`
       );
       if (cp?.shippingGuideNumber) {
-        lines.push(`• Guía: ${cp.shippingGuideNumber}`);
+        lines.push(`Guía: ${cp.shippingGuideNumber}`);
       }
       if (cp?.shippingTrackingUrl) {
         lines.push(
-          `• Rastreo: ${sanitizeShippingTrackingUrl(cp.shippingTrackingUrl, zoomDefaultUrl)}`
+          `Rastreo: ${sanitizeShippingTrackingUrl(cp.shippingTrackingUrl, zoomDefaultUrl)}`
         );
       }
     }
 
-    lines.push(``);
     if (order.customerDocument) {
-      lines.push(`Consulta tu progreso con tu cédula: ${order.customerDocument}`);
+      lines.push(`Consulta: CI ${order.customerDocument}`);
     }
-    lines.push(`Catálogo: https://www.motocristoc.com/`);
 
     const message = lines.join('\n');
     const url = `https://api.whatsapp.com/send?phone=${sanitizePhone(

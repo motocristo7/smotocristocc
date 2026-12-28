@@ -422,9 +422,9 @@ export const renderThermalLabelToCanvas = (
   ctx.textBaseline = 'alphabetic';
 
   // --- FILA SUPERIOR (encabezado: SKU | Fecha DD/MM/AA | Costo en clave) ---
-  const skuText = `SKU: ${(data.sku || 'S/C').trim().toUpperCase()}`;
+  const skuText = `SKU:${(data.sku || 'S/C').trim().toUpperCase()}`;
   const dateText = formatShortDateDDMMYY(data.invoiceDateYmd);
-  const costCodeText = `C: ${encodeCostToLetters(data.costUSD)}`;
+  const costCodeText = `C:${encodeCostToLetters(data.costUSD)}`;
   const headerSize = layout.headerSize;
   const headerBaselineY = padTop + Math.round(headerSize * 0.88);
 
@@ -462,7 +462,7 @@ export const renderThermalLabelToCanvas = (
   const priceNum = Number.isFinite(Number(data.salePriceRefUSD))
     ? Math.max(0, Number(data.salePriceRefUSD))
     : 0;
-  const priceText = `Ref: "${encodeCostToLetters(priceNum)}"`;
+  const priceText = `Ref:"${encodeCostToLetters(priceNum)}"`;
 
   // Medir primero el ancho del precio para dar el espacio justo a cada lado
   let activeRefSize = layout.footerRefSize;

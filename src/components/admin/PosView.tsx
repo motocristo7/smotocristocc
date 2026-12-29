@@ -53,6 +53,13 @@ import {
   generateUniqueRandomSku,
   normalizeSkuKey,
 } from '../../utils/skuValidation';
+import { safeSetStorageJson } from '../../utils/safeStorage';
+import {
+  getScopedDraftKey,
+  readPosQuickDraftSummary,
+  removeDraftKey,
+  formatDraftSavedAt,
+} from '../../utils/productDrafts';
 import {
   SeatCoverLaborSection,
   SeatCoverLaborDraft,
@@ -184,6 +191,7 @@ export const PosView: React.FC = () => {
     cancelOpenAccount,
     settleOpenAccount,
     fetchRecentSalesOnDemand,
+    currentUser,
   } = useApp();
 
   const [productSearch, setProductSearch] = useState('');
@@ -409,6 +417,69 @@ export const PosView: React.FC = () => {
   const [quickBarcode, setQuickBarcode] = useState('');
   const [quickSaveToCatalog, setQuickSaveToCatalog] = useState(true);
   const [quickFormError, setQuickFormError] = useState<string | null>(null);
+  const [quickDraftSavedAt, setQuickDraftSavedAt] = useState<string>('');
+  const [pendingQuickDraft, setPendingQuickDraft] = useState<{
+    quickName: string;
+    quickCategory: ProductCategory;
+    quickCategories: ProductCategory[];
+    quickPriceUSD: number | '';
+    quickCostUSD: number | '';
+    quickQuantityToSell: number;
+    quickStock: number | '';
+    quickBrand: string;
+    quickCompatibility: string;
+    quickLocation: string;
+    quickSku: string;
+    quickBarcode: string;
+    quickSaveToCatalog: boolean;
+    savedAt: string;
+  } | null>(null);
+  const [showQuickCloseConfirm, setShowQuickCloseConfirm] = useState(false);
+  const quickDraftSkipNextRef = useRef(false);
+  const quickDraftOwnedRef = useRef(false);
+  const posQuickDraftKey = useMemo(
+    () => getScopedDraftKey('draft_pos_quick_new_v1', currentUser?.id),
+    [currentUser?.id]
+  );
+  const posQuickDraftRef = useRef<{
+    isOpen: boolean;
+    key: string;
+    hasPending: boolean;
+    data: {
+      quickName: string;
+      quickCategory: ProductCategory;
+      quickCategories: ProductCategory[];
+      quickPriceUSD: number | '';
+      quickCostUSD: number | '';
+      quickQuantityToSell: number;
+      quickStock: number | '';
+      quickBrand: string;
+      quickCompatibility: string;
+      quickLocation: string;
+      quickSku: string;
+      quickBarcode: string;
+      quickSaveToCatalog: boolean;
+    };
+  }>({
+    isOpen: false,
+    key: posQuickDraftKey,
+    hasPending: false,
+    data: {
+      quickName: '',
+      quickCategory: 'Motor',
+      quickCategories: ['Motor'],
+      quickPriceUSD: '',
+      quickCostUSD: '',
+      quickQuantityToSell: 1,
+      quickStock: 1,
+      quickBrand: '',
+      quickCompatibility: '',
+      quickLocation: '',
+      quickSku: '',
+      quickBarcode: '',
+      quickSaveToCatalog: true,
+    },
+  });
 
   // Estado para edición rápida de repuesto (desde el carrito o catálogo en POS)
   const [editingProduct, setEditingProduct] = useState<Product | null>(null);
@@ -475,9 +546,139 @@ export const PosView: React.FC = () => {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [editingProduct, editSku, duplicateEditSkuProduct]);
 
+  const hasMeaningfulQuickDraft = (d: {
+    quickName: string;
+    quickPriceUSD: number | '';
+    quickCostUSD: number | '';
+    quickBrand: string;
+    quickCompatibility: string;
+    quickLocation: string;
+  }): boolean =>
+    Boolean(
+      d.quickName.trim() ||
+        d.quickBrand.trim() ||
+        d.quickCompatibility.trim() ||
+        d.quickLocation.trim() ||
+        Number(d.quickPriceUSD) > 0 ||
+        Number(d.quickCostUSD) > 0
+    );
+
+  posQuickDraftRef.current = {
+    isOpen: showQuickRegisterModal,
+    key: posQuickDraftKey,
+    hasPending: Boolean(pendingQuickDraft),
+    data: {
+      quickName,
+      quickCategory,
+      quickCategories,
+      quickPriceUSD,
+      quickCostUSD,
+      quickQuantityToSell,
+      quickStock,
+      quickBrand,
+      quickCompatibility,
+      quickLocation,
+      quickSku,
+      quickBarcode,
+      quickSaveToCatalog,
+    },
+  };
+
+  const flushQuickDraft = (updateNotice = false, forceSave = false): boolean => {
+    const snap = posQuickDraftRef.current;
+    if (!snap.isOpen) return false;
+    if (!forceSave && (quickDraftSkipNextRef.current || snap.hasPending)) return false;
+    if (!hasMeaningfulQuickDraft(snap.data)) {
+      if (quickDraftOwnedRef.current && !forceSave) {
+        removeDraftKey(snap.key);
+        if (updateNotice) setQuickDraftSavedAt('');
+      }
+      return false;
+    }
+    const savedAt = new Date().toISOString();
+    const ok = safeSetStorageJson(snap.key, { ...snap.data, savedAt });
+    if (ok) {
+      quickDraftOwnedRef.current = true;
+      if (updateNotice) setQuickDraftSavedAt(savedAt);
+    }
+    return ok;
+  };
+
+  useEffect(() => {
+    if (!showQuickRegisterModal) return;
+    if (quickDraftSkipNextRef.current) {
+      quickDraftSkipNextRef.current = false;
+      return;
+    }
+    if (pendingQuickDraft) return;
+    const timer = window.setTimeout(() => {
+      flushQuickDraft(true);
+    }, 500);
+    return () => window.clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [
+    showQuickRegisterModal,
+    pendingQuickDraft,
+    quickName,
+    quickCategory,
+    quickCategories,
+    quickPriceUSD,
+    quickCostUSD,
+    quickQuantityToSell,
+    quickStock,
+    quickBrand,
+    quickCompatibility,
+    quickLocation,
+    quickSku,
+    quickBarcode,
+    quickSaveToCatalog,
+  ]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const onBeforeUnload = (e: BeforeUnloadEvent) => {
+      const snap = posQuickDraftRef.current;
+      flushQuickDraft(false);
+      if (snap.isOpen && !snap.hasPending && hasMeaningfulQuickDraft(snap.data)) {
+        e.preventDefault();
+        e.returnValue = '';
+      }
+    };
+    const onVisibility = () => {
+      if (document.visibilityState === 'hidden') flushQuickDraft(false);
+    };
+    const onPageHide = () => flushQuickDraft(false);
+    window.addEventListener('beforeunload', onBeforeUnload);
+    window.addEventListener('pagehide', onPageHide);
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      window.removeEventListener('beforeunload', onBeforeUnload);
+      window.removeEventListener('pagehide', onPageHide);
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const readStoredQuickDraft = () => {
+    if (typeof window === 'undefined') return null;
+    try {
+      if (!readPosQuickDraftSummary(posQuickDraftKey)) return null;
+      const raw = window.localStorage.getItem(posQuickDraftKey);
+      if (!raw) return null;
+      return JSON.parse(raw) as NonNullable<typeof pendingQuickDraft>;
+    } catch {
+      return null;
+    }
+  };
+
   const handleOpenQuickRegister = (initialName: string = '') => {
     const generatedSku = generateUniqueRandomSku(products, 'REP');
     const defaultCat = productCategories[0] || 'Accesorios';
+    quickDraftSkipNextRef.current = true;
+    quickDraftOwnedRef.current = false;
+    setQuickDraftSavedAt('');
+    setShowQuickCloseConfirm(false);
+    setPendingQuickDraft(readStoredQuickDraft());
     setQuickName(initialName || productSearch || '');
     setQuickCategory(defaultCat);
     setQuickCategories([defaultCat]);
@@ -495,6 +696,30 @@ export const PosView: React.FC = () => {
     setQuickSaveToCatalog(true);
     setQuickFormError(null);
     setShowQuickRegisterModal(true);
+  };
+
+  const handleManualSaveQuickDraft = () => {
+    if (!hasMeaningfulQuickDraft(posQuickDraftRef.current.data)) {
+      showToast('Escribe al menos un campo antes de guardar borrador.', 'info');
+      return;
+    }
+    quickDraftSkipNextRef.current = false;
+    if (flushQuickDraft(true, true)) {
+      setPendingQuickDraft(null);
+      showToast('✓ Borrador guardado localmente (no se agregó al inventario ni al ticket).');
+    } else {
+      showToast('⚠️ No se pudo guardar el borrador en este navegador.', 'error');
+    }
+  };
+
+  const handleAttemptCloseQuickModal = () => {
+    if (!pendingQuickDraft && hasMeaningfulQuickDraft(posQuickDraftRef.current.data)) {
+      flushQuickDraft(true, true);
+      setShowQuickCloseConfirm(true);
+      return;
+    }
+    setShowQuickCloseConfirm(false);
+    setShowQuickRegisterModal(false);
   };
 
   const handleCreateQuickCategory = () => {
@@ -641,6 +866,12 @@ export const PosView: React.FC = () => {
       return [...prev, { product: targetProduct, quantity: qtyToSell, customPrice: priceNum }];
     });
 
+    removeDraftKey(posQuickDraftKey);
+    quickDraftOwnedRef.current = false;
+    quickDraftSkipNextRef.current = true;
+    setQuickDraftSavedAt('');
+    setPendingQuickDraft(null);
+    setShowQuickCloseConfirm(false);
     setShowQuickRegisterModal(false);
   };
 
@@ -6164,7 +6395,7 @@ export const PosView: React.FC = () => {
               </div>
               <button
                 type="button"
-                onClick={() => setShowQuickRegisterModal(false)}
+                onClick={handleAttemptCloseQuickModal}
                 className="p-1 rounded-lg text-white/80 hover:text-white hover:bg-white/10 cursor-pointer"
               >
                 <X className="w-5 h-5" />
@@ -6173,6 +6404,61 @@ export const PosView: React.FC = () => {
 
             {/* Modal Form */}
             <form onSubmit={handleSaveQuickProduct} className="p-5 space-y-4">
+              {pendingQuickDraft && (
+                <div className="p-3 bg-amber-50 border border-amber-300 text-slate-900 rounded-xl text-[11px] flex flex-wrap items-center justify-between gap-2">
+                  <span>
+                    Tienes un borrador sin terminar
+                    {pendingQuickDraft.quickName ? ` ("${pendingQuickDraft.quickName}")` : ''}
+                    {pendingQuickDraft.savedAt ? ` · ${formatDraftSavedAt(pendingQuickDraft.savedAt)}` : ''}.
+                  </span>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        quickDraftSkipNextRef.current = true;
+                        setQuickName(pendingQuickDraft.quickName || '');
+                        setQuickCategory(pendingQuickDraft.quickCategory || productCategories[0] || 'Accesorios');
+                        setQuickCategories(
+                          Array.isArray(pendingQuickDraft.quickCategories) && pendingQuickDraft.quickCategories.length > 0
+                            ? pendingQuickDraft.quickCategories
+                            : [pendingQuickDraft.quickCategory || productCategories[0] || 'Accesorios']
+                        );
+                        setQuickPriceUSD(pendingQuickDraft.quickPriceUSD ?? '');
+                        setQuickCostUSD(pendingQuickDraft.quickCostUSD ?? '');
+                        setQuickQuantityToSell(pendingQuickDraft.quickQuantityToSell || 1);
+                        setQuickStock(pendingQuickDraft.quickStock ?? 1);
+                        setQuickBrand(pendingQuickDraft.quickBrand || '');
+                        setQuickCompatibility(pendingQuickDraft.quickCompatibility || '');
+                        setQuickLocation(pendingQuickDraft.quickLocation || '');
+                        setQuickSku(pendingQuickDraft.quickSku || '');
+                        setQuickBarcode(pendingQuickDraft.quickBarcode || '');
+                        setQuickSaveToCatalog(pendingQuickDraft.quickSaveToCatalog !== false);
+                        setQuickDraftSavedAt(pendingQuickDraft.savedAt || '');
+                        quickDraftOwnedRef.current = true;
+                        setPendingQuickDraft(null);
+                      }}
+                      className="px-2.5 py-1 rounded-lg bg-slate-900 text-white hover:bg-slate-800 font-bold cursor-pointer"
+                    >
+                      Restaurar borrador
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        removeDraftKey(posQuickDraftKey);
+                        setPendingQuickDraft(null);
+                      }}
+                      className="px-2.5 py-1 rounded-lg border border-slate-300 bg-white text-slate-700 hover:bg-slate-100 font-semibold cursor-pointer"
+                    >
+                      Descartar
+                    </button>
+                  </div>
+                </div>
+              )}
+              {!pendingQuickDraft && quickDraftSavedAt && (
+                <div className="px-3 py-1.5 bg-emerald-50 border border-emerald-200 text-emerald-900 rounded-lg text-[11px] font-semibold">
+                  Borrador autoguardado localmente ({formatDraftSavedAt(quickDraftSavedAt)}) · Sin publicar.
+                </div>
+              )}
               {quickFormError && (
                 <div className="p-3 bg-rose-50 border border-rose-200 text-rose-700 rounded-xl flex items-start gap-2 text-xs">
                   <AlertCircle className="w-4 h-4 shrink-0 text-rose-500 mt-0.5" />
@@ -6467,13 +6753,22 @@ export const PosView: React.FC = () => {
               </div>
 
               {/* Modal Actions */}
-              <div className="pt-2 flex items-center justify-end gap-2 border-t border-slate-200">
+              <div className="pt-2 flex flex-wrap items-center justify-end gap-2 border-t border-slate-200">
                 <button
                   type="button"
-                  onClick={() => setShowQuickRegisterModal(false)}
+                  onClick={handleAttemptCloseQuickModal}
                   className="px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-100 rounded-lg cursor-pointer"
                 >
                   Cancelar
+                </button>
+                <button
+                  type="button"
+                  onClick={handleManualSaveQuickDraft}
+                  className="px-3.5 py-2 text-xs font-bold rounded-lg border border-amber-300 bg-amber-50 hover:bg-amber-100 text-amber-900 inline-flex items-center gap-1.5 cursor-pointer"
+                  title="Guarda el avance localmente sin agregarlo al inventario ni al ticket"
+                >
+                  <Save className="w-3.5 h-3.5 text-amber-700 shrink-0" />
+                  <span>Guardar borrador</span>
                 </button>
                 <button
                   type="submit"
@@ -6495,6 +6790,59 @@ export const PosView: React.FC = () => {
               </div>
             </form>
           </div>
+          {showQuickCloseConfirm && (
+            <div className="fixed inset-0 z-[110] bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-4">
+              <div
+                role="dialog"
+                aria-modal="true"
+                className="bg-white rounded-2xl max-w-md w-full border border-slate-200 shadow-2xl overflow-hidden"
+              >
+                <div className="px-5 py-4 bg-slate-900 text-white flex items-center gap-2.5">
+                  <AlertCircle className="w-5 h-5 text-amber-400 shrink-0" />
+                  <h4 className="font-bold text-sm">Tienes cambios sin guardar</h4>
+                </div>
+                <div className="p-5 space-y-3 text-xs text-slate-700 leading-relaxed">
+                  <p>
+                    El repuesto aún no se agregó al inventario ni al ticket. Tu avance se guardó localmente como <strong>borrador</strong>.
+                  </p>
+                  <div className="flex flex-col gap-2 pt-2">
+                    <button
+                      type="button"
+                      onClick={() => setShowQuickCloseConfirm(false)}
+                      className="w-full py-2.5 px-4 rounded-xl bg-slate-900 hover:bg-slate-800 text-white font-bold cursor-pointer"
+                    >
+                      Seguir editando
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        flushQuickDraft(true, true);
+                        showToast('✓ Borrador conservado localmente.');
+                        setShowQuickCloseConfirm(false);
+                        setShowQuickRegisterModal(false);
+                      }}
+                      className="w-full py-2.5 px-4 rounded-xl bg-amber-50 hover:bg-amber-100 border border-amber-300 text-amber-950 font-bold cursor-pointer"
+                    >
+                      Guardar borrador y cerrar
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        removeDraftKey(posQuickDraftKey);
+                        quickDraftOwnedRef.current = false;
+                        setQuickDraftSavedAt('');
+                        setShowQuickCloseConfirm(false);
+                        setShowQuickRegisterModal(false);
+                      }}
+                      className="w-full py-2 px-4 rounded-xl border border-rose-200 text-rose-700 hover:bg-rose-50 font-semibold cursor-pointer"
+                    >
+                      Descartar borrador y cerrar
+                    </button>
+                  </div>
+                </div>
+              </div>
+            </div>
+          )}
         </div>
       )}
 

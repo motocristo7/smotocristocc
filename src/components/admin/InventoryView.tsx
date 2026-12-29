@@ -114,6 +114,13 @@ import {
   getVariantPricingAnalysis,
   getProductVariantPriceRange,
 } from '../../utils/productVariants';
+import {
+  getScopedDraftKey,
+  readInventoryDraftSummary,
+  removeDraftKey,
+  formatDraftSavedAt,
+  ProductDraftSummary,
+} from '../../utils/productDrafts';
 
 export const InventoryView: React.FC = () => {
   const {
@@ -139,6 +146,7 @@ export const InventoryView: React.FC = () => {
     setCurrentView,
     publicStoreUrl,
     purchaseOrders,
+    currentUser,
   } = useApp();
 
   const [searchTerm, setSearchTerm] = useState('');
@@ -149,9 +157,24 @@ export const InventoryView: React.FC = () => {
 
   // Modals state
   const [isAddModalOpen, setIsAddModalOpen] = useState(false);
+  const [autoRestoreDraftOnOpen, setAutoRestoreDraftOnOpen] = useState(false);
   const [isImportModalOpen, setIsImportModalOpen] = useState(false);
   const [editingProduct, setEditingProduct] = useState<Product | null>(null);
   const [labelProduct, setLabelProduct] = useState<Product | null>(null);
+
+  const inventoryDraftKey = useMemo(
+    () => getScopedDraftKey('draft_inventory_new_v1', currentUser?.id),
+    [currentUser?.id]
+  );
+  const [draftSummary, setDraftSummary] = useState<ProductDraftSummary | null>(() =>
+    readInventoryDraftSummary(getScopedDraftKey('draft_inventory_new_v1', currentUser?.id))
+  );
+  const refreshDraftSummary = () => {
+    setDraftSummary(readInventoryDraftSummary(inventoryDraftKey));
+  };
+  useEffect(() => {
+    setDraftSummary(readInventoryDraftSummary(inventoryDraftKey));
+  }, [inventoryDraftKey, isAddModalOpen]);
   const [productToDelete, setProductToDelete] = useState<Product | null>(null);
   const [selectedProductIds, setSelectedProductIds] = useState<string[]>([]);
   const [isBatchDeleteModalOpen, setIsBatchDeleteModalOpen] = useState(false);
@@ -704,6 +727,7 @@ export const InventoryView: React.FC = () => {
           <button
             onClick={() => {
               setEditingProduct(null);
+              setAutoRestoreDraftOnOpen(false);
               setIsAddModalOpen(true);
             }}
             className="px-3.5 py-2 bg-slate-900 hover:bg-slate-800 text-white font-semibold text-xs rounded-xl shadow-xs transition-colors flex items-center gap-1.5 cursor-pointer"
@@ -713,6 +737,56 @@ export const InventoryView: React.FC = () => {
           </button>
         </div>
       </div>
+
+      {/* Recovery banner for unfinished new-product draft */}
+      {!isAddModalOpen && !editingProduct && draftSummary && (
+        <div
+          role="alert"
+          className="p-3.5 rounded-xl border border-amber-300 bg-amber-50/90 text-slate-900 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-2xs"
+        >
+          <div className="space-y-0.5 text-xs">
+            <div className="font-bold flex items-center gap-1.5">
+              <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
+              <span>
+                Tienes un borrador de repuesto sin terminar
+                {draftSummary.name ? `: "${draftSummary.name}"` : ''}
+                {draftSummary.sku ? ` (SKU: ${draftSummary.sku})` : ''}
+                {draftSummary.variantCount > 0 ? ` · ${draftSummary.variantCount} variante(s)` : ''}
+              </span>
+            </div>
+            <p className="text-[11px] text-amber-900">
+              Guardado localmente{draftSummary.savedAt ? ` el ${formatDraftSavedAt(draftSummary.savedAt)}` : ''}. No está en el inventario ni visible en la tienda.
+              {draftSummary.strippedImagesCount > 0
+                ? ` Nota: ${draftSummary.strippedImagesCount} foto(s) local(es) deben volver a adjuntarse.`
+                : ''}
+            </p>
+          </div>
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => {
+                setEditingProduct(null);
+                setAutoRestoreDraftOnOpen(true);
+                setIsAddModalOpen(true);
+              }}
+              className="px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold cursor-pointer"
+            >
+              Restaurar borrador
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                removeDraftKey(inventoryDraftKey);
+                setDraftSummary(null);
+                showToast('✓ Borrador descartado.');
+              }}
+              className="px-3 py-1.5 rounded-lg border border-amber-300 bg-white hover:bg-amber-100 text-slate-700 text-xs font-semibold cursor-pointer"
+            >
+              Descartar
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* KPI Stats & Brecha Cambiaria BCV vs Binance (Admin Only) */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
@@ -1873,13 +1947,18 @@ export const InventoryView: React.FC = () => {
         isOpen={isAddModalOpen || Boolean(editingProduct)}
         onClose={() => {
           setIsAddModalOpen(false);
+          setAutoRestoreDraftOnOpen(false);
           setEditingProduct(null);
+          refreshDraftSummary();
         }}
         initialProduct={editingProduct}
         isEditing={Boolean(editingProduct)}
         excludeProductId={editingProduct?.id || null}
         sessionKey={editingProduct ? `edit-${editingProduct.id}` : 'new'}
         mode="inventory"
+        draftStorageKey={!editingProduct ? inventoryDraftKey : undefined}
+        autoRestoreDraftOnOpen={!editingProduct && autoRestoreDraftOnOpen}
+        onDraftChange={refreshDraftSummary}
         onSave={handleSaveProductFromModal}
         onToast={showToast}
         onCopyProductLink={handleCopyProductLink}

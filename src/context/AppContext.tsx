@@ -152,6 +152,7 @@ import {
   productHasVariants,
   syncProductPrimaryImagesFromVariants,
 } from '../utils/productVariants';
+import { findDuplicateSkuOwner } from '../utils/skuValidation';
 import { getPublicAppOrigin, PUBLIC_APP_ORIGIN } from '../utils/whatsapp';
 import { activeFirestoreConfig as firebaseConfig } from '../firebase';
 import {
@@ -8025,12 +8026,13 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
 
   // Inventory / Products actions
   const addProduct = (productData: Omit<Product, 'id'>): Product => {
-    const normalizedSku = (productData.sku || '').trim().toLowerCase();
-    const existingDup = normalizedSku
-      ? products.find((p) => (p.sku || '').trim().toLowerCase() === normalizedSku)
-      : undefined;
-    if (existingDup) {
-      return existingDup;
+    const skuOwner = findDuplicateSkuOwner(productsRef.current, productData.sku);
+    if (skuOwner?.productId) {
+      const existingDup = productsRef.current.find((p) => p.id === skuOwner.productId);
+      if (existingDup) {
+        console.warn(`SKU duplicado bloqueado en addProduct: "${productData.sku}" ya existe en "${existingDup.name}".`);
+        return existingDup;
+      }
     }
 
     let cleanImage = normalizeImageUrl(productData.imageUrl);
@@ -8080,7 +8082,7 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
       id: `prod-${Date.now()}`,
     };
     setProducts((prev) => {
-      if (normalizedSku && prev.some((p) => (p.sku || '').trim().toLowerCase() === normalizedSku)) {
+      if (findDuplicateSkuOwner(prev, productData.sku)) {
         return prev;
       }
       return [newProduct, ...prev];
@@ -8164,9 +8166,30 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
       resolvedCategories = getProductCategories(existing);
     }
 
+    let safeSku = existing.sku;
+    if (updates.sku !== undefined) {
+      const trimmedCandidate = updates.sku.trim();
+      if (trimmedCandidate) {
+        const dupOwner = findDuplicateSkuOwner(productsRef.current, trimmedCandidate, {
+          excludeProductId: id,
+        });
+        if (dupOwner) {
+          console.warn(
+            `SKU duplicado bloqueado en updateProduct: "${trimmedCandidate}" ya existe en "${dupOwner.name}".`
+          );
+          safeSku = existing.sku;
+        } else {
+          safeSku = trimmedCandidate;
+        }
+      } else {
+        safeSku = existing.sku;
+      }
+    }
+
     const updated: Product = {
       ...existing,
       ...updates,
+      sku: safeSku,
       category: resolvedCategories[0] || existing.category,
       categories: resolvedCategories,
       ...(updates.warehouseLocation !== undefined

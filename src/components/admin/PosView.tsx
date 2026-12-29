@@ -48,6 +48,12 @@ import {
   getProductVariantPriceRange,
 } from '../../utils/productVariants';
 import {
+  findDuplicateSkuOwner,
+  formatDuplicateSkuMessage,
+  generateUniqueRandomSku,
+  normalizeSkuKey,
+} from '../../utils/skuValidation';
+import {
   SeatCoverLaborSection,
   SeatCoverLaborDraft,
   EMPTY_SEAT_COVER_LABOR_DRAFT,
@@ -422,18 +428,12 @@ export const PosView: React.FC = () => {
   const [editFormError, setEditFormError] = useState<string | null>(null);
 
   const duplicateQuickSkuProduct = useMemo(() => {
-    const q = quickSku.trim().toLowerCase();
-    if (!q) return null;
-    return products.find((p) => (p.sku || '').trim().toLowerCase() === q) || null;
+    return findDuplicateSkuOwner(products, quickSku);
   }, [products, quickSku]);
 
   const duplicateEditSkuProduct = useMemo(() => {
-    const q = editSku.trim().toLowerCase();
-    if (!q || !editingProduct || productHasVariants(editingProduct)) return null;
-    return (
-      products.find((p) => p.id !== editingProduct.id && (p.sku || '').trim().toLowerCase() === q) ||
-      null
-    );
+    if (!editingProduct || productHasVariants(editingProduct)) return null;
+    return findDuplicateSkuOwner(products, editSku, { excludeProductId: editingProduct.id });
   }, [products, editSku, editingProduct]);
 
   // Toast de notificación y error de validación en POS
@@ -447,11 +447,36 @@ export const PosView: React.FC = () => {
     setTimeout(() => setPosToast(null), 4500);
   };
 
-  const handleOpenQuickRegister = (initialName: string = '') => {
-    let generatedSku = `REP-${Math.floor(1000 + Math.random() * 9000)}`;
-    while (products.some((p) => (p.sku || '').trim().toLowerCase() === generatedSku.toLowerCase())) {
-      generatedSku = `REP-${Math.floor(1000 + Math.random() * 9000)}`;
+  const lastAlertedQuickSkuRef = useRef<string>('');
+  useEffect(() => {
+    if (!showQuickRegisterModal || !duplicateQuickSkuProduct) {
+      lastAlertedQuickSkuRef.current = '';
+      return;
     }
+    const key = normalizeSkuKey(quickSku);
+    if (key && lastAlertedQuickSkuRef.current !== key) {
+      lastAlertedQuickSkuRef.current = key;
+      showToast(formatDuplicateSkuMessage(quickSku, duplicateQuickSkuProduct), 'error');
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [showQuickRegisterModal, quickSku, duplicateQuickSkuProduct]);
+
+  const lastAlertedEditSkuRef = useRef<string>('');
+  useEffect(() => {
+    if (!editingProduct || !duplicateEditSkuProduct) {
+      lastAlertedEditSkuRef.current = '';
+      return;
+    }
+    const key = `${editingProduct.id}:${normalizeSkuKey(editSku)}`;
+    if (lastAlertedEditSkuRef.current !== key) {
+      lastAlertedEditSkuRef.current = key;
+      showToast(formatDuplicateSkuMessage(editSku, duplicateEditSkuProduct), 'error');
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [editingProduct, editSku, duplicateEditSkuProduct]);
+
+  const handleOpenQuickRegister = (initialName: string = '') => {
+    const generatedSku = generateUniqueRandomSku(products, 'REP');
     const defaultCat = productCategories[0] || 'Accesorios';
     setQuickName(initialName || productSearch || '');
     setQuickCategory(defaultCat);
@@ -540,15 +565,13 @@ export const PosView: React.FC = () => {
 
     const qtyToSell = Math.max(1, Number(quickQuantityToSell) || 1);
     const initialStock = Math.max(qtyToSell, Number(quickStock || qtyToSell));
-    const finalSku = quickSku.trim() || `REP-${Math.floor(1000 + Math.random() * 9000)}`;
+    const finalSku = quickSku.trim() || generateUniqueRandomSku(products, 'REP');
 
-    const existingDup = products.find(
-      (p) => (p.sku || '').trim().toLowerCase() === finalSku.toLowerCase()
-    );
+    const existingDup = findDuplicateSkuOwner(products, finalSku);
     if (existingDup) {
-      setQuickFormError(
-        `⚠️ El código SKU "${finalSku}" ya está registrado en el inventario (${existingDup.name} • Stock: ${existingDup.stock}). No se permiten códigos repetidos.`
-      );
+      const msg = formatDuplicateSkuMessage(finalSku, existingDup);
+      setQuickFormError(msg);
+      showToast(msg, 'error');
       return;
     }
 
@@ -662,15 +685,13 @@ export const PosView: React.FC = () => {
     }
     const finalSku = hasVars ? editingProduct.sku : editSku.trim() || editingProduct.sku;
     if (!hasVars) {
-      const existingDup = products.find(
-        (p) =>
-          p.id !== editingProduct.id &&
-          (p.sku || '').trim().toLowerCase() === finalSku.toLowerCase()
-      );
+      const existingDup = findDuplicateSkuOwner(products, finalSku, {
+        excludeProductId: editingProduct.id,
+      });
       if (existingDup) {
-        setEditFormError(
-          `⚠️ El código SKU "${finalSku}" ya está registrado en otro repuesto (${existingDup.name}). No se permiten códigos repetidos.`
-        );
+        const msg = formatDuplicateSkuMessage(finalSku, existingDup);
+        setEditFormError(msg);
+        showToast(msg, 'error');
         return;
       }
     }
@@ -6108,9 +6129,10 @@ export const PosView: React.FC = () => {
       {/* Toast Notification */}
       {posToast && (
         <div
-          className={`fixed top-5 right-5 z-50 px-4 py-3 rounded-xl shadow-2xl border flex items-center gap-2.5 text-xs animate-in fade-in slide-in-from-top-2 ${
+          role={posToast.type === 'error' ? 'alert' : 'status'}
+          className={`fixed top-5 right-5 z-[120] max-w-md px-4 py-3 rounded-xl shadow-2xl border flex items-center gap-2.5 text-xs animate-in fade-in slide-in-from-top-2 ${
             posToast.type === 'error'
-              ? 'bg-rose-950 text-white border-rose-700'
+              ? 'bg-rose-950 text-white border-rose-500'
               : 'bg-slate-900 text-white border-slate-700'
           }`}
         >
@@ -6389,17 +6411,23 @@ export const PosView: React.FC = () => {
                       if (quickFormError) setQuickFormError(null);
                     }}
                     placeholder="Ej. REP-1024"
+                    aria-invalid={Boolean(duplicateQuickSkuProduct)}
                     className={`w-full text-xs p-2.5 rounded-lg border font-mono ${
                       duplicateQuickSkuProduct
-                        ? 'border-rose-400 bg-rose-50 text-rose-900 focus:outline-hidden focus:border-rose-500'
+                        ? 'border-2 border-rose-500 bg-rose-50 text-rose-950 focus:outline-hidden focus:ring-2 focus:ring-rose-300'
                         : 'border-slate-300 bg-slate-50'
                     }`}
                   />
                   {duplicateQuickSkuProduct && (
-                    <p className="text-[10px] text-rose-600 font-semibold mt-1 flex items-center gap-1">
-                      <AlertCircle className="w-3 h-3 shrink-0" />
-                      <span>Ya registrado: {duplicateQuickSkuProduct.name} (Stock: {duplicateQuickSkuProduct.stock})</span>
-                    </p>
+                    <div
+                      role="alert"
+                      className="mt-1.5 p-2 rounded-lg bg-rose-50 border border-rose-300 text-rose-800 text-[11px] font-semibold flex items-start gap-1.5 leading-snug"
+                    >
+                      <AlertCircle className="w-3.5 h-3.5 shrink-0 text-rose-600 mt-0.5" />
+                      <span>
+                        {formatDuplicateSkuMessage(quickSku, duplicateQuickSkuProduct)}
+                      </span>
+                    </div>
                   )}
                 </div>
               </div>
@@ -6449,7 +6477,17 @@ export const PosView: React.FC = () => {
                 </button>
                 <button
                   type="submit"
-                  className="px-5 py-2.5 bg-amber-600 hover:bg-amber-700 text-white font-bold text-xs rounded-lg shadow-sm flex items-center gap-1.5 cursor-pointer"
+                  disabled={Boolean(duplicateQuickSkuProduct)}
+                  title={
+                    duplicateQuickSkuProduct
+                      ? 'No puedes guardar un repuesto con un código SKU repetido.'
+                      : undefined
+                  }
+                  className={`px-5 py-2.5 font-bold text-xs rounded-lg shadow-sm flex items-center gap-1.5 ${
+                    duplicateQuickSkuProduct
+                      ? 'bg-slate-300 text-slate-500 cursor-not-allowed'
+                      : 'bg-amber-600 hover:bg-amber-700 text-white cursor-pointer'
+                  }`}
                 >
                   <CheckCircle2 className="w-4 h-4" />
                   <span>Registrar e Ingresar al Ticket</span>
@@ -6720,17 +6758,23 @@ export const PosView: React.FC = () => {
                         setEditSku(e.target.value);
                         if (editFormError) setEditFormError(null);
                       }}
+                      aria-invalid={Boolean(duplicateEditSkuProduct)}
                       className={`w-full text-xs p-2.5 rounded-lg border font-mono ${
                         duplicateEditSkuProduct
-                          ? 'border-rose-400 bg-rose-50 text-rose-900 focus:outline-hidden focus:border-rose-500'
+                          ? 'border-2 border-rose-500 bg-rose-50 text-rose-950 focus:outline-hidden focus:ring-2 focus:ring-rose-300'
                           : 'border-slate-300 bg-slate-50'
                       }`}
                     />
                     {duplicateEditSkuProduct && (
-                      <p className="text-[10px] text-rose-600 font-semibold mt-1 flex items-center gap-1">
-                        <AlertCircle className="w-3 h-3 shrink-0" />
-                        <span>Ya registrado: {duplicateEditSkuProduct.name}</span>
-                      </p>
+                      <div
+                        role="alert"
+                        className="mt-1.5 p-2 rounded-lg bg-rose-50 border border-rose-300 text-rose-800 text-[11px] font-semibold flex items-start gap-1.5 leading-snug"
+                      >
+                        <AlertCircle className="w-3.5 h-3.5 shrink-0 text-rose-600 mt-0.5" />
+                        <span>
+                          {formatDuplicateSkuMessage(editSku, duplicateEditSkuProduct)}
+                        </span>
+                      </div>
                     )}
                   </div>
                 </div>
@@ -6775,7 +6819,17 @@ export const PosView: React.FC = () => {
                 </button>
                 <button
                   type="submit"
-                  className="px-5 py-2.5 bg-slate-900 hover:bg-slate-800 text-white font-bold text-xs rounded-lg shadow-sm flex items-center gap-1.5 cursor-pointer"
+                  disabled={Boolean(duplicateEditSkuProduct)}
+                  title={
+                    duplicateEditSkuProduct
+                      ? 'No puedes guardar cambios con un código SKU repetido.'
+                      : undefined
+                  }
+                  className={`px-5 py-2.5 font-bold text-xs rounded-lg shadow-sm flex items-center gap-1.5 ${
+                    duplicateEditSkuProduct
+                      ? 'bg-slate-300 text-slate-500 cursor-not-allowed'
+                      : 'bg-slate-900 hover:bg-slate-800 text-white cursor-pointer'
+                  }`}
                 >
                   <Save className="w-4 h-4 text-amber-400" />
                   <span>Guardar Cambios</span>

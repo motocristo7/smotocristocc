@@ -97,6 +97,12 @@ import {
   getVariantOrderedImages,
   formatProductVariantLabel,
 } from '../../utils/productVariants';
+import {
+  findDuplicateSkuOwner,
+  formatDuplicateSkuMessage,
+  normalizeSkuKey,
+  DuplicateSkuOwner,
+} from '../../utils/skuValidation';
 import { safeSetStorageJson } from '../../utils/safeStorage';
 import {
   generateShortSku,
@@ -1364,25 +1370,12 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
     }
   };
 
-  const findExternalSkuOwner = (cleanLower: string): { name: string; stock?: number; inOrder?: boolean } | null => {
+  const findExternalSkuOwner = (cleanLower: string): DuplicateSkuOwner | null => {
     if (!cleanLower) return null;
-    const otherProd = products.find((p) => {
-      if (effectiveExcludeId && p.id === effectiveExcludeId) return false;
-      if (!productHasVariants(p) && (p.sku || '').trim().toLowerCase() === cleanLower) {
-        return true;
-      }
-      if (productHasVariants(p)) {
-        return p.variants!.some((v) => (v.sku || '').trim().toLowerCase() === cleanLower);
-      }
-      return false;
+    return findDuplicateSkuOwner(products, cleanLower, {
+      excludeProductId: effectiveExcludeId,
+      extraReservedSkus,
     });
-    if (otherProd) return { name: otherProd.name, stock: otherProd.stock };
-
-    const reserved = extraReservedSkus.find(
-      (r) => (r.sku || '').trim().toLowerCase() === cleanLower
-    );
-    if (reserved) return { name: reserved.name, inOrder: true };
-    return null;
   };
 
   const findExternalBarcodeOwner = (cleanLower: string): { name: string; inOrder?: boolean } | null => {
@@ -1425,7 +1418,11 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
 
     const owner = findExternalSkuOwner(clean);
     if (owner) {
-      return owner.inOrder ? `Ya usado en esta orden: ${owner.name}` : `Ya usado en: ${owner.name}`;
+      if (owner.inOrder) return `Ya usado en esta orden: ${owner.name}`;
+      if (owner.isVariant) {
+        return `Ya usado en variante${owner.variantLabel ? ` (${owner.variantLabel})` : ''} de: ${owner.name}`;
+      }
+      return `Ya usado en: ${owner.name}`;
     }
     return null;
   };
@@ -1454,12 +1451,61 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
     return null;
   };
 
-  const normalizedFormSku = formData.sku.trim().toLowerCase();
+  const normalizedFormSku = normalizeSkuKey(formData.sku);
   const duplicateSkuProduct = useMemo(() => {
     if (!normalizedFormSku || formData.hasVariants) return null;
     return findExternalSkuOwner(normalizedFormSku);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [products, extraReservedSkus, normalizedFormSku, effectiveExcludeId, formData.hasVariants]);
+
+  const activeVariantSkuConflict = useMemo(() => {
+    if (!formData.hasVariants) return null;
+    for (let idx = 0; idx < formData.variants.length; idx++) {
+      const variant = formData.variants[idx];
+      const vSku = (variant.sku || '').trim();
+      if (!vSku) continue;
+      const conflict = findVariantSkuConflict(vSku, variant.id, idx);
+      if (conflict) {
+        return { sku: vSku, message: conflict, index: idx };
+      }
+    }
+    return null;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [products, extraReservedSkus, effectiveExcludeId, formData.hasVariants, formData.variants]);
+
+  const hasAnySkuConflict = formData.hasVariants
+    ? Boolean(activeVariantSkuConflict)
+    : Boolean(duplicateSkuProduct);
+
+  const duplicateSkuAlertText = useMemo(() => {
+    if (!formData.hasVariants && duplicateSkuProduct) {
+      return formatDuplicateSkuMessage(formData.sku, duplicateSkuProduct, false);
+    }
+    if (formData.hasVariants && activeVariantSkuConflict) {
+      return `⚠️ SKU de variante "${activeVariantSkuConflict.sku}" duplicado: ${activeVariantSkuConflict.message}. No se permiten códigos repetidos.`;
+    }
+    return null;
+  }, [formData.hasVariants, formData.sku, duplicateSkuProduct, activeVariantSkuConflict]);
+
+  const lastAlertedSkuKeyRef = useRef<string>('');
+  useEffect(() => {
+    if (!isOpen) {
+      lastAlertedSkuKeyRef.current = '';
+      return;
+    }
+    if (!duplicateSkuAlertText) {
+      lastAlertedSkuKeyRef.current = '';
+      return;
+    }
+    const alertKey = formData.hasVariants
+      ? `var:${activeVariantSkuConflict?.index}:${normalizeSkuKey(activeVariantSkuConflict?.sku)}`
+      : `main:${normalizedFormSku}`;
+    if (lastAlertedSkuKeyRef.current !== alertKey) {
+      lastAlertedSkuKeyRef.current = alertKey;
+      showToast?.(duplicateSkuAlertText);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isOpen, duplicateSkuAlertText, formData.hasVariants, normalizedFormSku, activeVariantSkuConflict?.sku, activeVariantSkuConflict?.index]);
 
   const collectUsedSkus = (excludeVariantIndex?: number): Set<string> => {
     const used = new Set<string>();
@@ -1736,13 +1782,11 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
         setValidationError('Por favor ingresa nombre y código SKU del repuesto.');
         return;
       }
-      const existingDup = findExternalSkuOwner(trimmedSku.toLowerCase());
+      const existingDup = findExternalSkuOwner(normalizeSkuKey(trimmedSku));
       if (existingDup) {
-        setValidationError(
-          existingDup.inOrder
-            ? `⚠️ El código SKU "${trimmedSku}" ya está en otro repuesto de esta misma orden (${existingDup.name}). No se permiten códigos repetidos.`
-            : `⚠️ El código SKU "${trimmedSku}" ya está registrado en el inventario (${existingDup.name} • Stock: ${existingDup.stock ?? 0}). No se permiten códigos repetidos.`
-        );
+        const msg = formatDuplicateSkuMessage(trimmedSku, existingDup, false);
+        setValidationError(msg);
+        showToast?.(msg);
         return;
       }
       if (isPurchaseOrder && !(Number(formData.salePrice) > 0)) {
@@ -1794,11 +1838,9 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
 
         const existingOther = findExternalSkuOwner(vSkuLower);
         if (existingOther) {
-          setValidationError(
-            existingOther.inOrder
-              ? `⚠️ El SKU de variante "${variant.sku}" ya está en otro repuesto de esta misma orden (${existingOther.name}). No se permiten SKUs repetidos.`
-              : `⚠️ El SKU de variante "${variant.sku}" ya está registrado en el inventario (${existingOther.name}). No se permiten SKUs repetidos.`
-          );
+          const msg = formatDuplicateSkuMessage(variant.sku || '', existingOther, true);
+          setValidationError(msg);
+          showToast?.(msg);
           return;
         }
       }
@@ -2183,6 +2225,15 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
                     <span>{formError}</span>
                   </div>
                 )}
+                {duplicateSkuAlertText && (
+                  <div
+                    role="alert"
+                    className="sticky top-0 z-30 mb-4 p-3 bg-rose-600 text-white border border-rose-700 rounded-xl shadow-lg flex items-center gap-2.5 text-xs font-bold"
+                  >
+                    <AlertTriangle className="w-4 h-4 shrink-0 text-amber-200" />
+                    <span>{duplicateSkuAlertText}</span>
+                  </div>
+                )}
 
                 {/* Paso 1: Definir si el artículo usa variantes (condiciona SKU, precios y stock) */}
                 <div
@@ -2316,9 +2367,10 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
                           if (formError) setFormError(null);
                         }}
                         placeholder="Ej. KE482"
+                        aria-invalid={Boolean(duplicateSkuProduct)}
                         className={`w-full p-2.5 ${formData.sku.trim() ? 'pr-9' : ''} rounded-lg border font-mono ${
                           duplicateSkuProduct
-                            ? 'border-rose-400 bg-rose-50 text-rose-900 focus:outline-hidden focus:border-rose-500'
+                            ? 'border-2 border-rose-500 bg-rose-50 text-rose-950 focus:outline-hidden focus:ring-2 focus:ring-rose-300'
                             : 'border-slate-200 bg-slate-50'
                         }`}
                       />
@@ -2338,10 +2390,15 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
                       )}
                     </div>
                     {duplicateSkuProduct && (
-                      <p className="text-[10px] text-rose-600 font-semibold mt-1 flex items-center gap-1">
-                        <AlertTriangle className="w-3 h-3 shrink-0" />
-                        <span>Ya registrado: {duplicateSkuProduct.name}</span>
-                      </p>
+                      <div
+                        role="alert"
+                        className="mt-1.5 p-2 rounded-lg bg-rose-50 border border-rose-300 text-rose-800 text-[11px] font-semibold flex items-start gap-1.5 leading-snug"
+                      >
+                        <AlertTriangle className="w-3.5 h-3.5 shrink-0 text-rose-600 mt-0.5" />
+                        <span>
+                          {formatDuplicateSkuMessage(formData.sku, duplicateSkuProduct, false)}
+                        </span>
+                      </div>
                     )}
                   </div>
                 )}
@@ -4552,9 +4609,13 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
                                       )}
                                     </div>
                                     {skuConflict && (
-                                      <p className="text-[10px] text-rose-600 font-semibold mt-0.5 leading-tight">
-                                        {skuConflict}
-                                      </p>
+                                      <div
+                                        role="alert"
+                                        className="mt-1 px-2 py-1 rounded-md bg-rose-50 border border-rose-300 text-[10px] text-rose-800 font-semibold leading-tight flex items-start gap-1"
+                                      >
+                                        <AlertTriangle className="w-3 h-3 shrink-0 text-rose-600 mt-0.5" />
+                                        <span>SKU repetido: {skuConflict}. No se puede guardar.</span>
+                                      </div>
                                     )}
                                   </div>
 
@@ -5865,7 +5926,16 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
                     )}
                   </span>
                 </div>
-                <div className="flex items-center gap-2.5 ml-auto">
+                <div className="flex flex-wrap items-center gap-2.5 ml-auto">
+                  {hasAnySkuConflict && (
+                    <span
+                      role="alert"
+                      className="inline-flex items-center gap-1 text-[11px] font-bold text-rose-700 bg-rose-50 border border-rose-300 px-2.5 py-1.5 rounded-lg"
+                    >
+                      <AlertTriangle className="w-3.5 h-3.5 shrink-0 text-rose-600" />
+                      <span>Código SKU duplicado — corrígelo para guardar</span>
+                    </span>
+                  )}
                   <button
                     type="button"
                     onClick={handleCloseModal}
@@ -5875,7 +5945,17 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
                   </button>
                   <button
                     type="submit"
-                    className="px-5 py-2.5 bg-slate-900 hover:bg-slate-800 text-white font-bold rounded-lg shadow-xs transition-colors cursor-pointer"
+                    disabled={hasAnySkuConflict}
+                    title={
+                      hasAnySkuConflict
+                        ? 'No puedes guardar mientras exista un código SKU repetido.'
+                        : undefined
+                    }
+                    className={`px-5 py-2.5 font-bold rounded-lg shadow-xs transition-colors ${
+                      hasAnySkuConflict
+                        ? 'bg-slate-300 text-slate-500 cursor-not-allowed'
+                        : 'bg-slate-900 hover:bg-slate-800 text-white cursor-pointer'
+                    }`}
                   >
                     {isPurchaseOrder
                       ? isEditing

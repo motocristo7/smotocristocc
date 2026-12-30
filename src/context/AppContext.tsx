@@ -546,6 +546,25 @@ interface AppContextType {
     paymentRecord: CreditPaymentRecord;
     totalCustomerDebtAfterUSD: number;
   } | null;
+  updateCreditPayment: (
+    saleId: string,
+    paymentId: string,
+    updates: {
+      amountUSD: number;
+      amountBs?: number;
+      currencyMode?: PaymentCurrencyMode;
+      paymentMethod: PaymentMethod;
+      pagoMovilAccount?: PagoMovilAccountOption;
+      explicitTreasuryAccountId?: string;
+      reference?: string;
+      notes?: string;
+      date?: string;
+      bcvRate?: number;
+    }
+  ) => {
+    updatedSale: Sale;
+    updatedPayment: CreditPaymentRecord;
+  } | null;
   recordCustomerGeneralPayment: (
     saleIds: string[],
     payment: {
@@ -640,6 +659,24 @@ interface AppContextType {
       markAsFullPayment?: boolean;
     }
   ) => { updatedOrder: ServiceOrder; paymentRecord: ServiceOrderPaymentRecord } | null;
+  updateServiceOrderPayment: (
+    orderId: string,
+    paymentId: string,
+    updates: {
+      amountUSD: number;
+      amountBs?: number;
+      currencyMode?: PaymentCurrencyMode;
+      bcvRate?: number;
+      paymentMethod: PaymentMethod;
+      pagoMovilAccount?: PagoMovilAccountOption;
+      explicitTreasuryAccountId?: string;
+      reference?: string;
+      notes?: string;
+      date?: string;
+      paymentConcept?: ServiceOrderPaymentConcept;
+      syncToTreasury?: boolean;
+    }
+  ) => { updatedOrder: ServiceOrder; updatedPayment: ServiceOrderPaymentRecord } | null;
   recordTechnicianDirectCollection: (
     orderId: string,
     data: {
@@ -9560,13 +9597,19 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
           .map((sp) => sp.treasuryMovementId)
           .filter(Boolean) as string[]
       );
+      const creditPaymentMovIds = new Set(
+        (existing.creditPayments || [])
+          .map((p) => p.treasuryMovementId)
+          .filter(Boolean) as string[]
+      );
       const linkedSaleMovements = treasuryMovementsRef.current.filter(
         (m) =>
-          (m.saleId === saleId &&
+          !creditPaymentMovIds.has(m.id) &&
+          ((m.saleId === saleId &&
             m.type === 'INGRESO' &&
             m.category !== 'Cobro Cuentas por Cobrar') ||
-          (existing.treasuryMovementId && m.id === existing.treasuryMovementId) ||
-          existingSplitMovIds.has(m.id)
+            (existing.treasuryMovementId && m.id === existing.treasuryMovementId) ||
+            existingSplitMovIds.has(m.id))
       );
 
       if (isNextMixto) {
@@ -10049,6 +10092,28 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
       creditDays: nextCreditDays,
       creditDueDate: nextCreditDueDate,
       creditPaidAmount: nextCreditPaidAmount,
+      creditPaidAmountBs:
+        isNextDeferred && nextCreditPaidAmount !== undefined
+          ? (() => {
+              if (saleUpdates.creditPaidAmountBs !== undefined) {
+                return Math.round((Number(saleUpdates.creditPaidAmountBs) || 0) * 100) / 100;
+              }
+              const subPayments = Array.isArray(existing.creditPayments) ? existing.creditPayments : [];
+              const subSumUSD = subPayments.reduce((s, p) => s + (Number(p.amountUSD) || 0), 0);
+              const subSumBs = subPayments.reduce(
+                (s, p) =>
+                  s +
+                  (Number(p.amountBs) > 0
+                    ? Number(p.amountBs)
+                    : (Number(p.amountUSD) || 0) * (p.bcvRate || nextRate)),
+                0
+              );
+              const initUSD = Math.max(0, Math.round((nextCreditPaidAmount - subSumUSD) * 100) / 100);
+              return Math.round((subSumBs + initUSD * nextRate) * 100) / 100;
+            })()
+          : isNextDeferred
+            ? existing.creditPaidAmountBs
+            : undefined,
       creditStatus: nextCreditStatus,
       mercadolibreCommissionUSD: nextMercadoLibreCommissionUSD,
     };
@@ -10293,6 +10358,249 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
     }
 
     return { updatedSale, paymentRecord, totalCustomerDebtAfterUSD };
+  };
+
+  const updateCreditPayment = (
+    saleId: string,
+    paymentId: string,
+    updates: {
+      amountUSD: number;
+      amountBs?: number;
+      currencyMode?: PaymentCurrencyMode;
+      paymentMethod: PaymentMethod;
+      pagoMovilAccount?: PagoMovilAccountOption;
+      explicitTreasuryAccountId?: string;
+      reference?: string;
+      notes?: string;
+      date?: string;
+      bcvRate?: number;
+    }
+  ): { updatedSale: Sale; updatedPayment: CreditPaymentRecord } | null => {
+    const existingSale = salesRef.current.find((s) => s.id === saleId);
+    if (!existingSale) return null;
+
+    const existingPayments = Array.isArray(existingSale.creditPayments)
+      ? existingSale.creditPayments
+      : [];
+    const targetPayment = existingPayments.find((p) => p.id === paymentId);
+    if (!targetPayment) return null;
+
+    const explicitRate = Number(updates.bcvRate);
+    const rate =
+      Number.isFinite(explicitRate) && explicitRate > 0
+        ? Math.round(explicitRate * 100) / 100
+        : targetPayment.bcvRate && targetPayment.bcvRate > 0
+          ? targetPayment.bcvRate
+          : existingSale.bcvRate && existingSale.bcvRate > 0
+            ? existingSale.bcvRate
+            : settingsRef.current.bcvRate > 0
+              ? settingsRef.current.bcvRate
+              : 1;
+
+    const resolvedCurrencyMode: PaymentCurrencyMode =
+      updates.currencyMode ||
+      targetPayment.currencyMode ||
+      (updates.paymentMethod === 'Pago Móvil' ||
+      updates.paymentMethod === 'Efectivo Bs' ||
+      updates.paymentMethod === 'Punto de Venta (Bs)' ||
+      updates.paymentMethod === 'Transferencia Bancaria Bs'
+        ? 'BS'
+        : 'USD');
+
+    const explicitBs = Number(updates.amountBs);
+    const rawUSD = Number(updates.amountUSD);
+    const cleanBs =
+      resolvedCurrencyMode === 'BS' && !Number.isNaN(explicitBs) && explicitBs > 0
+        ? Math.round(explicitBs * 100) / 100
+        : !Number.isNaN(explicitBs) && explicitBs > 0
+          ? Math.round(explicitBs * 100) / 100
+          : Math.round((Number.isFinite(rawUSD) ? Math.max(0, rawUSD) : 0) * rate * 100) / 100;
+    const cleanUSD =
+      resolvedCurrencyMode === 'BS' && !Number.isNaN(explicitBs) && explicitBs > 0
+        ? Math.round((cleanBs / rate) * 100) / 100
+        : Math.max(0, Math.round((Number.isFinite(rawUSD) ? rawUSD : 0) * 100) / 100);
+
+    if (cleanUSD <= 0 && cleanBs <= 0) return null;
+
+    const dateInput = updates.date?.trim();
+    const { iso: resolvedDateIso, ymd: resolvedDateYmd } = dateInput
+      ? resolvePaymentDateParts(dateInput)
+      : {
+          iso: targetPayment.date || new Date().toISOString(),
+          ymd: targetPayment.date
+            ? getVenezuelaDateYMD(new Date(targetPayment.date))
+            : getVenezuelaDateYMD(),
+        };
+
+    const resolvedPagoMovilAccount: PagoMovilAccountOption | undefined =
+      updates.paymentMethod === 'Pago Móvil'
+        ? updates.pagoMovilAccount || targetPayment.pagoMovilAccount || 'BANESCO_PERSONAL'
+        : undefined;
+
+    const explicitAccount = updates.explicitTreasuryAccountId
+      ? treasuryAccountsRef.current.find((a) => a.id === updates.explicitTreasuryAccountId)
+      : undefined;
+
+    // Check if this payment is linked to a direct technician collection on a service order
+    const linkedOrder = existingSale.serviceOrderId
+      ? serviceOrdersRef.current.find((o) => o.id === existingSale.serviceOrderId)
+      : undefined;
+    const linkedOrderPayment = linkedOrder?.payments?.find((p) => p.id === paymentId);
+    const isDirectTechPayment = linkedOrderPayment?.destination === 'TECNICO_DEUDA_USD';
+
+    let nextTreasuryAccountId = targetPayment.treasuryAccountId;
+    let nextTreasuryAccountName = targetPayment.treasuryAccountName;
+    let nextTreasuryMovementId = targetPayment.treasuryMovementId;
+
+    if (!isDirectTechPayment) {
+      const targetAccount =
+        explicitAccount ||
+        resolveOrCreateTreasuryAccountForSale(updates.paymentMethod, resolvedPagoMovilAccount);
+      const existingMov = targetPayment.treasuryMovementId
+        ? treasuryMovementsRef.current.find((m) => m.id === targetPayment.treasuryMovementId)
+        : undefined;
+
+      if (existingMov) {
+        const methodDetail =
+          updates.paymentMethod === 'Pago Móvil'
+            ? `Pago Móvil (${targetAccount.name})`
+            : `${updates.paymentMethod} · ${targetAccount.name}`;
+        const movRes = updateTreasuryMovement(existingMov.id, {
+          date: resolvedDateYmd,
+          type: 'INGRESO',
+          accountId: targetAccount.id,
+          category: existingMov.category || 'Cobro Cuentas por Cobrar',
+          description: `${existingSale.invoiceNumber} · ${existingSale.customerName} (${methodDetail})`,
+          amountInput: resolvedCurrencyMode === 'BS' ? cleanBs : cleanUSD,
+          inputCurrency: resolvedCurrencyMode,
+          bcvRate: rate,
+          reference: updates.reference !== undefined ? updates.reference.trim() || undefined : targetPayment.reference,
+          notes: updates.notes !== undefined ? updates.notes.trim() || undefined : targetPayment.notes,
+        });
+        if (movRes) {
+          nextTreasuryAccountId = movRes.account.id;
+          nextTreasuryAccountName = movRes.account.name;
+          nextTreasuryMovementId = movRes.movement.id;
+        }
+      } else if (cleanUSD > 0 && (targetPayment.treasuryMovementId || updates.explicitTreasuryAccountId)) {
+        const incomeRes = recordAutomaticSaleIncomeInTreasury({
+          saleId: existingSale.serviceOrderId || existingSale.id,
+          invoiceNumber: existingSale.invoiceNumber,
+          customerName: existingSale.customerName,
+          amountUSD: cleanUSD,
+          amountBs: cleanBs,
+          bcvRate: rate,
+          date: resolvedDateYmd,
+          saleCreatedAt: resolvedDateIso,
+          paymentMethod: updates.paymentMethod,
+          pagoMovilAccount: resolvedPagoMovilAccount,
+          explicitAccountId: targetAccount.id,
+          category: existingSale.serviceOrderId ? 'Servicios de Taller' : 'Cobro Cuentas por Cobrar',
+          reference:
+            (updates.reference !== undefined ? updates.reference.trim() : targetPayment.reference) ||
+            existingSale.invoiceNumber,
+          notes: updates.notes !== undefined ? updates.notes.trim() || undefined : targetPayment.notes,
+        });
+        if (incomeRes) {
+          nextTreasuryAccountId = incomeRes.account.id;
+          nextTreasuryAccountName = incomeRes.account.name;
+          nextTreasuryMovementId = incomeRes.movement.id;
+        }
+      }
+    }
+
+    const updatedPayment: CreditPaymentRecord = {
+      ...targetPayment,
+      date: resolvedDateIso,
+      amountUSD: cleanUSD,
+      amountBs: cleanBs,
+      currencyMode: resolvedCurrencyMode,
+      bcvRate: rate,
+      paymentMethod: updates.paymentMethod,
+      pagoMovilAccount: resolvedPagoMovilAccount,
+      treasuryAccountId: nextTreasuryAccountId,
+      treasuryAccountName: nextTreasuryAccountName,
+      treasuryMovementId: nextTreasuryMovementId,
+      reference:
+        updates.reference !== undefined ? updates.reference.trim() || undefined : targetPayment.reference,
+      notes: updates.notes !== undefined ? updates.notes.trim() || undefined : targetPayment.notes,
+    };
+
+    const nextPayments = existingPayments.map((p) => (p.id === paymentId ? updatedPayment : p));
+
+    // Preserve any initial down payment for non-workshop credit sales
+    const oldSubSumUSD = existingPayments.reduce((sum, p) => sum + (Number(p.amountUSD) || 0), 0);
+    const oldSubSumBs = existingPayments.reduce(
+      (sum, p) =>
+        sum +
+        (Number(p.amountBs) > 0
+          ? Number(p.amountBs)
+          : (Number(p.amountUSD) || 0) * (p.bcvRate || existingSale.bcvRate || rate)),
+      0
+    );
+    const initialPaidUSD = existingSale.serviceOrderId
+      ? 0
+      : Math.max(0, Math.round(((existingSale.creditPaidAmount || 0) - oldSubSumUSD) * 100) / 100);
+    const initialPaidBs = existingSale.serviceOrderId
+      ? 0
+      : Math.max(0, Math.round(((existingSale.creditPaidAmountBs || 0) - oldSubSumBs) * 100) / 100);
+
+    const newSubSumUSD = nextPayments.reduce((sum, p) => sum + (Number(p.amountUSD) || 0), 0);
+    const newSubSumBs = nextPayments.reduce(
+      (sum, p) =>
+        sum +
+        (Number(p.amountBs) > 0
+          ? Number(p.amountBs)
+          : (Number(p.amountUSD) || 0) * (p.bcvRate || existingSale.bcvRate || rate)),
+      0
+    );
+
+    const nextCreditPaidAmount = Math.round((initialPaidUSD + newSubSumUSD) * 100) / 100;
+    const nextCreditPaidAmountBs = Math.round((initialPaidBs + newSubSumBs) * 100) / 100;
+    const isPaidFull =
+      existingSale.total > 0 && nextCreditPaidAmount >= existingSale.total - 0.02;
+
+    const updatedSale: Sale = {
+      ...existingSale,
+      creditPaidAmount: nextCreditPaidAmount,
+      creditPaidAmountBs: nextCreditPaidAmountBs,
+      creditStatus: isPaidFull ? 'PAGADO' : 'PENDIENTE',
+      creditPayments: nextPayments,
+      ...(Boolean(targetPayment.treasuryMovementId) &&
+      existingSale.treasuryMovementId === targetPayment.treasuryMovementId
+        ? {
+            treasuryAccountId: nextTreasuryAccountId,
+            treasuryAccountName: nextTreasuryAccountName,
+            treasuryMovementId: nextTreasuryMovementId,
+          }
+        : {}),
+    };
+
+    const nextSalesList = salesRef.current.map((s) => (s.id === saleId ? updatedSale : s));
+    salesRef.current = nextSalesList;
+    setSales(nextSalesList);
+    try {
+      idbSet(IDB_CACHE_KEYS.SALES, nextSalesList).catch(() => {});
+    } catch {}
+    if (selectedInvoice?.id === saleId) {
+      setSelectedInvoice(updatedSale);
+    }
+
+    fetch(`/api/sales/${saleId}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(updatedSale),
+      keepalive: true,
+    }).catch((err) => {
+      console.warn('Error actualizando abono en servidor:', err);
+    });
+    syncSaleWithRetry(updatedSale);
+
+    if (updatedSale.serviceOrderId) {
+      mirrorUpdatedSalePaymentToLinkedServiceOrder(updatedSale, updatedPayment);
+    }
+
+    return { updatedSale, updatedPayment };
   };
 
   const recordCustomerGeneralPayment = (
@@ -11622,6 +11930,80 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
       .catch((err) => console.warn('Firestore mirrored order payment sync error:', err));
   };
 
+  const mirrorUpdatedSalePaymentToLinkedServiceOrder = (
+    updatedSale: Sale,
+    updatedPayment: CreditPaymentRecord
+  ) => {
+    if (!updatedSale.serviceOrderId) return;
+    const existingOrder = serviceOrdersRef.current.find((o) => o.id === updatedSale.serviceOrderId);
+    if (!existingOrder) return;
+
+    const existingPayments = Array.isArray(existingOrder.payments) ? existingOrder.payments : [];
+    const hasMatch = existingPayments.some((p) => p.id === updatedPayment.id);
+    if (!hasMatch) return;
+
+    const rate = updatedPayment.bcvRate || existingOrder.bcvRate || settingsRef.current.bcvRate || 1;
+    const nextPayments = existingPayments.map((p) => {
+      if (p.id !== updatedPayment.id) return p;
+      return {
+        ...p,
+        date: updatedPayment.date,
+        amountUSD: updatedPayment.amountUSD,
+        amountBs: updatedPayment.amountBs,
+        currencyMode: updatedPayment.currencyMode,
+        bcvRate: rate,
+        paymentMethod: updatedPayment.paymentMethod,
+        pagoMovilAccount: updatedPayment.pagoMovilAccount,
+        treasuryAccountId: updatedPayment.treasuryAccountId,
+        treasuryAccountName: updatedPayment.treasuryAccountName,
+        treasuryMovementId: updatedPayment.treasuryMovementId,
+        reference: updatedPayment.reference,
+        notes: updatedPayment.notes,
+      };
+    });
+
+    const activePayments = nextPayments.filter(
+      (p) => !(p.destination === 'TECNICO_DEUDA_USD' && p.directCollection?.reversedAt)
+    );
+    const nextPaidUSD =
+      Math.round(activePayments.reduce((sum, p) => sum + (Number(p.amountUSD) || 0), 0) * 100) / 100;
+    const nextPaidBs =
+      Math.round(activePayments.reduce((sum, p) => sum + (Number(p.amountBs) || 0), 0) * 100) / 100;
+    const isPaidFull =
+      existingOrder.totalCost > 0 && nextPaidUSD >= existingOrder.totalCost - 0.02;
+    const nextStatus: ServiceOrderPaymentStatus = isPaidFull
+      ? 'PAGADO'
+      : nextPaidUSD > 0.009
+        ? 'ABONO'
+        : 'PENDIENTE';
+
+    const updatedOrder: ServiceOrder = {
+      ...existingOrder,
+      paymentStatus: nextStatus,
+      paidAmountUSD: nextPaidUSD,
+      paidAmountBs: nextPaidBs,
+      payments: nextPayments,
+      updatedAt: new Date().toISOString(),
+    };
+
+    reconciledWorkshopOrderSigRef.current.set(
+      updatedOrder.id,
+      getWorkshopSaleSyncSignature(updatedSale)
+    );
+    pendingSyncServiceOrderIdsRef.current.add(updatedOrder.id);
+    const nextOrdersList = serviceOrdersRef.current.map((o) =>
+      o.id === updatedOrder.id ? updatedOrder : o
+    );
+    serviceOrdersRef.current = nextOrdersList;
+    setServiceOrders(nextOrdersList);
+    try {
+      idbSet(IDB_CACHE_KEYS.SERVICE_ORDERS, nextOrdersList).catch(() => {});
+    } catch {}
+    syncServiceOrderToFirestore(updatedOrder)
+      .then(() => pendingSyncServiceOrderIdsRef.current.delete(updatedOrder.id))
+      .catch((err) => console.warn('Firestore mirrored updated order payment sync error:', err));
+  };
+
   // Backfill y reconciliación automática (máximo 1 escritura por cambio real):
   // Refleja en Base de Datos de Ventas todos los trabajos de Taller de Mecánica y Tapicería
   useEffect(() => {
@@ -12374,6 +12756,222 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
     syncWorkshopOrderToSale(updatedOrder);
 
     return { updatedOrder, paymentRecord };
+  };
+
+  const updateServiceOrderPayment = (
+    orderId: string,
+    paymentId: string,
+    updates: {
+      amountUSD: number;
+      amountBs?: number;
+      currencyMode?: PaymentCurrencyMode;
+      bcvRate?: number;
+      paymentMethod: PaymentMethod;
+      pagoMovilAccount?: PagoMovilAccountOption;
+      explicitTreasuryAccountId?: string;
+      reference?: string;
+      notes?: string;
+      date?: string;
+      paymentConcept?: ServiceOrderPaymentConcept;
+      syncToTreasury?: boolean;
+    }
+  ): { updatedOrder: ServiceOrder; updatedPayment: ServiceOrderPaymentRecord } | null => {
+    const existing = serviceOrdersRef.current.find((o) => o.id === orderId);
+    if (!existing) return null;
+
+    const existingPayments = Array.isArray(existing.payments) ? existing.payments : [];
+    const targetPayment = existingPayments.find((p) => p.id === paymentId);
+    if (!targetPayment) return null;
+
+    const explicitRate = Number(updates.bcvRate);
+    const rate =
+      Number.isFinite(explicitRate) && explicitRate > 0
+        ? Math.round(explicitRate * 100) / 100
+        : targetPayment.bcvRate && targetPayment.bcvRate > 0
+          ? targetPayment.bcvRate
+          : settingsRef.current.bcvRate || existing.bcvRate || 1;
+
+    const resolvedCurrencyMode: PaymentCurrencyMode =
+      updates.currencyMode ||
+      targetPayment.currencyMode ||
+      (updates.paymentMethod === 'Pago Móvil' ||
+      updates.paymentMethod === 'Efectivo Bs' ||
+      updates.paymentMethod === 'Punto de Venta (Bs)' ||
+      updates.paymentMethod === 'Transferencia Bancaria Bs'
+        ? 'BS'
+        : 'USD');
+
+    const explicitBs = Number(updates.amountBs);
+    const rawUSD = Number(updates.amountUSD);
+    const cleanBs =
+      resolvedCurrencyMode === 'BS' && !Number.isNaN(explicitBs) && explicitBs > 0
+        ? Math.round(explicitBs * 100) / 100
+        : !Number.isNaN(explicitBs) && explicitBs > 0
+          ? Math.round(explicitBs * 100) / 100
+          : Math.round((Number.isFinite(rawUSD) ? Math.max(0, rawUSD) : 0) * rate * 100) / 100;
+    const cleanUSD =
+      resolvedCurrencyMode === 'BS' && !Number.isNaN(explicitBs) && explicitBs > 0
+        ? Math.round((cleanBs / rate) * 100) / 100
+        : Math.max(0, Math.round((Number.isFinite(rawUSD) ? rawUSD : 0) * 100) / 100);
+
+    if (cleanUSD <= 0 && cleanBs <= 0) return null;
+
+    const dateInput = updates.date?.trim();
+    const { iso: resolvedDateIso, ymd: resolvedDateYmd } = dateInput
+      ? resolvePaymentDateParts(dateInput)
+      : {
+          iso: targetPayment.date || new Date().toISOString(),
+          ymd: targetPayment.date
+            ? getVenezuelaDateYMD(new Date(targetPayment.date))
+            : getVenezuelaDateYMD(),
+        };
+
+    const resolvedPagoMovilAccount: PagoMovilAccountOption | undefined =
+      updates.paymentMethod === 'Pago Móvil'
+        ? updates.pagoMovilAccount || targetPayment.pagoMovilAccount || 'BANESCO_PERSONAL'
+        : undefined;
+
+    const shouldSyncTreasury =
+      updates.syncToTreasury !== undefined
+        ? updates.syncToTreasury
+        : Boolean(targetPayment.treasuryMovementId);
+
+    const explicitAccount = updates.explicitTreasuryAccountId
+      ? treasuryAccountsRef.current.find((a) => a.id === updates.explicitTreasuryAccountId)
+      : undefined;
+
+    let nextTreasuryAccountId = targetPayment.treasuryAccountId;
+    let nextTreasuryAccountName = targetPayment.treasuryAccountName;
+    let nextTreasuryMovementId = targetPayment.treasuryMovementId;
+
+    if (!shouldSyncTreasury) {
+      if (targetPayment.treasuryMovementId) {
+        deleteTreasuryMovement(targetPayment.treasuryMovementId, true);
+      }
+      nextTreasuryAccountId = undefined;
+      nextTreasuryAccountName = undefined;
+      nextTreasuryMovementId = undefined;
+    } else {
+      const targetAccount =
+        explicitAccount ||
+        resolveOrCreateTreasuryAccountForSale(updates.paymentMethod, resolvedPagoMovilAccount);
+      const existingMov = targetPayment.treasuryMovementId
+        ? treasuryMovementsRef.current.find((m) => m.id === targetPayment.treasuryMovementId)
+        : undefined;
+
+      if (existingMov) {
+        const methodDetail =
+          updates.paymentMethod === 'Pago Móvil'
+            ? `Pago Móvil (${targetAccount.name})`
+            : `${updates.paymentMethod} · ${targetAccount.name}`;
+        const movRes = updateTreasuryMovement(existingMov.id, {
+          date: resolvedDateYmd,
+          type: 'INGRESO',
+          accountId: targetAccount.id,
+          category: existingMov.category || 'Servicios de Taller',
+          description: `${existing.orderNumber} · ${existing.customerName} (${methodDetail})`,
+          amountInput: resolvedCurrencyMode === 'BS' ? cleanBs : cleanUSD,
+          inputCurrency: resolvedCurrencyMode,
+          bcvRate: rate,
+          reference:
+            (updates.reference !== undefined ? updates.reference.trim() : targetPayment.reference) ||
+            existing.orderNumber,
+          notes:
+            (updates.notes !== undefined ? updates.notes.trim() : targetPayment.notes) ||
+            `Abono orden ${existing.orderNumber}`,
+        });
+        if (movRes) {
+          nextTreasuryAccountId = movRes.account.id;
+          nextTreasuryAccountName = movRes.account.name;
+          nextTreasuryMovementId = movRes.movement.id;
+        }
+      } else if (cleanUSD > 0) {
+        const incomeRes = recordAutomaticSaleIncomeInTreasury({
+          saleId: existing.id,
+          invoiceNumber: existing.orderNumber,
+          customerName: existing.customerName,
+          amountUSD: cleanUSD,
+          amountBs: cleanBs,
+          bcvRate: rate,
+          date: resolvedDateYmd,
+          saleCreatedAt: resolvedDateIso,
+          paymentMethod: updates.paymentMethod,
+          pagoMovilAccount: resolvedPagoMovilAccount,
+          explicitAccountId: targetAccount.id,
+          category: 'Servicios de Taller',
+          reference:
+            (updates.reference !== undefined ? updates.reference.trim() : targetPayment.reference) ||
+            existing.orderNumber,
+          notes:
+            (updates.notes !== undefined ? updates.notes.trim() : targetPayment.notes) ||
+            `Abono orden ${existing.orderNumber} (${existing.entryType === 'ASIENTO' ? 'Tapicería / Asiento' : existing.serviceType})`,
+        });
+        if (incomeRes) {
+          nextTreasuryAccountId = incomeRes.account.id;
+          nextTreasuryAccountName = incomeRes.account.name;
+          nextTreasuryMovementId = incomeRes.movement.id;
+        }
+      }
+    }
+
+    const updatedPayment: ServiceOrderPaymentRecord = {
+      ...targetPayment,
+      date: resolvedDateIso,
+      amountUSD: cleanUSD,
+      amountBs: cleanBs,
+      currencyMode: resolvedCurrencyMode,
+      bcvRate: rate,
+      paymentMethod: updates.paymentMethod,
+      pagoMovilAccount: resolvedPagoMovilAccount,
+      paymentConcept:
+        updates.paymentConcept !== undefined
+          ? updates.paymentConcept
+          : targetPayment.paymentConcept,
+      treasuryAccountId: nextTreasuryAccountId,
+      treasuryAccountName: nextTreasuryAccountName,
+      treasuryMovementId: nextTreasuryMovementId,
+      reference:
+        updates.reference !== undefined ? updates.reference.trim() || undefined : targetPayment.reference,
+      notes: updates.notes !== undefined ? updates.notes.trim() || undefined : targetPayment.notes,
+    };
+
+    const nextPayments = existingPayments.map((p) => (p.id === paymentId ? updatedPayment : p));
+    const activePayments = nextPayments.filter(
+      (p) => !(p.destination === 'TECNICO_DEUDA_USD' && p.directCollection?.reversedAt)
+    );
+    const nextPaidUSD =
+      Math.round(activePayments.reduce((s, p) => s + (Number(p.amountUSD) || 0), 0) * 100) / 100;
+    const nextPaidBs =
+      Math.round(activePayments.reduce((s, p) => s + (Number(p.amountBs) || 0), 0) * 100) / 100;
+    const nextStatus: ServiceOrderPaymentStatus =
+      existing.totalCost > 0 && nextPaidUSD >= existing.totalCost - 0.02
+        ? 'PAGADO'
+        : nextPaidUSD > 0.009
+          ? 'ABONO'
+          : 'PENDIENTE';
+
+    const updatedOrder: ServiceOrder = {
+      ...existing,
+      paymentStatus: nextStatus,
+      paidAmountUSD: nextPaidUSD,
+      paidAmountBs: nextPaidBs,
+      payments: nextPayments,
+      updatedAt: new Date().toISOString(),
+    };
+
+    const nextList = serviceOrdersRef.current.map((o) => (o.id === orderId ? updatedOrder : o));
+    serviceOrdersRef.current = nextList;
+    setServiceOrders(nextList);
+    try {
+      idbSet(IDB_CACHE_KEYS.SERVICE_ORDERS, nextList).catch(() => {});
+    } catch {}
+    syncServiceOrderToFirestore(updatedOrder).catch((err) =>
+      console.warn('Firestore service order payment edit sync error:', err)
+    );
+
+    syncWorkshopOrderToSale(updatedOrder);
+
+    return { updatedOrder, updatedPayment };
   };
 
   const deleteServiceOrderPayment = (orderId: string, paymentId: string): ServiceOrder | undefined => {
@@ -25379,6 +25977,7 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
         updateSale,
         updateSaleCreditStatus,
         recordCreditPayment,
+        updateCreditPayment,
         recordCustomerGeneralPayment,
         deleteSale,
         voidSale,
@@ -25410,6 +26009,7 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
         updateServiceOrderStatus,
         updateServiceOrder,
         recordServiceOrderPayment,
+        updateServiceOrderPayment,
         recordTechnicianDirectCollection,
         updateTechnicianDirectCollection,
         reverseTechnicianDirectCollection,

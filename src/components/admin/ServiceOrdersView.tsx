@@ -5,6 +5,8 @@ import {
   ServiceOrder,
   ServiceOrderEntryType,
   ServiceOrderPaymentStatus,
+  ServiceOrderPaymentRecord,
+  ServiceOrderPaymentConcept,
   WorkshopServiceType,
   WorkshopServicePreset,
   ServiceOrderStatus,
@@ -115,6 +117,7 @@ import {
   ShieldCheck,
   Layers,
   RotateCcw,
+  UserCheck,
 } from 'lucide-react';
 import { TechnicianDirectCollectionForm } from './TechnicianDirectCollectionForm';
 import {
@@ -2456,6 +2459,7 @@ export const ServiceOrdersView: React.FC<ServiceOrdersViewProps> = ({ mode = 'AL
     updateServiceOrderStatus,
     updateServiceOrder,
     recordServiceOrderPayment,
+    updateServiceOrderPayment,
     reverseTechnicianDirectCollection,
     deleteServiceOrderPayment,
     deleteServiceOrder,
@@ -2469,6 +2473,7 @@ export const ServiceOrdersView: React.FC<ServiceOrdersViewProps> = ({ mode = 'AL
     technicians,
     addTechnician,
     updateTechnician,
+    treasuryAccounts,
     settings,
     updateSettings,
     setWhatsappModalData,
@@ -2527,6 +2532,20 @@ export const ServiceOrdersView: React.FC<ServiceOrdersViewProps> = ({ mode = 'AL
   const [paymentModalError, setPaymentModalError] = useState<string | null>(null);
   const [confirmDeletePaymentId, setConfirmDeletePaymentId] = useState<string | null>(null);
   const [editingDirectPaymentId, setEditingDirectPaymentId] = useState<string | null>(null);
+  const [editingRegularPaymentId, setEditingRegularPaymentId] = useState<string | null>(null);
+  const [editOpCurrencyMode, setEditOpCurrencyMode] = useState<PaymentCurrencyMode>('USD');
+  const [editOpAmount, setEditOpAmount] = useState<string>('');
+  const [editOpRate, setEditOpRate] = useState<string>('');
+  const [editOpMethod, setEditOpMethod] = useState<PaymentMethod>('Dólares Efectivo (USD)');
+  const [editOpPagoMovilAccount, setEditOpPagoMovilAccount] =
+    useState<PagoMovilAccountOption>('BANESCO_PERSONAL');
+  const [editOpTreasuryAccountId, setEditOpTreasuryAccountId] = useState<string>('');
+  const [editOpDate, setEditOpDate] = useState<string>('');
+  const [editOpConcept, setEditOpConcept] = useState<ServiceOrderPaymentConcept | ''>('');
+  const [editOpReference, setEditOpReference] = useState<string>('');
+  const [editOpNotes, setEditOpNotes] = useState<string>('');
+  const [editOpSyncTreasury, setEditOpSyncTreasury] = useState<boolean>(true);
+  const [editOpError, setEditOpError] = useState<string | null>(null);
   const [reversingDirectPaymentId, setReversingDirectPaymentId] = useState<string | null>(null);
   const [reverseDirectReason, setReverseDirectReason] = useState<string>('');
   const [reverseDirectError, setReverseDirectError] = useState<string | null>(null);
@@ -3009,6 +3028,8 @@ export const ServiceOrdersView: React.FC<ServiceOrdersViewProps> = ({ mode = 'AL
     setPaymentModalError(null);
     setConfirmDeletePaymentId(null);
     setEditingDirectPaymentId(null);
+    setEditingRegularPaymentId(null);
+    setEditOpError(null);
     setReversingDirectPaymentId(null);
     setReverseDirectReason('');
     setReverseDirectError(null);
@@ -3093,10 +3114,143 @@ export const ServiceOrdersView: React.FC<ServiceOrdersViewProps> = ({ mode = 'AL
   const handleDeleteOrderPayment = (orderId: string, paymentId: string) => {
     const updated = deleteServiceOrderPayment(orderId, paymentId);
     setConfirmDeletePaymentId(null);
+    if (editingRegularPaymentId === paymentId) {
+      setEditingRegularPaymentId(null);
+      setEditOpError(null);
+    }
     if (updated) {
       setEditSuccessMessage(`Pago eliminado de la orden #${updated.orderNumber}.`);
       setTimeout(() => setEditSuccessMessage(null), 4000);
     }
+  };
+
+  const toVenezuelaYmdSafe = (iso?: string): string => {
+    try {
+      const d = iso ? new Date(iso) : new Date();
+      if (Number.isNaN(d.getTime())) return new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Caracas' }).format(new Date());
+      return new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Caracas' }).format(d);
+    } catch {
+      return new Date().toISOString().slice(0, 10);
+    }
+  };
+
+  const findOrderMatchingAccountId = (
+    method: PaymentMethod,
+    pmAcc?: PagoMovilAccountOption
+  ): string => {
+    const biz = treasuryAccounts.filter((a) => !a.isPersonalAccount);
+    if (method === 'Pago Móvil') {
+      if (pmAcc === 'PROVINCIAL') return biz.find((a) => /provincial/i.test(a.name))?.id || '';
+      if (pmAcc === 'BANESCO_SMCC')
+        return biz.find((a) => /smcc|4333/i.test(`${a.name} ${a.accountNumber || ''}`))?.id || '';
+      return biz.find((a) => /banesco\s*personal/i.test(a.name))?.id || '';
+    }
+    if (method === 'Efectivo Bs')
+      return biz.find((a) => a.currency === 'BS' && a.group === 'EFECTIVO')?.id || '';
+    if (method === 'Dólares Efectivo (USD)')
+      return biz.find((a) => a.currency === 'USD' && a.group === 'EFECTIVO')?.id || '';
+    if (method === 'Binance Pay (USDT)')
+      return biz.find((a) => a.currency === 'USDT' || /binance/i.test(a.name))?.id || '';
+    return biz.find((a) => a.currency === 'BS' && a.group === 'BANCO_NACIONAL')?.id || '';
+  };
+
+  const handleStartEditRegularPayment = (pay: ServiceOrderPaymentRecord) => {
+    const pRate = pay.bcvRate && pay.bcvRate > 0 ? pay.bcvRate : rate || 1;
+    const isBs = pay.currencyMode === 'BS' || (!pay.currencyMode && isBsPaymentMethod(pay.paymentMethod));
+    const pBs = Number(pay.amountBs) > 0 ? Number(pay.amountBs) : Number(pay.amountUSD) * pRate;
+    const pmAcc: PagoMovilAccountOption =
+      pay.pagoMovilAccount ||
+      (/provincial/i.test(pay.treasuryAccountName || '')
+        ? 'PROVINCIAL'
+        : /smcc|4333/i.test(pay.treasuryAccountName || '')
+          ? 'BANESCO_SMCC'
+          : 'BANESCO_PERSONAL');
+    const matchedAccId =
+      (pay.treasuryAccountId &&
+        treasuryAccounts.some((a) => a.id === pay.treasuryAccountId) &&
+        pay.treasuryAccountId) ||
+      findOrderMatchingAccountId(pay.paymentMethod, pmAcc);
+
+    setEditingDirectPaymentId(null);
+    setConfirmDeletePaymentId(null);
+    setEditingRegularPaymentId(pay.id);
+    setEditOpCurrencyMode(isBs ? 'BS' : 'USD');
+    setEditOpAmount((isBs ? pBs : Number(pay.amountUSD) || 0).toFixed(2));
+    setEditOpRate(pRate.toFixed(2));
+    setEditOpMethod(pay.paymentMethod || 'Dólares Efectivo (USD)');
+    setEditOpPagoMovilAccount(pmAcc);
+    setEditOpTreasuryAccountId(matchedAccId);
+    setEditOpDate(toVenezuelaYmdSafe(pay.date));
+    setEditOpConcept(pay.paymentConcept || '');
+    setEditOpReference(pay.reference || '');
+    setEditOpNotes(pay.notes || '');
+    setEditOpSyncTreasury(Boolean(pay.treasuryMovementId));
+    setEditOpError(null);
+  };
+
+  const handleCancelEditRegularPayment = () => {
+    setEditingRegularPaymentId(null);
+    setEditOpError(null);
+  };
+
+  const handleSaveEditRegularPayment = (order: ServiceOrder, pay: ServiceOrderPaymentRecord) => {
+    const parsedAmt = parseFloat(editOpAmount);
+    const parsedRate = parseFloat(editOpRate);
+    if (!Number.isFinite(parsedAmt) || parsedAmt <= 0) {
+      setEditOpError(
+        editOpCurrencyMode === 'BS'
+          ? 'Ingresa un monto en Bolívares mayor a 0.'
+          : 'Ingresa un monto en USD mayor a 0.'
+      );
+      return;
+    }
+    if (!Number.isFinite(parsedRate) || parsedRate <= 0) {
+      setEditOpError('Ingresa una tasa BCV válida mayor a 0.');
+      return;
+    }
+    if (!editOpDate || !/^\d{4}-\d{2}-\d{2}$/.test(editOpDate)) {
+      setEditOpError('Selecciona una fecha válida para el abono.');
+      return;
+    }
+
+    const cleanRate = Math.round(parsedRate * 100) / 100;
+    const amountBs =
+      editOpCurrencyMode === 'BS'
+        ? Math.round(parsedAmt * 100) / 100
+        : Math.round(parsedAmt * cleanRate * 100) / 100;
+    const amountUSD =
+      editOpCurrencyMode === 'BS'
+        ? Math.round((amountBs / cleanRate) * 100) / 100
+        : Math.round(parsedAmt * 100) / 100;
+
+    const res = updateServiceOrderPayment(order.id, pay.id, {
+      amountUSD,
+      amountBs,
+      currencyMode: editOpCurrencyMode,
+      bcvRate: cleanRate,
+      paymentMethod: editOpMethod,
+      pagoMovilAccount: editOpMethod === 'Pago Móvil' ? editOpPagoMovilAccount : undefined,
+      explicitTreasuryAccountId: editOpTreasuryAccountId || undefined,
+      date: editOpDate,
+      paymentConcept: editOpConcept ? editOpConcept : undefined,
+      reference: editOpReference.trim() || undefined,
+      notes: editOpNotes.trim() || undefined,
+      syncToTreasury: editOpSyncTreasury,
+    });
+
+    if (!res) {
+      setEditOpError('No se pudo actualizar el abono. Verifica los datos e intenta de nuevo.');
+      return;
+    }
+
+    setEditingRegularPaymentId(null);
+    setEditOpError(null);
+    setEditSuccessMessage(
+      editOpCurrencyMode === 'BS'
+        ? `Abono actualizado a ${formatBs(amountBs)} (Equiv. ${formatUSD(amountUSD)}) en la orden #${res.updatedOrder.orderNumber}.`
+        : `Abono actualizado a ${formatUSD(amountUSD)} (${formatBs(amountBs)}) en la orden #${res.updatedOrder.orderNumber}.`
+    );
+    setTimeout(() => setEditSuccessMessage(null), 4500);
   };
 
   const handleQuickUploadSeatPhoto = async (
@@ -9602,11 +9756,38 @@ export const ServiceOrdersView: React.FC<ServiceOrdersViewProps> = ({ mode = 'AL
                               <>
                                 <button
                                   type="button"
-                                  onClick={() => setEditingDirectPaymentId(pay.id)}
-                                  className="p-1.5 text-slate-500 hover:text-amber-700 hover:bg-amber-50 rounded-lg cursor-pointer transition-colors"
-                                  title="Editar abono / marcar como cobrado por técnico (Mano de obra o Repuestos)"
+                                  onClick={() =>
+                                    editingRegularPaymentId === pay.id
+                                      ? handleCancelEditRegularPayment()
+                                      : handleStartEditRegularPayment(pay)
+                                  }
+                                  className={`p-1.5 rounded-lg cursor-pointer transition-colors ${
+                                    editingRegularPaymentId === pay.id
+                                      ? 'bg-slate-900 text-white'
+                                      : 'text-slate-600 hover:text-emerald-700 hover:bg-emerald-50'
+                                  }`}
+                                  title={
+                                    editingRegularPaymentId === pay.id
+                                      ? 'Cerrar edición del abono'
+                                      : 'Editar abono (monto, moneda, método, fecha, referencia o nota)'
+                                  }
                                 >
-                                  <Edit3 className="w-3.5 h-3.5" />
+                                  {editingRegularPaymentId === pay.id ? (
+                                    <X className="w-3.5 h-3.5" />
+                                  ) : (
+                                    <Edit3 className="w-3.5 h-3.5" />
+                                  )}
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setEditingRegularPaymentId(null);
+                                    setEditingDirectPaymentId(pay.id);
+                                  }}
+                                  className="p-1.5 text-slate-400 hover:text-amber-700 hover:bg-amber-50 rounded-lg cursor-pointer transition-colors"
+                                  title="Marcar como cobrado por técnico (Mano de obra o Repuestos)"
+                                >
+                                  <UserCheck className="w-3.5 h-3.5" />
                                 </button>
                                 <button
                                   type="button"
@@ -9620,6 +9801,238 @@ export const ServiceOrdersView: React.FC<ServiceOrdersViewProps> = ({ mode = 'AL
                             )}
                           </div>
                           </div>
+
+                          {!isDirect && editingRegularPaymentId === pay.id && (() => {
+                            const prevRate = parseFloat(editOpRate) > 0 ? parseFloat(editOpRate) : pay.bcvRate || rate || 1;
+                            const prevAmt = parseFloat(editOpAmount) || 0;
+                            const prevOther =
+                              editOpCurrencyMode === 'BS'
+                                ? formatUSD(prevRate > 0 ? prevAmt / prevRate : 0)
+                                : formatBs(prevAmt * prevRate);
+                            return (
+                              <div className="p-3 rounded-xl bg-emerald-50/70 border border-emerald-300 space-y-2.5 text-xs">
+                                <div className="flex flex-wrap items-center justify-between gap-2">
+                                  <span className="font-bold text-slate-900 text-[11px] uppercase tracking-wider">
+                                    Editar Abono
+                                  </span>
+                                  <div className="inline-flex rounded-lg bg-white p-0.5 border border-emerald-200">
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        if (editOpCurrencyMode !== 'USD') {
+                                          const curBs = parseFloat(editOpAmount) || 0;
+                                          const rVal = parseFloat(editOpRate) > 0 ? parseFloat(editOpRate) : rate || 1;
+                                          setEditOpCurrencyMode('USD');
+                                          setEditOpAmount((rVal > 0 ? curBs / rVal : 0).toFixed(2));
+                                        }
+                                      }}
+                                      className={`px-2 py-0.5 rounded-md text-[10px] font-bold cursor-pointer ${
+                                        editOpCurrencyMode === 'USD'
+                                          ? 'bg-emerald-600 text-white'
+                                          : 'text-slate-600 hover:text-slate-900'
+                                      }`}
+                                    >
+                                      USD ($)
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        if (editOpCurrencyMode !== 'BS') {
+                                          const curUsd = parseFloat(editOpAmount) || 0;
+                                          const rVal = parseFloat(editOpRate) > 0 ? parseFloat(editOpRate) : rate || 1;
+                                          setEditOpCurrencyMode('BS');
+                                          setEditOpAmount((curUsd * rVal).toFixed(2));
+                                        }
+                                      }}
+                                      className={`px-2 py-0.5 rounded-md text-[10px] font-bold cursor-pointer ${
+                                        editOpCurrencyMode === 'BS'
+                                          ? 'bg-blue-600 text-white'
+                                          : 'text-slate-600 hover:text-slate-900'
+                                      }`}
+                                    >
+                                      Bolívares (Bs.)
+                                    </button>
+                                  </div>
+                                </div>
+
+                                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                                  <div>
+                                    <label className="block text-[10px] font-bold text-slate-600 mb-0.5">
+                                      Monto ({editOpCurrencyMode === 'BS' ? 'Bs.' : 'USD'}) *
+                                    </label>
+                                    <input
+                                      type="number"
+                                      min={0}
+                                      step="any"
+                                      value={editOpAmount}
+                                      onChange={(e) => setEditOpAmount(e.target.value)}
+                                      className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 font-mono font-bold text-slate-900 bg-white"
+                                    />
+                                    <span className="text-[10px] text-slate-500 font-mono">
+                                      Equiv. {prevOther}
+                                    </span>
+                                  </div>
+                                  <div>
+                                    <label className="block text-[10px] font-bold text-slate-600 mb-0.5">
+                                      Tasa BCV
+                                    </label>
+                                    <input
+                                      type="number"
+                                      min={0.01}
+                                      step="any"
+                                      value={editOpRate}
+                                      onChange={(e) => setEditOpRate(e.target.value)}
+                                      className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 font-mono text-slate-900 bg-white"
+                                    />
+                                  </div>
+                                  <div>
+                                    <label className="block text-[10px] font-bold text-slate-600 mb-0.5">
+                                      Fecha *
+                                    </label>
+                                    <input
+                                      type="date"
+                                      value={editOpDate}
+                                      onChange={(e) => setEditOpDate(e.target.value)}
+                                      className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 text-slate-900 bg-white"
+                                    />
+                                  </div>
+                                </div>
+
+                                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                                  <div>
+                                    <label className="block text-[10px] font-bold text-slate-600 mb-0.5">
+                                      Método de Pago
+                                    </label>
+                                    <select
+                                      value={editOpMethod}
+                                      onChange={(e) => {
+                                        const nextMethod = e.target.value as PaymentMethod;
+                                        setEditOpMethod(nextMethod);
+                                        setEditOpTreasuryAccountId(
+                                          findOrderMatchingAccountId(nextMethod, editOpPagoMovilAccount)
+                                        );
+                                      }}
+                                      className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 text-slate-900 bg-white"
+                                    >
+                                      {SERVICE_PAYMENT_METHODS.map((m) => (
+                                        <option key={m} value={m}>
+                                          {m}
+                                        </option>
+                                      ))}
+                                    </select>
+                                  </div>
+                                  <div>
+                                    <label className="block text-[10px] font-bold text-slate-600 mb-0.5">
+                                      Cuenta Destino (Tesorería)
+                                    </label>
+                                    <select
+                                      value={editOpTreasuryAccountId}
+                                      onChange={(e) => {
+                                        const accId = e.target.value;
+                                        setEditOpTreasuryAccountId(accId);
+                                        const acc = treasuryAccounts.find((a) => a.id === accId);
+                                        if (editOpMethod === 'Pago Móvil' && acc) {
+                                          if (/provincial/i.test(acc.name)) {
+                                            setEditOpPagoMovilAccount('PROVINCIAL');
+                                          } else if (/smcc|4333/i.test(`${acc.name} ${acc.accountNumber || ''}`)) {
+                                            setEditOpPagoMovilAccount('BANESCO_SMCC');
+                                          } else {
+                                            setEditOpPagoMovilAccount('BANESCO_PERSONAL');
+                                          }
+                                        }
+                                      }}
+                                      className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 text-slate-900 bg-white"
+                                    >
+                                      <option value="">Automática según método</option>
+                                      {treasuryAccounts
+                                        .filter((a) => !a.isPersonalAccount)
+                                        .map((acc) => (
+                                          <option key={acc.id} value={acc.id}>
+                                            {acc.name} ({acc.currency})
+                                          </option>
+                                        ))}
+                                    </select>
+                                  </div>
+                                  <div>
+                                    <label className="block text-[10px] font-bold text-slate-600 mb-0.5">
+                                      Concepto
+                                    </label>
+                                    <select
+                                      value={editOpConcept}
+                                      onChange={(e) =>
+                                        setEditOpConcept(e.target.value as ServiceOrderPaymentConcept | '')
+                                      }
+                                      className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 text-slate-900 bg-white"
+                                    >
+                                      <option value="">General</option>
+                                      <option value="MANO_DE_OBRA">Mano de Obra</option>
+                                      <option value="REPUESTOS">Repuestos</option>
+                                    </select>
+                                  </div>
+                                </div>
+
+                                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                                  <div>
+                                    <label className="block text-[10px] font-bold text-slate-600 mb-0.5">
+                                      Referencia
+                                    </label>
+                                    <input
+                                      type="text"
+                                      value={editOpReference}
+                                      onChange={(e) => setEditOpReference(e.target.value)}
+                                      placeholder="Nro. de referencia"
+                                      className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 text-slate-900 bg-white"
+                                    />
+                                  </div>
+                                  <div>
+                                    <label className="block text-[10px] font-bold text-slate-600 mb-0.5">
+                                      Nota
+                                    </label>
+                                    <input
+                                      type="text"
+                                      value={editOpNotes}
+                                      onChange={(e) => setEditOpNotes(e.target.value)}
+                                      placeholder="Observación opcional"
+                                      className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 text-slate-900 bg-white"
+                                    />
+                                  </div>
+                                </div>
+
+                                <label className="inline-flex items-center gap-2 text-[11px] font-medium text-slate-700 cursor-pointer select-none">
+                                  <input
+                                    type="checkbox"
+                                    checked={editOpSyncTreasury}
+                                    onChange={(e) => setEditOpSyncTreasury(e.target.checked)}
+                                    className="rounded border-slate-300 text-emerald-600 focus:ring-emerald-500"
+                                  />
+                                  <span>Sincronizar este abono en Tesorería y Finanzas</span>
+                                </label>
+
+                                {editOpError && (
+                                  <p className="text-[11px] font-semibold text-rose-700 bg-rose-50 border border-rose-200 rounded-lg px-2.5 py-1.5">
+                                    {editOpError}
+                                  </p>
+                                )}
+
+                                <div className="flex items-center justify-end gap-2 pt-1">
+                                  <button
+                                    type="button"
+                                    onClick={handleCancelEditRegularPayment}
+                                    className="px-3 py-1.5 rounded-lg border border-slate-300 bg-white text-slate-700 font-semibold hover:bg-slate-100 cursor-pointer"
+                                  >
+                                    Cancelar
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleSaveEditRegularPayment(paymentModalOrder, pay)}
+                                    className="px-3.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-bold cursor-pointer shadow-xs"
+                                  >
+                                    Guardar Cambios
+                                  </button>
+                                </div>
+                              </div>
+                            );
+                          })()}
 
                           {reversingDirectPaymentId === pay.id && (
                             <div className="p-2.5 bg-rose-50 border border-rose-200 rounded-lg flex flex-col sm:flex-row items-stretch sm:items-center gap-2 text-xs">

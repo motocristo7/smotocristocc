@@ -8,6 +8,8 @@ import {
   DEFAULT_PRODUCTION_TIME_LABEL,
   PaymentMethod,
   PagoMovilAccountOption,
+  PaymentCurrencyMode,
+  CreditPaymentRecord,
   SalePaymentType,
   SalePaymentSplit,
   SaleSplitCondition,
@@ -431,6 +433,7 @@ export const SalesDatabaseView: React.FC = () => {
     setCurrentView,
     updateSale,
     updateSaleCreditStatus,
+    updateCreditPayment,
     voidSale,
     restoreVoidedSaleStock,
     reactivateSale,
@@ -462,6 +465,20 @@ export const SalesDatabaseView: React.FC = () => {
 
   // Modal para registrar abono (en Bolívares o Divisas)
   const [paymentModalSale, setPaymentModalSale] = useState<Sale | null>(null);
+
+  // Estado para editar abonos individuales dentro de Historial de Abonos
+  const [editingCreditPaymentId, setEditingCreditPaymentId] = useState<string | null>(null);
+  const [editCpCurrencyMode, setEditCpCurrencyMode] = useState<PaymentCurrencyMode>('USD');
+  const [editCpAmount, setEditCpAmount] = useState<string>('');
+  const [editCpRate, setEditCpRate] = useState<string>('');
+  const [editCpMethod, setEditCpMethod] = useState<PaymentMethod>('Pago Móvil');
+  const [editCpPagoMovilAccount, setEditCpPagoMovilAccount] =
+    useState<PagoMovilAccountOption>('BANESCO_PERSONAL');
+  const [editCpTreasuryAccountId, setEditCpTreasuryAccountId] = useState<string>('');
+  const [editCpDate, setEditCpDate] = useState<string>('');
+  const [editCpReference, setEditCpReference] = useState<string>('');
+  const [editCpNotes, setEditCpNotes] = useState<string>('');
+  const [editCpError, setEditCpError] = useState<string | null>(null);
 
   // Modal para editar cliente / tipo de venta / cuenta destino
   const [editSaleModal, setEditSaleModal] = useState<Sale | null>(null);
@@ -1610,15 +1627,19 @@ export const SalesDatabaseView: React.FC = () => {
         : /smcc|4333/i.test(sale.treasuryAccountName || '')
           ? 'BANESCO_SMCC'
           : 'BANESCO_PERSONAL');
+    const creditPaymentMovIds = new Set(
+      (sale.creditPayments || []).map((p) => p.treasuryMovementId).filter(Boolean) as string[]
+    );
     const linkedMov =
-      (sale.treasuryMovementId
+      (sale.treasuryMovementId && !creditPaymentMovIds.has(sale.treasuryMovementId)
         ? treasuryMovements.find((m) => m.id === sale.treasuryMovementId)
         : undefined) ||
       treasuryMovements.find(
         (m) =>
           m.saleId === sale.id &&
           m.type === 'INGRESO' &&
-          m.category !== 'Cobro Cuentas por Cobrar'
+          m.category !== 'Cobro Cuentas por Cobrar' &&
+          !creditPaymentMovIds.has(m.id)
       );
     const existingAccId = linkedMov?.accountId || sale.treasuryAccountId || '';
     const matchedAccId =
@@ -1722,11 +1743,12 @@ export const SalesDatabaseView: React.FC = () => {
     );
     const isSaleCurrentlyDeferred =
       sale.paymentType === 'CREDITO' || sale.paymentType === 'APARTADO';
-    const initialDownPaymentNum = isSaleCurrentlyDeferred
-      ? linkedMov
-        ? Math.max(0, Number(linkedMov.amountUSD) || 0)
-        : Math.max(0, Math.round(((sale.creditPaidAmount || 0) - existingSubsequentSum) * 100) / 100)
-      : 0;
+    const initialDownPaymentNum =
+      isSaleCurrentlyDeferred && !sale.serviceOrderId
+        ? linkedMov
+          ? Math.max(0, Number(linkedMov.amountUSD) || 0)
+          : Math.max(0, Math.round(((sale.creditPaidAmount || 0) - existingSubsequentSum) * 100) / 100)
+        : 0;
 
     setEditSaleModal(sale);
     setEditCustomerId('');
@@ -2423,6 +2445,100 @@ export const SalesDatabaseView: React.FC = () => {
       showToast(`Factura ${editSaleModal.invoiceNumber} actualizada y asignada a ${cleanName}`);
     }
     setEditSaleModal(null);
+  };
+
+  const handleStartEditCreditPayment = (sale: Sale, p: CreditPaymentRecord) => {
+    const pRate = p.bcvRate && p.bcvRate > 0 ? p.bcvRate : sale.bcvRate || rate;
+    const isBs =
+      p.currencyMode === 'BS' ||
+      (!p.currencyMode && isBsPaymentMethod(p.paymentMethod));
+    const pBs = Number(p.amountBs) > 0 ? Number(p.amountBs) : Number(p.amountUSD) * pRate;
+    const pmAcc: PagoMovilAccountOption =
+      p.pagoMovilAccount ||
+      (/provincial/i.test(p.treasuryAccountName || '')
+        ? 'PROVINCIAL'
+        : /smcc|4333/i.test(p.treasuryAccountName || '')
+          ? 'BANESCO_SMCC'
+          : 'BANESCO_PERSONAL');
+    const matchedAccId =
+      (p.treasuryAccountId &&
+        treasuryAccounts.some((a) => a.id === p.treasuryAccountId) &&
+        p.treasuryAccountId) ||
+      findMatchingTreasuryAccountId(p.paymentMethod, pmAcc);
+
+    setEditingCreditPaymentId(p.id);
+    setEditCpCurrencyMode(isBs ? 'BS' : 'USD');
+    setEditCpAmount((isBs ? pBs : Number(p.amountUSD) || 0).toFixed(2));
+    setEditCpRate(pRate.toFixed(2));
+    setEditCpMethod(p.paymentMethod || 'Pago Móvil');
+    setEditCpPagoMovilAccount(pmAcc);
+    setEditCpTreasuryAccountId(matchedAccId);
+    setEditCpDate(p.date ? getVenezuelaYmd(p.date) : getVenezuelaTodayYmd());
+    setEditCpReference(p.reference || '');
+    setEditCpNotes(p.notes || '');
+    setEditCpError(null);
+  };
+
+  const handleCancelEditCreditPayment = () => {
+    setEditingCreditPaymentId(null);
+    setEditCpError(null);
+  };
+
+  const handleSaveEditCreditPayment = (sale: Sale, p: CreditPaymentRecord) => {
+    const parsedAmt = parseFloat(editCpAmount);
+    const parsedRate = parseFloat(editCpRate);
+    if (!Number.isFinite(parsedAmt) || parsedAmt <= 0) {
+      setEditCpError(
+        editCpCurrencyMode === 'BS'
+          ? 'Ingresa un monto en Bolívares mayor a 0.'
+          : 'Ingresa un monto en USD mayor a 0.'
+      );
+      return;
+    }
+    if (!Number.isFinite(parsedRate) || parsedRate <= 0) {
+      setEditCpError('Ingresa una tasa BCV válida mayor a 0.');
+      return;
+    }
+    if (!editCpDate || !/^\d{4}-\d{2}-\d{2}$/.test(editCpDate)) {
+      setEditCpError('Selecciona una fecha válida para el abono.');
+      return;
+    }
+    const cleanRate = Math.round(parsedRate * 100) / 100;
+    const amountBs =
+      editCpCurrencyMode === 'BS'
+        ? Math.round(parsedAmt * 100) / 100
+        : Math.round(parsedAmt * cleanRate * 100) / 100;
+    const amountUSD =
+      editCpCurrencyMode === 'BS'
+        ? Math.round((amountBs / cleanRate) * 100) / 100
+        : Math.round(parsedAmt * 100) / 100;
+
+    const res = updateCreditPayment(sale.id, p.id, {
+      amountUSD,
+      amountBs,
+      currencyMode: editCpCurrencyMode,
+      bcvRate: cleanRate,
+      paymentMethod: editCpMethod,
+      pagoMovilAccount: editCpMethod === 'Pago Móvil' ? editCpPagoMovilAccount : undefined,
+      explicitTreasuryAccountId: editCpTreasuryAccountId || undefined,
+      date: editCpDate,
+      reference: editCpReference.trim() || undefined,
+      notes: editCpNotes.trim() || undefined,
+    });
+
+    if (!res) {
+      setEditCpError('No se pudo actualizar el abono. Verifica los datos e intenta de nuevo.');
+      return;
+    }
+
+    setSelectedSaleDetail(res.updatedSale);
+    setEditingCreditPaymentId(null);
+    setEditCpError(null);
+    showToast(
+      editCpCurrencyMode === 'BS'
+        ? `Abono actualizado: ${formatBs(amountBs)} (Equiv. ${formatUSD(amountUSD)}) · Tesorería sincronizada`
+        : `Abono actualizado: ${formatUSD(amountUSD)} (${formatBs(amountBs)}) · Tesorería sincronizada`
+    );
   };
 
   const handleSendReminder = (sale: Sale, e?: React.MouseEvent) => {
@@ -4172,7 +4288,11 @@ export const SalesDatabaseView: React.FC = () => {
               </div>
               <button
                 type="button"
-                onClick={() => setSelectedSaleDetail(null)}
+                onClick={() => {
+                  setEditingCreditPaymentId(null);
+                  setEditCpError(null);
+                  setSelectedSaleDetail(null);
+                }}
                 className="p-1 text-slate-400 hover:text-white rounded-lg cursor-pointer"
               >
                 <X className="w-5 h-5" />
@@ -4435,31 +4555,261 @@ export const SalesDatabaseView: React.FC = () => {
                             p.paymentMethod === 'Efectivo Bs' ||
                             p.paymentMethod === 'Punto de Venta (Bs)' ||
                             p.paymentMethod === 'Transferencia Bancaria Bs'));
+                      const isEditingThis = editingCreditPaymentId === p.id;
+                      const previewRate = parseFloat(editCpRate) > 0 ? parseFloat(editCpRate) : p.bcvRate || rate;
+                      const previewAmt = parseFloat(editCpAmount) || 0;
+                      const previewOther =
+                        editCpCurrencyMode === 'BS'
+                          ? formatUSD(previewRate > 0 ? previewAmt / previewRate : 0)
+                          : formatBs(previewAmt * previewRate);
+
                       return (
                         <div
                           key={p.id}
-                          className="flex items-center justify-between gap-2 text-xs text-slate-700 border-b border-emerald-200/70 pb-1.5 last:border-b-0 last:pb-0"
+                          className="border-b border-emerald-200/70 pb-2 last:border-b-0 last:pb-0 space-y-2"
                         >
-                          <div className="min-w-0">
-                            <span className="font-semibold text-slate-900 block truncate">
-                              {new Date(p.date).toLocaleDateString('es-VE')} · {p.paymentMethod}
-                            </span>
-                            {(p.reference || p.notes) && (
-                              <span className="text-[10px] text-slate-500 block truncate">
-                                {p.reference ? `Ref: ${p.reference}` : ''}
-                                {p.reference && p.notes ? ' · ' : ''}
-                                {p.notes || ''}
+                          <div className="flex items-center justify-between gap-2 text-xs text-slate-700">
+                            <div className="min-w-0">
+                              <span className="font-semibold text-slate-900 block truncate">
+                                {new Date(p.date).toLocaleDateString('es-VE')} · {p.paymentMethod}
+                                {p.treasuryAccountName ? ` · ${p.treasuryAccountName}` : ''}
                               </span>
-                            )}
+                              {(p.reference || p.notes) && (
+                                <span className="text-[10px] text-slate-500 block truncate">
+                                  {p.reference ? `Ref: ${p.reference}` : ''}
+                                  {p.reference && p.notes ? ' · ' : ''}
+                                  {p.notes || ''}
+                                </span>
+                              )}
+                            </div>
+                            <div className="flex items-center gap-2 shrink-0">
+                              <div className="text-right font-mono">
+                                <span className="font-bold text-emerald-800 block">
+                                  {isBsPaid ? `+${formatBs(pBs)}` : `+${formatUSD(p.amountUSD)}`}
+                                </span>
+                                <span className="text-[10px] text-slate-500 block">
+                                  {isBsPaid ? `Equiv. ${formatUSD(p.amountUSD)}` : formatBs(pBs)}
+                                </span>
+                              </div>
+                              {!selectedSaleDetail.isVoided && selectedSaleDetail.creditStatus !== 'ANULADO' && (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    isEditingThis
+                                      ? handleCancelEditCreditPayment()
+                                      : handleStartEditCreditPayment(selectedSaleDetail, p)
+                                  }
+                                  className={`p-1.5 rounded-lg border cursor-pointer transition-colors ${
+                                    isEditingThis
+                                      ? 'bg-slate-900 text-white border-slate-900'
+                                      : 'bg-white text-slate-600 border-emerald-200 hover:text-amber-800 hover:border-amber-300 hover:bg-amber-50'
+                                  }`}
+                                  title={isEditingThis ? 'Cerrar edición' : 'Editar este abono'}
+                                >
+                                  {isEditingThis ? <X className="w-3.5 h-3.5" /> : <Edit2 className="w-3.5 h-3.5" />}
+                                </button>
+                              )}
+                            </div>
                           </div>
-                          <div className="text-right font-mono shrink-0">
-                            <span className="font-bold text-emerald-800 block">
-                              {isBsPaid ? `+${formatBs(pBs)}` : `+${formatUSD(p.amountUSD)}`}
-                            </span>
-                            <span className="text-[10px] text-slate-500 block">
-                              {isBsPaid ? `Equiv. ${formatUSD(p.amountUSD)}` : formatBs(pBs)}
-                            </span>
-                          </div>
+
+                          {isEditingThis && (
+                            <div className="p-3 rounded-xl bg-white border border-amber-300 shadow-xs space-y-2.5 text-xs">
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="font-bold text-slate-900 text-[11px] uppercase tracking-wider">
+                                  Editar Abono
+                                </span>
+                                <div className="inline-flex rounded-lg bg-slate-100 p-0.5 border border-slate-200">
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      if (editCpCurrencyMode !== 'USD') {
+                                        const curBs = parseFloat(editCpAmount) || 0;
+                                        const rVal = parseFloat(editCpRate) > 0 ? parseFloat(editCpRate) : rate;
+                                        setEditCpCurrencyMode('USD');
+                                        setEditCpAmount((rVal > 0 ? curBs / rVal : 0).toFixed(2));
+                                      }
+                                    }}
+                                    className={`px-2 py-0.5 rounded-md text-[10px] font-bold cursor-pointer ${
+                                      editCpCurrencyMode === 'USD'
+                                        ? 'bg-emerald-600 text-white'
+                                        : 'text-slate-600 hover:text-slate-900'
+                                    }`}
+                                  >
+                                    USD ($)
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      if (editCpCurrencyMode !== 'BS') {
+                                        const curUsd = parseFloat(editCpAmount) || 0;
+                                        const rVal = parseFloat(editCpRate) > 0 ? parseFloat(editCpRate) : rate;
+                                        setEditCpCurrencyMode('BS');
+                                        setEditCpAmount((curUsd * rVal).toFixed(2));
+                                      }
+                                    }}
+                                    className={`px-2 py-0.5 rounded-md text-[10px] font-bold cursor-pointer ${
+                                      editCpCurrencyMode === 'BS'
+                                        ? 'bg-blue-600 text-white'
+                                        : 'text-slate-600 hover:text-slate-900'
+                                    }`}
+                                  >
+                                    Bolívares (Bs.)
+                                  </button>
+                                </div>
+                              </div>
+
+                              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                                <div>
+                                  <label className="block text-[10px] font-bold text-slate-600 mb-0.5">
+                                    Monto ({editCpCurrencyMode === 'BS' ? 'Bs.' : 'USD'}) *
+                                  </label>
+                                  <input
+                                    type="number"
+                                    min={0}
+                                    step="any"
+                                    value={editCpAmount}
+                                    onChange={(e) => setEditCpAmount(e.target.value)}
+                                    className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 font-mono font-bold text-slate-900 bg-white"
+                                  />
+                                  <span className="text-[10px] text-slate-500 font-mono">
+                                    Equiv. {previewOther}
+                                  </span>
+                                </div>
+                                <div>
+                                  <label className="block text-[10px] font-bold text-slate-600 mb-0.5">
+                                    Tasa BCV
+                                  </label>
+                                  <input
+                                    type="number"
+                                    min={0.01}
+                                    step="any"
+                                    value={editCpRate}
+                                    onChange={(e) => setEditCpRate(e.target.value)}
+                                    className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 font-mono text-slate-900 bg-white"
+                                  />
+                                </div>
+                                <div>
+                                  <label className="block text-[10px] font-bold text-slate-600 mb-0.5">
+                                    Fecha *
+                                  </label>
+                                  <input
+                                    type="date"
+                                    value={editCpDate}
+                                    onChange={(e) => setEditCpDate(e.target.value)}
+                                    className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 text-slate-900 bg-white"
+                                  />
+                                </div>
+                              </div>
+
+                              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                                <div>
+                                  <label className="block text-[10px] font-bold text-slate-600 mb-0.5">
+                                    Método de Pago
+                                  </label>
+                                  <select
+                                    value={editCpMethod}
+                                    onChange={(e) => {
+                                      const nextMethod = e.target.value as PaymentMethod;
+                                      setEditCpMethod(nextMethod);
+                                      setEditCpTreasuryAccountId(
+                                        findMatchingTreasuryAccountId(nextMethod, editCpPagoMovilAccount)
+                                      );
+                                    }}
+                                    className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 text-slate-900 bg-white"
+                                  >
+                                    <option value="Pago Móvil">Pago Móvil</option>
+                                    <option value="Efectivo Bs">Efectivo Bs</option>
+                                    <option value="Punto de Venta (Bs)">Punto de Venta (Bs)</option>
+                                    <option value="Transferencia Bancaria Bs">Transferencia Bancaria Bs</option>
+                                    <option value="Dólares Efectivo (USD)">Dólares Efectivo (USD)</option>
+                                    <option value="Binance Pay (USDT)">Binance Pay (USDT)</option>
+                                  </select>
+                                </div>
+                                <div>
+                                  <label className="block text-[10px] font-bold text-slate-600 mb-0.5">
+                                    Cuenta Destino (Tesorería)
+                                  </label>
+                                  <select
+                                    value={editCpTreasuryAccountId}
+                                    onChange={(e) => {
+                                      const accId = e.target.value;
+                                      setEditCpTreasuryAccountId(accId);
+                                      const acc = treasuryAccounts.find((a) => a.id === accId);
+                                      if (editCpMethod === 'Pago Móvil' && acc) {
+                                        if (/provincial/i.test(acc.name)) {
+                                          setEditCpPagoMovilAccount('PROVINCIAL');
+                                        } else if (/smcc|4333/i.test(`${acc.name} ${acc.accountNumber || ''}`)) {
+                                          setEditCpPagoMovilAccount('BANESCO_SMCC');
+                                        } else {
+                                          setEditCpPagoMovilAccount('BANESCO_PERSONAL');
+                                        }
+                                      }
+                                    }}
+                                    className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 text-slate-900 bg-white"
+                                  >
+                                    <option value="">Automática según método</option>
+                                    {treasuryAccounts
+                                      .filter((a) => !a.isPersonalAccount)
+                                      .map((acc) => (
+                                        <option key={acc.id} value={acc.id}>
+                                          {acc.name} ({acc.currency})
+                                        </option>
+                                      ))}
+                                  </select>
+                                </div>
+                              </div>
+
+                              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                                <div>
+                                  <label className="block text-[10px] font-bold text-slate-600 mb-0.5">
+                                    Referencia
+                                  </label>
+                                  <input
+                                    type="text"
+                                    value={editCpReference}
+                                    onChange={(e) => setEditCpReference(e.target.value)}
+                                    placeholder="Nro. de referencia"
+                                    className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 text-slate-900 bg-white"
+                                  />
+                                </div>
+                                <div>
+                                  <label className="block text-[10px] font-bold text-slate-600 mb-0.5">
+                                    Nota
+                                  </label>
+                                  <input
+                                    type="text"
+                                    value={editCpNotes}
+                                    onChange={(e) => setEditCpNotes(e.target.value)}
+                                    placeholder="Observación opcional"
+                                    className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 text-slate-900 bg-white"
+                                  />
+                                </div>
+                              </div>
+
+                              {editCpError && (
+                                <p className="text-[11px] font-semibold text-rose-700 bg-rose-50 border border-rose-200 rounded-lg px-2.5 py-1.5">
+                                  {editCpError}
+                                </p>
+                              )}
+
+                              <div className="flex items-center justify-end gap-2 pt-1">
+                                <button
+                                  type="button"
+                                  onClick={handleCancelEditCreditPayment}
+                                  className="px-3 py-1.5 rounded-lg border border-slate-300 text-slate-700 font-semibold hover:bg-slate-100 cursor-pointer"
+                                >
+                                  Cancelar
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => handleSaveEditCreditPayment(selectedSaleDetail, p)}
+                                  className="px-3.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-bold cursor-pointer shadow-xs"
+                                >
+                                  Guardar Cambios
+                                </button>
+                              </div>
+                            </div>
+                          )}
                         </div>
                       );
                     })}
@@ -5408,6 +5758,28 @@ export const SalesDatabaseView: React.FC = () => {
                               ? 'Selecciona abajo el método y cuenta de Tesorería donde cayó ese abono inicial.'
                               : 'Al guardar con abono $0, se revertirá cualquier ingreso previo de esta venta en Tesorería y el monto quedará pendiente en Cuentas por Cobrar.'}
                           </p>
+                          {(editSaleModal.creditPayments || []).length > 0 && (
+                            <div className="pt-1.5 border-t border-amber-200/80 flex flex-wrap items-center justify-between gap-2">
+                              <span className="text-[10px] font-semibold text-amber-950">
+                                {(editSaleModal.creditPayments || []).length} abono(s) registrado(s) en el historial
+                                {editSaleModal.serviceOrderId ? ' (sincronizado con Orden de Taller)' : ''}.
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const target = editSaleModal;
+                                  const firstPay = (target.creditPayments || [])[0];
+                                  setEditSaleModal(null);
+                                  setSelectedSaleDetail(target);
+                                  if (firstPay) handleStartEditCreditPayment(target, firstPay);
+                                }}
+                                className="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[10px] font-bold flex items-center gap-1 cursor-pointer shadow-2xs"
+                              >
+                                <Edit2 className="w-3 h-3" />
+                                <span>Editar abonos registrados</span>
+                              </button>
+                            </div>
+                          )}
                         </div>
                       );
                     })() : editSaleModal.paymentType === 'CREDITO' || editSaleModal.paymentType === 'APARTADO' ? (
@@ -6186,15 +6558,22 @@ export const SalesDatabaseView: React.FC = () => {
                       const isVoided = Boolean(
                         editSaleModal.isVoided || editSaleModal.creditStatus === 'ANULADO'
                       );
+                      const creditPaymentMovIds = new Set(
+                        (editSaleModal.creditPayments || [])
+                          .map((p) => p.treasuryMovementId)
+                          .filter(Boolean) as string[]
+                      );
                       const linkedMov =
-                        (editSaleModal.treasuryMovementId
+                        (editSaleModal.treasuryMovementId &&
+                        !creditPaymentMovIds.has(editSaleModal.treasuryMovementId)
                           ? treasuryMovements.find((m) => m.id === editSaleModal.treasuryMovementId)
                           : undefined) ||
                         treasuryMovements.find(
                           (m) =>
                             m.saleId === editSaleModal.id &&
                             m.type === 'INGRESO' &&
-                            m.category !== 'Cobro Cuentas por Cobrar'
+                            m.category !== 'Cobro Cuentas por Cobrar' &&
+                            !creditPaymentMovIds.has(m.id)
                         );
                       const chosenAcc = treasuryAccounts.find((a) => a.id === editTreasuryAccountId);
                       const newAccName =

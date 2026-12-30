@@ -11,6 +11,7 @@ import {
   getProductUnitInfo,
   formatProductWeight,
   formatPublicStockValue,
+  Customer,
 } from '../../types';
 import { VENEZUELA_LOCATIONS } from '../../data/venezuela';
 import {
@@ -36,6 +37,9 @@ import {
   Clock,
   Percent,
   Scale,
+  UserPlus,
+  UserCheck,
+  Search,
 } from 'lucide-react';
 import {
   normalizeImageUrl,
@@ -57,6 +61,28 @@ interface CartDrawerProps {
   initialStep?: 'cart' | 'checkout';
 }
 
+function normalizeDocDigits(raw?: string | null): string {
+  const digits = (raw || '').replace(/\D/g, '');
+  return digits.length >= 5 && !/^0+$/.test(digits) ? digits : '';
+}
+
+function normalizeDocAlnum(raw?: string | null): string {
+  return (raw || '').trim().toLowerCase().replace(/[^a-z0-9]/g, '');
+}
+
+function formatVenezuelanDoc(raw: string): string {
+  const trimmed = raw.trim().toUpperCase().replace(/\s+/g, '');
+  if (!trimmed) return '';
+  if (/^[VEJGP]-?\d/.test(trimmed)) {
+    const prefix = trimmed[0];
+    const rest = trimmed.slice(1).replace(/^-/, '').replace(/\./g, '');
+    return `${prefix}-${rest}`;
+  }
+  const digits = trimmed.replace(/\D/g, '');
+  if (digits.length >= 5) return `V-${digits}`;
+  return trimmed;
+}
+
 export const CartDrawer: React.FC<CartDrawerProps> = ({ isOpen, onClose, initialStep = 'cart' }) => {
   const {
     cart,
@@ -73,6 +99,8 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({ isOpen, onClose, initial
     settings,
     setWhatsappModalData,
     currentUser,
+    customers,
+    addCustomer,
   } = useApp();
 
   const [step, setStep] = useState<'cart' | 'checkout' | 'success'>(initialStep);
@@ -80,19 +108,14 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({ isOpen, onClose, initial
   const [customerName, setCustomerName] = useState(currentUser?.name || '');
   const [customerPhone, setCustomerPhone] = useState(currentUser?.phone || '');
   const [customerDocument, setCustomerDocument] = useState(currentUser?.documentId || '');
-
-  useEffect(() => {
-    if (isOpen) {
-      setStep(initialStep || 'cart');
-      setFormError(null);
-      if (currentUser) {
-        if (!customerName) setCustomerName(currentUser.name || '');
-        if (!customerPhone) setCustomerPhone(currentUser.phone || '');
-        if (!customerDocument) setCustomerDocument(currentUser.documentId || '');
-        if (!recipientDocument) setRecipientDocument(currentUser.documentId || '');
-      }
-    }
-  }, [isOpen, initialStep, currentUser]);
+  const [customerEmail, setCustomerEmail] = useState(currentUser?.email || '');
+  const [docInput, setDocInput] = useState(currentUser?.documentId || '');
+  const [docLookupStatus, setDocLookupStatus] = useState<
+    'idle' | 'found' | 'not_found' | 'registering'
+  >('idle');
+  const [matchedCustomer, setMatchedCustomer] = useState<Customer | null>(null);
+  const [justRegisteredNotice, setJustRegisteredNotice] = useState(false);
+  const [docError, setDocError] = useState<string | null>(null);
 
   const [deliveryType, setDeliveryType] = useState<OnlineOrderDeliveryType>('RETIRO_TIENDA');
   const [shippingAgency, setShippingAgency] = useState<ShippingAgency>('MRW');
@@ -109,6 +132,146 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({ isOpen, onClose, initial
   const [copiedBank, setCopiedBank] = useState<string | null>(null);
   const [completedOrderCode, setCompletedOrderCode] = useState<string>('');
   const [formError, setFormError] = useState<string | null>(null);
+
+  const findCustomerByDoc = (rawDoc: string): Customer | null => {
+    const qDigits = normalizeDocDigits(rawDoc);
+    const qAlnum = normalizeDocAlnum(rawDoc);
+    if (!qDigits && qAlnum.length < 5) return null;
+    return (
+      customers.find((c) => {
+        const cDigits = normalizeDocDigits(c.documentId);
+        const cAlnum = normalizeDocAlnum(c.documentId);
+        if (qDigits && cDigits && cDigits === qDigits) return true;
+        if (qAlnum.length >= 5 && cAlnum && cAlnum === qAlnum) return true;
+        return false;
+      }) || null
+    );
+  };
+
+  const applyCustomerToForm = (cust: Customer, fallbackDoc?: string) => {
+    const resolvedDoc = cust.documentId || fallbackDoc || '';
+    setMatchedCustomer(cust);
+    setCustomerDocument(resolvedDoc);
+    setDocInput(resolvedDoc);
+    setCustomerName(cust.name || '');
+    setCustomerPhone(cust.phone || '');
+    setCustomerEmail(cust.email || '');
+    if (cust.state && VENEZUELA_LOCATIONS.some((l) => l.state === cust.state)) {
+      setSelectedState(cust.state);
+      if (cust.city) setSelectedCity(cust.city);
+    } else if (cust.city) {
+      setSelectedCity(cust.city);
+    }
+    if (cust.address && !address.trim()) {
+      setAddress(cust.address);
+    }
+    setRecipientName(cust.name || '');
+    setRecipientPhone(cust.phone || '');
+    setRecipientDocument(resolvedDoc);
+    setDocLookupStatus('found');
+    setDocError(null);
+    setFormError(null);
+  };
+
+  const handleLookupDocument = (rawInput?: string) => {
+    const source = (rawInput ?? docInput).trim();
+    const qDigits = normalizeDocDigits(source);
+    const qAlnum = normalizeDocAlnum(source);
+    setJustRegisteredNotice(false);
+    setFormError(null);
+
+    if (!qDigits && qAlnum.length < 5) {
+      setDocError('Ingresa un número de cédula o RIF válido (mínimo 5 dígitos).');
+      return;
+    }
+
+    setDocError(null);
+    const formatted = formatVenezuelanDoc(source);
+    setDocInput(formatted);
+    setCustomerDocument(formatted);
+
+    const found = findCustomerByDoc(formatted);
+    if (found) {
+      applyCustomerToForm(found, formatted);
+    } else {
+      setMatchedCustomer(null);
+      setCustomerName('');
+      setCustomerPhone('');
+      setCustomerEmail('');
+      setRecipientDocument(formatted);
+      setDocLookupStatus('not_found');
+    }
+  };
+
+  const handleChangeDocument = () => {
+    setDocLookupStatus('idle');
+    setMatchedCustomer(null);
+    setJustRegisteredNotice(false);
+    setDocError(null);
+    setFormError(null);
+    setCustomerName('');
+    setCustomerPhone('');
+    setCustomerEmail('');
+  };
+
+  const handleRegisterNewCustomer = () => {
+    setDocError(null);
+    setFormError(null);
+    const formattedDoc = formatVenezuelanDoc(docInput || customerDocument);
+    if (!normalizeDocDigits(formattedDoc) && normalizeDocAlnum(formattedDoc).length < 5) {
+      setDocError('Ingresa un número de cédula o RIF válido.');
+      return;
+    }
+    if (!customerName.trim()) {
+      setDocError('Por favor ingresa tu nombre y apellido completo.');
+      return;
+    }
+    if (!customerPhone.trim() || customerPhone.replace(/\D/g, '').length < 7) {
+      setDocError('Por favor ingresa un número de teléfono / WhatsApp válido.');
+      return;
+    }
+
+    const existing = findCustomerByDoc(formattedDoc);
+    if (existing) {
+      applyCustomerToForm(existing, formattedDoc);
+      return;
+    }
+
+    const created = addCustomer({
+      name: customerName.trim(),
+      phone: customerPhone.trim(),
+      documentId: formattedDoc,
+      email: customerEmail.trim() || undefined,
+      state: selectedState || settings.state || 'Mérida',
+      city: selectedCity || settings.city || 'Mérida',
+      address: address.trim() || undefined,
+      notes: 'Registrado desde Tienda Online (Checkout)',
+    });
+    setJustRegisteredNotice(true);
+    applyCustomerToForm(created, formattedDoc);
+  };
+
+  useEffect(() => {
+    if (isOpen) {
+      setStep(initialStep || 'cart');
+      setFormError(null);
+      setDocError(null);
+      if (currentUser?.documentId && docLookupStatus === 'idle') {
+        const found = findCustomerByDoc(currentUser.documentId);
+        if (found) {
+          applyCustomerToForm(found, currentUser.documentId);
+        } else {
+          setDocInput(currentUser.documentId);
+          setCustomerDocument(currentUser.documentId);
+          setCustomerName(currentUser.name || '');
+          setCustomerPhone(currentUser.phone || '');
+          setCustomerEmail(currentUser.email || '');
+          setRecipientDocument(currentUser.documentId);
+        }
+      }
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isOpen, initialStep, currentUser]);
 
   if (!isOpen) return null;
 
@@ -131,13 +294,19 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({ isOpen, onClose, initial
     e.preventDefault();
     setFormError(null);
 
-    if (!customerName.trim() || !customerPhone.trim()) {
-      setFormError('Por favor ingresa tu nombre completo y teléfono de WhatsApp.');
+    if (docLookupStatus !== 'found') {
+      setDocError('Primero verifica tu número de cédula (o regístrate como nuevo cliente) para continuar.');
+      setFormError('Primero verifica tu número de cédula o regístrate como nuevo cliente.');
       return;
     }
 
     if (!customerDocument.trim()) {
       setFormError('Por favor ingresa tu número de Cédula de Identidad o RIF para registrar tu factura.');
+      return;
+    }
+
+    if (!customerName.trim() || !customerPhone.trim()) {
+      setFormError('Por favor ingresa tu nombre completo y teléfono de WhatsApp.');
       return;
     }
 
@@ -547,42 +716,293 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({ isOpen, onClose, initial
                 </div>
               )}
 
-              {/* Customer info */}
+              {/* Step 1: Cédula-first Customer Identification & Registration */}
               <div className="bg-white p-4 rounded-xl border border-slate-200 shadow-2xs space-y-3">
-                <h3 className="text-xs font-bold text-slate-900 uppercase tracking-wider flex items-center gap-1.5">
-                  <Phone className="w-3.5 h-3.5 text-amber-600" />
-                  <span>Datos de Contacto y Facturación (Venezuela)</span>
-                </h3>
-
-                <div>
-                  <label className="block text-[11px] font-semibold text-slate-700 mb-1">
-                    Nombre Completo *
-                  </label>
-                  <input
-                    type="text"
-                    required
-                    value={customerName}
-                    onChange={(e) => setCustomerName(e.target.value)}
-                    placeholder="Ej. Juan Pérez"
-                    className="w-full text-xs p-2.5 rounded-lg border border-slate-200 bg-slate-50 focus:bg-white focus:outline-hidden focus:border-amber-500"
-                  />
+                <div className="flex items-center justify-between gap-2">
+                  <h3 className="text-xs font-bold text-slate-900 uppercase tracking-wider flex items-center gap-1.5">
+                    <User className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+                    <span>Identificación del Cliente (Cédula / RIF)</span>
+                  </h3>
+                  {docLookupStatus !== 'idle' && (
+                    <button
+                      type="button"
+                      onClick={handleChangeDocument}
+                      className="text-[11px] font-bold text-amber-700 hover:text-amber-900 hover:underline cursor-pointer shrink-0"
+                    >
+                      Cambiar cédula
+                    </button>
+                  )}
                 </div>
 
-                <div>
-                  <label className="block text-[11px] font-semibold text-slate-700 mb-1">
-                    Teléfono / WhatsApp * (Para confirmación y factura)
-                  </label>
-                  <input
-                    type="tel"
-                    required
-                    value={customerPhone}
-                    onChange={(e) => setCustomerPhone(e.target.value)}
-                    placeholder="Ej. 0414-1234567 o 0424-9876543"
-                    className="w-full text-xs p-2.5 rounded-lg border border-slate-200 bg-slate-50 focus:bg-white focus:outline-hidden focus:border-amber-500 font-mono"
-                  />
-                </div>
+                {docLookupStatus === 'idle' && (
+                  <div className="space-y-2.5">
+                    <p className="text-[11px] text-slate-600 leading-snug">
+                      Ingresa tu número de cédula o RIF. Si ya estás registrado, cargaremos tus datos automáticamente.
+                    </p>
+                    <div className="flex items-center gap-2">
+                      <input
+                        type="text"
+                        value={docInput}
+                        onChange={(e) => {
+                          setDocInput(e.target.value);
+                          if (docError) setDocError(null);
+                        }}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') {
+                            e.preventDefault();
+                            handleLookupDocument();
+                          }
+                        }}
+                        placeholder="Ej. V-19996141 o 19996141"
+                        autoFocus
+                        className="flex-1 text-xs p-2.5 rounded-lg border border-slate-300 bg-slate-50 focus:bg-white focus:outline-hidden focus:border-amber-500 font-mono font-semibold"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => handleLookupDocument()}
+                        className="px-4 py-2.5 bg-slate-900 hover:bg-slate-800 text-white font-bold text-xs rounded-lg flex items-center gap-1.5 cursor-pointer shrink-0"
+                      >
+                        <Search className="w-3.5 h-3.5 text-amber-400" />
+                        <span>Buscar</span>
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                {docLookupStatus === 'not_found' && (
+                  <div className="rounded-xl bg-amber-50 border border-amber-300 p-3.5 space-y-2.5">
+                    <div className="flex items-start gap-2 text-xs text-amber-950">
+                      <AlertCircle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                      <div>
+                        <p className="font-bold">
+                          Cédula <span className="font-mono">{customerDocument}</span> no registrada
+                        </p>
+                        <p className="text-[11px] text-amber-900 mt-0.5">
+                          No encontramos un cliente con este número. Regístrate en segundos para continuar con tu compra.
+                        </p>
+                      </div>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setDocError(null);
+                          setDocLookupStatus('registering');
+                        }}
+                        className="flex-1 py-2.5 px-3 bg-slate-900 hover:bg-slate-800 text-white font-bold text-xs rounded-lg flex items-center justify-center gap-1.5 cursor-pointer"
+                      >
+                        <UserPlus className="w-3.5 h-3.5 text-amber-400" />
+                        <span>Registrar nuevo cliente</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={handleChangeDocument}
+                        className="py-2.5 px-3 bg-white hover:bg-slate-100 border border-slate-300 text-slate-700 font-semibold text-xs rounded-lg cursor-pointer"
+                      >
+                        Corregir cédula
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                {docLookupStatus === 'registering' && (
+                  <div className="space-y-3 rounded-xl bg-slate-50 border border-slate-200 p-3.5">
+                    <div className="flex items-center justify-between text-xs">
+                      <span className="font-bold text-slate-900 flex items-center gap-1.5">
+                        <UserPlus className="w-3.5 h-3.5 text-amber-600" />
+                        <span>Registrar Nuevo Cliente</span>
+                      </span>
+                      <span className="font-mono font-bold text-slate-700 bg-white border border-slate-200 px-2 py-0.5 rounded">
+                        {customerDocument}
+                      </span>
+                    </div>
+
+                    <div>
+                      <label className="block text-[11px] font-semibold text-slate-700 mb-1">
+                        Nombre y Apellido *
+                      </label>
+                      <input
+                        type="text"
+                        value={customerName}
+                        onChange={(e) => {
+                          setCustomerName(e.target.value);
+                          if (docError) setDocError(null);
+                        }}
+                        placeholder="Ej. Juan Pérez"
+                        autoFocus
+                        className="w-full text-xs p-2.5 rounded-lg border border-slate-300 bg-white focus:outline-hidden focus:border-amber-500"
+                      />
+                    </div>
+
+                    <div>
+                      <label className="block text-[11px] font-semibold text-slate-700 mb-1">
+                        Teléfono / WhatsApp *
+                      </label>
+                      <input
+                        type="tel"
+                        value={customerPhone}
+                        onChange={(e) => {
+                          setCustomerPhone(e.target.value);
+                          if (docError) setDocError(null);
+                        }}
+                        placeholder="Ej. 0414-1234567"
+                        className="w-full text-xs p-2.5 rounded-lg border border-slate-300 bg-white focus:outline-hidden focus:border-amber-500 font-mono"
+                      />
+                    </div>
+
+                    <div>
+                      <label className="block text-[11px] font-semibold text-slate-700 mb-1">
+                        Correo electrónico (opcional)
+                      </label>
+                      <input
+                        type="email"
+                        value={customerEmail}
+                        onChange={(e) => setCustomerEmail(e.target.value)}
+                        placeholder="Ej. correo@ejemplo.com"
+                        className="w-full text-xs p-2.5 rounded-lg border border-slate-300 bg-white focus:outline-hidden focus:border-amber-500"
+                      />
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-2">
+                      <div>
+                        <label className="block text-[11px] font-semibold text-slate-700 mb-1">
+                          Estado
+                        </label>
+                        <select
+                          value={selectedState}
+                          onChange={(e) => {
+                            const newState = e.target.value;
+                            setSelectedState(newState);
+                            const loc = VENEZUELA_LOCATIONS.find((l) => l.state === newState);
+                            if (loc && loc.cities.length > 0) setSelectedCity(loc.cities[0]);
+                          }}
+                          className="w-full text-xs p-2 rounded-lg border border-slate-300 bg-white font-medium"
+                        >
+                          {VENEZUELA_LOCATIONS.map((loc) => (
+                            <option key={loc.state} value={loc.state}>
+                              {loc.state}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                      <div>
+                        <label className="block text-[11px] font-semibold text-slate-700 mb-1">
+                          Ciudad
+                        </label>
+                        <select
+                          value={selectedCity}
+                          onChange={(e) => setSelectedCity(e.target.value)}
+                          className="w-full text-xs p-2 rounded-lg border border-slate-300 bg-white font-medium"
+                        >
+                          {availableCities.map((c) => (
+                            <option key={c} value={c}>
+                              {c}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    </div>
+
+                    <div>
+                      <label className="block text-[11px] font-semibold text-slate-700 mb-1">
+                        Dirección (opcional)
+                      </label>
+                      <input
+                        type="text"
+                        value={address}
+                        onChange={(e) => setAddress(e.target.value)}
+                        placeholder="Ej. Sector Campo de Oro, Calle 3"
+                        className="w-full text-xs p-2.5 rounded-lg border border-slate-300 bg-white focus:outline-hidden focus:border-amber-500"
+                      />
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={handleRegisterNewCustomer}
+                      className="w-full py-2.5 px-4 bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs rounded-lg flex items-center justify-center gap-1.5 cursor-pointer shadow-xs"
+                    >
+                      <CheckCircle2 className="w-4 h-4" />
+                      <span>Guardar y registrar cliente</span>
+                    </button>
+                  </div>
+                )}
+
+                {docLookupStatus === 'found' && (
+                  <div className="space-y-3">
+                    <div className="rounded-lg bg-emerald-50 border border-emerald-200 px-3 py-2 flex items-center justify-between gap-2 text-xs text-emerald-950">
+                      <span className="font-bold flex items-center gap-1.5 min-w-0">
+                        <UserCheck className="w-4 h-4 text-emerald-600 shrink-0" />
+                        <span className="truncate">
+                          {justRegisteredNotice
+                            ? 'Cliente registrado con éxito'
+                            : 'Cliente registrado encontrado'}
+                        </span>
+                      </span>
+                      <span className="font-mono font-bold text-emerald-800 shrink-0">
+                        {customerDocument}
+                      </span>
+                    </div>
+
+                    <div>
+                      <label className="block text-[11px] font-semibold text-slate-700 mb-1">
+                        Nombre Completo *
+                      </label>
+                      <input
+                        type="text"
+                        required
+                        value={customerName}
+                        onChange={(e) => setCustomerName(e.target.value)}
+                        placeholder="Ej. Juan Pérez"
+                        className="w-full text-xs p-2.5 rounded-lg border border-slate-200 bg-slate-50 focus:bg-white focus:outline-hidden focus:border-amber-500"
+                      />
+                    </div>
+
+                    <div>
+                      <label className="block text-[11px] font-semibold text-slate-700 mb-1 flex items-center gap-1">
+                        <Phone className="w-3 h-3 text-amber-600" />
+                        <span>Teléfono / WhatsApp * (Para confirmación y factura)</span>
+                      </label>
+                      <input
+                        type="tel"
+                        required
+                        value={customerPhone}
+                        onChange={(e) => setCustomerPhone(e.target.value)}
+                        placeholder="Ej. 0414-1234567 o 0424-9876543"
+                        className="w-full text-xs p-2.5 rounded-lg border border-slate-200 bg-slate-50 focus:bg-white focus:outline-hidden focus:border-amber-500 font-mono"
+                      />
+                    </div>
+
+                    {(customerEmail || matchedCustomer?.city || matchedCustomer?.state) && (
+                      <div className="text-[11px] text-slate-600 bg-slate-50 border border-slate-200 rounded-lg px-3 py-2 flex flex-wrap gap-x-3 gap-y-1">
+                        {customerEmail && (
+                          <span>
+                            <strong>Correo:</strong> {customerEmail}
+                          </span>
+                        )}
+                        {(matchedCustomer?.city || matchedCustomer?.state) && (
+                          <span>
+                            <strong>Ubicación:</strong>{' '}
+                            {[matchedCustomer?.city, matchedCustomer?.state].filter(Boolean).join(', ')}
+                          </span>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {docError && (
+                  <div
+                    role="alert"
+                    className="p-2.5 bg-rose-50 border border-rose-200 rounded-lg text-[11px] font-semibold text-rose-700 flex items-start gap-1.5"
+                  >
+                    <AlertCircle className="w-3.5 h-3.5 text-rose-600 shrink-0 mt-0.5" />
+                    <span>{docError}</span>
+                  </div>
+                )}
               </div>
 
+              {docLookupStatus === 'found' && (
+                <>
               {/* Delivery method and Venezuelan Location Selector */}
               <div className="bg-white p-4 rounded-xl border border-slate-200 shadow-2xs space-y-3">
                 <div className="flex items-center justify-between">
@@ -1049,6 +1469,8 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({ isOpen, onClose, initial
                   />
                 </div>
               </div>
+                </>
+              )}
             </form>
           )}
 
@@ -1139,10 +1561,21 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({ isOpen, onClose, initial
                 <button
                   form="checkout-form"
                   type="submit"
-                  className="flex-1 py-3 bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs rounded-xl transition-colors flex items-center justify-center gap-2 shadow-md cursor-pointer"
+                  disabled={docLookupStatus !== 'found'}
+                  className={`flex-1 py-3 font-bold text-xs rounded-xl transition-colors flex items-center justify-center gap-2 shadow-md ${
+                    docLookupStatus !== 'found'
+                      ? 'bg-slate-300 text-slate-500 cursor-not-allowed'
+                      : 'bg-emerald-600 hover:bg-emerald-700 text-white cursor-pointer'
+                  }`}
                 >
                   <CheckCircle2 className="w-4 h-4" />
-                  <span>Confirmar Pedido y Enviar a WhatsApp</span>
+                  <span>
+                    {docLookupStatus === 'found'
+                      ? 'Confirmar Pedido y Enviar a WhatsApp'
+                      : docLookupStatus === 'registering'
+                      ? 'Completa tu registro para continuar'
+                      : 'Ingresa tu cédula para continuar'}
+                  </span>
                 </button>
               </div>
             )}

@@ -491,3 +491,247 @@ export function hasAnyEmbeddedImage(
   return false;
 }
 
+/**
+ * Returns true if the URL is an absolute http(s) URL that points to an external origin
+ * (so <img> tags should include crossOrigin="anonymous").
+ */
+export function isExternalHttpUrl(url?: string): boolean {
+  if (!url) return false;
+  const trimmed = url.trim();
+  if (!/^https?:\/\//i.test(trimmed)) return false;
+  if (typeof window === 'undefined' || !window.location?.origin) return true;
+  try {
+    return new URL(trimmed).origin !== window.location.origin;
+  } catch {
+    return true;
+  }
+}
+
+const normalizeLookupTextForImage = (raw?: string): string =>
+  (raw || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/\s+/g, ' ')
+    .trim();
+
+export interface SaleItemImageLookup {
+  productId?: string;
+  variantId?: string;
+  sku?: string;
+  name?: string;
+  imageUrl?: string;
+}
+
+export interface ProductImageLookup {
+  id: string;
+  sku?: string;
+  name?: string;
+  imageUrl?: string;
+  imageUrls?: string[];
+  hasVariants?: boolean;
+  variants?: Array<{ id?: string; sku?: string; imageUrl?: string }>;
+}
+
+/**
+ * Finds the matching catalog product for a SaleItem, checking productId,
+ * top-level SKU, variant SKU, and finally normalized name.
+ */
+export function findProductForSaleItemImage<T extends ProductImageLookup>(
+  item: SaleItemImageLookup,
+  catalog: T[] = []
+): T | undefined {
+  if (!catalog || catalog.length === 0) return undefined;
+
+  if (item.productId) {
+    const byId = catalog.find((p) => p.id === item.productId);
+    if (byId) return byId;
+  }
+
+  const normSku = (item.sku || '').trim().toLowerCase();
+  if (normSku && !normSku.startsWith('rep-ext-') && normSku !== 'man-obra') {
+    const bySku = catalog.find(
+      (p) =>
+        (p.sku || '').trim().toLowerCase() === normSku ||
+        (Array.isArray(p.variants) &&
+          p.variants.some((v) => (v?.sku || '').trim().toLowerCase() === normSku))
+    );
+    if (bySku) return bySku;
+  }
+
+  const normName = normalizeLookupTextForImage(item.name);
+  if (normName) {
+    const byName = catalog.find((p) => normalizeLookupTextForImage(p.name) === normName);
+    if (byName) return byName;
+  }
+
+  return undefined;
+}
+
+/**
+ * Returns true if the URL is a real uploaded/custom photo (not a stale build asset or built-in preset fallback).
+ */
+export function isRealProductPhotoUrl(rawUrl?: string): boolean {
+  if (!rawUrl || !rawUrl.trim()) return false;
+  if (isStaleViteAssetUrl(rawUrl)) return false;
+  const norm = normalizeImageUrl(rawUrl);
+  if (!norm) return false;
+  return !isPresetFallbackImageUrl(norm);
+}
+
+/**
+ * Resolves an ordered, deduplicated list of candidate photo URLs for a SaleItem/part row.
+ * Prioritizes the item's own saved imageUrl and matched variant photo, then falls back to
+ * the live catalog product's imageUrl, imageUrls[], and remaining variant photos.
+ */
+export function resolveSaleItemImageCandidates(
+  item: SaleItemImageLookup,
+  catalog: ProductImageLookup[] = []
+): string[] {
+  const realCandidates: string[] = [];
+  const fallbackCandidates: string[] = [];
+  const seen = new Set<string>();
+
+  const pushCandidate = (raw?: string) => {
+    if (!raw || !raw.trim()) return;
+    if (isStaleViteAssetUrl(raw)) return;
+    const norm = normalizeImageUrl(raw);
+    if (!norm || seen.has(norm)) return;
+    seen.add(norm);
+    if (isRealProductPhotoUrl(raw)) {
+      realCandidates.push(norm);
+    } else {
+      fallbackCandidates.push(norm);
+    }
+  };
+
+  // 1) Directly saved URL on the order/invoice item
+  pushCandidate(item.imageUrl);
+
+  // 2) Inventory backup lookup by productId / variant / SKU / name
+  const matchedProduct = findProductForSaleItemImage(item, catalog);
+  if (matchedProduct) {
+    if (Array.isArray(matchedProduct.variants) && matchedProduct.variants.length > 0) {
+      const normSku = (item.sku || '').trim().toLowerCase();
+      const matchedVariant =
+        (item.variantId
+          ? matchedProduct.variants.find((v) => v?.id === item.variantId)
+          : undefined) ||
+        (normSku
+          ? matchedProduct.variants.find((v) => (v?.sku || '').trim().toLowerCase() === normSku)
+          : undefined);
+      if (matchedVariant?.imageUrl) {
+        pushCandidate(matchedVariant.imageUrl);
+      }
+    }
+
+    pushCandidate(matchedProduct.imageUrl);
+    if (Array.isArray(matchedProduct.imageUrls)) {
+      matchedProduct.imageUrls.forEach((u) => pushCandidate(u));
+    }
+    if (Array.isArray(matchedProduct.variants)) {
+      matchedProduct.variants.forEach((v) => pushCandidate(v?.imageUrl));
+    }
+  }
+
+  return realCandidates.length > 0 ? realCandidates : fallbackCandidates;
+}
+
+/**
+ * Returns the best single photo URL for a SaleItem/part row (or empty string if none exists).
+ */
+export function resolveSaleItemImageUrl(
+  item: SaleItemImageLookup,
+  catalog: ProductImageLookup[] = [],
+  includePresetFallback = false
+): string {
+  const candidates = resolveSaleItemImageCandidates(item, catalog);
+  if (candidates.length === 0) return '';
+  if (!includePresetFallback && !isRealProductPhotoUrl(candidates[0])) return '';
+  return candidates[0];
+}
+
+const MAX_PERSISTED_DATA_URL_LENGTH = 12_000;
+
+/**
+ * Ensures a SaleItem stores its resolved photo URL directly inside the item before persisting
+ * to Sales or ServiceOrders. Skips oversized base64 Data URLs to keep Firestore documents compact.
+ */
+export function attachPersistedImageToSaleItem<T extends SaleItemImageLookup & { isService?: boolean }>(
+  item: T,
+  catalog: ProductImageLookup[] = []
+): T {
+  if (item.isService || (item.sku || '').trim().toUpperCase() === 'MAN-OBRA') {
+    return item;
+  }
+
+  const currentValid =
+    item.imageUrl &&
+    item.imageUrl.trim() &&
+    !isStaleViteAssetUrl(item.imageUrl) &&
+    !isPresetFallbackImageUrl(item.imageUrl) &&
+    (!isEmbeddedImageUrl(item.imageUrl) || item.imageUrl.length <= MAX_PERSISTED_DATA_URL_LENGTH)
+      ? normalizeImageUrl(item.imageUrl)
+      : '';
+
+  if (currentValid) {
+    return currentValid === item.imageUrl ? item : { ...item, imageUrl: currentValid };
+  }
+
+  const resolved = resolveSaleItemImageUrl(item, catalog, false);
+  if (
+    resolved &&
+    (!isEmbeddedImageUrl(resolved) || resolved.length <= MAX_PERSISTED_DATA_URL_LENGTH)
+  ) {
+    return { ...item, imageUrl: resolved };
+  }
+
+  return item;
+}
+
+/**
+ * Waits for every <img> element inside the given container (or document) to finish loading
+ * (complete / onload / onerror) before printing or exporting, bounded by timeoutMs so a dead
+ * remote host never blocks the print dialog indefinitely.
+ */
+export async function waitForImagesToLoad(
+  container?: ParentNode | null,
+  timeoutMs = 8000
+): Promise<void> {
+  if (typeof document === 'undefined') return;
+  const root: ParentNode = container || document;
+  const imgs = Array.from(root.querySelectorAll('img'));
+  if (imgs.length === 0) return;
+
+  const waitPromises = imgs.map(
+    (img) =>
+      new Promise<void>((resolve) => {
+        const rawSrc = img.getAttribute('src') || img.src || '';
+        if (!rawSrc) {
+          resolve();
+          return;
+        }
+        if (img.complete) {
+          resolve();
+          return;
+        }
+        let done = false;
+        const finish = () => {
+          if (done) return;
+          done = true;
+          img.removeEventListener('load', finish);
+          img.removeEventListener('error', finish);
+          resolve();
+        };
+        img.addEventListener('load', finish, { once: true });
+        img.addEventListener('error', finish, { once: true });
+      })
+  );
+
+  await Promise.race([
+    Promise.all(waitPromises),
+    new Promise<void>((resolve) => window.setTimeout(resolve, timeoutMs)),
+  ]);
+}
+
+

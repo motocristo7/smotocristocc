@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { useApp } from '../../context/AppContext';
-import { isSaleWithCredit, getMercadoLibreDeliveryStatusMeta } from '../../types';
+import { SaleItem, Product, isSaleWithCredit, getMercadoLibreDeliveryStatusMeta } from '../../types';
 import {
   formatUSD,
   formatBs,
@@ -11,6 +11,15 @@ import {
   getPublicAppOrigin,
 } from '../../utils/whatsapp';
 import { downloadInvoicePDF } from '../../utils/pdfInvoice';
+import {
+  getDisplayImageUrl,
+  getGoogleDriveFallbackCandidates,
+  isExternalHttpUrl,
+  isGoogleDriveUrl,
+  normalizeImageUrl,
+  resolveSaleItemImageCandidates,
+  waitForImagesToLoad,
+} from '../../utils/imageUrl';
 import { RecordCreditPaymentModal } from './RecordCreditPaymentModal';
 import { MercadoLibreDeliveryManager } from '../shared/MercadoLibreTrackingCard';
 import {
@@ -30,7 +39,69 @@ import {
   Truck,
   Clock,
   Edit2,
+  Wrench,
 } from 'lucide-react';
+
+const InvoiceItemThumb: React.FC<{ item: SaleItem; products: Product[] }> = ({ item, products }) => {
+  const isService = Boolean(item.isService || (item.sku || '').trim().toUpperCase() === 'MAN-OBRA');
+
+  const displayCandidates = React.useMemo(() => {
+    if (isService) return [];
+    const base = resolveSaleItemImageCandidates(item, products);
+    const expanded: string[] = [];
+    for (const raw of base) {
+      const normalized = normalizeImageUrl(raw);
+      if (!normalized) continue;
+      expanded.push(getDisplayImageUrl(normalized));
+      if (isGoogleDriveUrl(normalized) || isGoogleDriveUrl(raw)) {
+        expanded.push(...getGoogleDriveFallbackCandidates(raw, 400));
+      } else if (/^https?:\/\//i.test(normalized)) {
+        expanded.push(`/api/image-proxy?url=${encodeURIComponent(normalized)}`);
+      }
+    }
+    return Array.from(new Set(expanded)).filter(Boolean);
+  }, [isService, item.imageUrl, item.productId, item.variantId, item.sku, item.name, products]);
+
+  const candidatesKey = displayCandidates.join('|');
+  const [candidateIdx, setCandidateIdx] = useState(0);
+
+  useEffect(() => {
+    setCandidateIdx(0);
+  }, [candidatesKey]);
+
+  const activeSrc = candidateIdx < displayCandidates.length ? displayCandidates[candidateIdx] : '';
+
+  if (!activeSrc) {
+    return (
+      <div
+        className={`w-9 h-9 rounded-lg border mx-auto flex items-center justify-center shrink-0 ${
+          isService ? 'border-amber-200 bg-amber-50' : 'border-slate-200 bg-slate-50'
+        }`}
+        title={isService ? 'Servicio / Mano de obra' : 'Sin foto disponible'}
+      >
+        {isService ? (
+          <Wrench className="w-4 h-4 text-amber-500" />
+        ) : (
+          <Package className="w-4 h-4 text-slate-300" />
+        )}
+      </div>
+    );
+  }
+
+  return (
+    <div className="w-9 h-9 rounded-lg border border-slate-200 bg-white overflow-hidden mx-auto flex items-center justify-center shrink-0">
+      <img
+        key={activeSrc}
+        src={activeSrc}
+        alt={item.name}
+        crossOrigin={isExternalHttpUrl(activeSrc) ? 'anonymous' : undefined}
+        referrerPolicy="no-referrer"
+        onError={() => setCandidateIdx((prev) => prev + 1)}
+        className="w-full h-full object-contain"
+      />
+    </div>
+  );
+};
 
 export const InvoiceModal: React.FC = () => {
   const {
@@ -46,24 +117,29 @@ export const InvoiceModal: React.FC = () => {
   } = useApp();
   const [downloaded, setDownloaded] = useState(false);
   const [isGeneratingPdf, setIsGeneratingPdf] = useState(false);
+  const [isPreparingPrint, setIsPreparingPrint] = useState(false);
   const [pdfError, setPdfError] = useState<string | null>(null);
+  const [qrCandidateIdx, setQrCandidateIdx] = useState(0);
   const [showPhoneBar, setShowPhoneBar] = useState(false);
   const [manualPhone, setManualPhone] = useState('');
   const [whatsappNotice, setWhatsappNotice] = useState<string | null>(null);
   const [showAddAbonoModal, setShowAddAbonoModal] = useState(false);
   const [showMlDeliveryEditor, setShowMlDeliveryEditor] = useState(false);
   const phoneBarRef = useRef<HTMLDivElement | null>(null);
+  const printContainerRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     setDownloaded(false);
     setIsGeneratingPdf(false);
+    setIsPreparingPrint(false);
     setPdfError(null);
+    setQrCandidateIdx(0);
     setShowPhoneBar(false);
     setManualPhone('');
     setWhatsappNotice(null);
     setShowAddAbonoModal(false);
     setShowMlDeliveryEditor(false);
-  }, [selectedInvoice?.id]);
+  }, [selectedInvoice?.id, settings.bankDetails.pagoMovilQrUrl]);
 
   useEffect(() => {
     if (showPhoneBar) {
@@ -89,9 +165,27 @@ export const InvoiceModal: React.FC = () => {
     settings
   );
 
-  const handlePrint = () => {
-    window.print();
+  const handlePrint = async () => {
+    if (isPreparingPrint) return;
+    setIsPreparingPrint(true);
+    try {
+      await waitForImagesToLoad(printContainerRef.current, 8000);
+      window.print();
+    } finally {
+      setIsPreparingPrint(false);
+    }
   };
+
+  const qrRawUrl = settings.bankDetails.pagoMovilQrUrl || '/assets/pagomovil_qr.jpeg';
+  const qrNormalizedUrl = normalizeImageUrl(qrRawUrl);
+  const qrCandidates = Array.from(
+    new Set([
+      qrNormalizedUrl ? getDisplayImageUrl(qrNormalizedUrl) : '',
+      ...(isGoogleDriveUrl(qrRawUrl) ? getGoogleDriveFallbackCandidates(qrRawUrl, 400) : []),
+      '/assets/pagomovil_qr.jpeg',
+    ])
+  ).filter(Boolean);
+  const activeQrSrc = qrCandidateIdx < qrCandidates.length ? qrCandidates[qrCandidateIdx] : '';
 
   const handleDownloadPDF = async () => {
     if (isGeneratingPdf) return;
@@ -138,7 +232,10 @@ export const InvoiceModal: React.FC = () => {
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-xs overflow-y-auto">
-      <div className="bg-white rounded-2xl shadow-2xl border border-slate-200 w-full max-w-2xl my-8 overflow-hidden animate-in fade-in zoom-in-95 duration-150 print-container">
+      <div
+        ref={printContainerRef}
+        className="bg-white rounded-2xl shadow-2xl border border-slate-200 w-full max-w-2xl my-8 overflow-hidden animate-in fade-in zoom-in-95 duration-150 print-container"
+      >
         {/* Modal Controls Bar (hidden during print) */}
         <div className="bg-slate-900 text-white px-6 py-3.5 flex flex-wrap items-center justify-between gap-3 no-print">
           <div className="flex items-center gap-2">
@@ -189,10 +286,11 @@ export const InvoiceModal: React.FC = () => {
             <button
               type="button"
               onClick={handlePrint}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-slate-800 hover:bg-slate-700 text-slate-200 rounded-md transition-colors cursor-pointer"
+              disabled={isPreparingPrint}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-slate-800 hover:bg-slate-700 disabled:opacity-60 text-slate-200 rounded-md transition-colors cursor-pointer"
             >
               <Printer className="w-3.5 h-3.5" />
-              <span>Imprimir</span>
+              <span>{isPreparingPrint ? 'Cargando fotos...' : 'Imprimir'}</span>
             </button>
             <button
               type="button"
@@ -845,6 +943,7 @@ export const InvoiceModal: React.FC = () => {
             <table className="w-full text-xs">
               <thead>
                 <tr className="border-b border-slate-300 text-slate-500 text-[11px] font-semibold uppercase tracking-wider text-left">
+                  <th className="py-2 w-12 text-center">Foto</th>
                   <th className="py-2 w-12 text-center">Cant.</th>
                   <th className="py-2">Descripción del Repuesto / Servicio</th>
                   <th className="py-2 text-right">Precio ($ USD)</th>
@@ -857,6 +956,9 @@ export const InvoiceModal: React.FC = () => {
                   const itemTotalBs = item.total * rate;
                   return (
                     <tr key={idx} className="hover:bg-slate-50">
+                      <td className="py-2 text-center align-middle">
+                        <InvoiceItemThumb item={item} products={products} />
+                      </td>
                       <td className="py-2.5 text-center font-mono font-medium text-slate-700">{item.quantity}</td>
                       <td className="py-2.5">
                         <p className="font-medium text-slate-900">{item.name}</p>
@@ -1019,11 +1121,21 @@ export const InvoiceModal: React.FC = () => {
                     {formatUSD(pendingBalanceUSD)} ({formatBs(pendingBalanceUSD * rate)})
                   </p>
                 </div>
-                <img
-                  src={settings.bankDetails.pagoMovilQrUrl || '/assets/pagomovil_qr.jpeg'}
-                  alt="QR Pago Móvil"
-                  className="w-16 h-16 object-contain rounded-lg border border-amber-200 shadow-2xs shrink-0 bg-white"
-                />
+                {activeQrSrc ? (
+                  <img
+                    key={activeQrSrc}
+                    src={activeQrSrc}
+                    alt="QR Pago Móvil"
+                    crossOrigin={isExternalHttpUrl(activeQrSrc) ? 'anonymous' : undefined}
+                    referrerPolicy="no-referrer"
+                    onError={() => setQrCandidateIdx((prev) => prev + 1)}
+                    className="w-16 h-16 object-contain rounded-lg border border-amber-200 shadow-2xs shrink-0 bg-white"
+                  />
+                ) : (
+                  <div className="w-16 h-16 rounded-lg border border-amber-200 bg-white flex items-center justify-center shrink-0 text-[9px] font-semibold text-slate-400 text-center px-1">
+                    QR no disponible
+                  </div>
+                )}
               </div>
             </div>
           ) : isMixto ? (

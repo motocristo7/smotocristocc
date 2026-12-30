@@ -47,6 +47,7 @@ import {
   normalizeImageUrl,
   getFallbackProductImage,
   handleProductImageError,
+  getProductImages,
 } from '../../utils/imageUrl';
 import {
   getCartLineKey,
@@ -386,6 +387,8 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({ isOpen, onClose, initial
       const unitInfo = getProductUnitInfo(line.product);
       const variant = line.variant || getVariantById(line.product, line.variantId);
       const variantLabel = formatProductVariantLabel(variant);
+      const resolvedOrderItemPhoto =
+        variant?.imageUrl || getProductImages(line.product, false)[0] || line.product.imageUrl || '';
       return {
         productId: line.product.id,
         ...(line.variantId ? { variantId: line.variantId } : {}),
@@ -393,7 +396,7 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({ isOpen, onClose, initial
         sku: variant?.sku || line.product.sku,
         name: formatProductNameWithVariant(line.product.name, variantLabel),
         category: line.product.category,
-        ...(variant?.imageUrl ? { imageUrl: variant.imageUrl } : {}),
+        ...(resolvedOrderItemPhoto ? { imageUrl: resolvedOrderItemPhoto } : {}),
         ...(line.product.unitOfMeasure ? { unitOfMeasure: line.product.unitOfMeasure } : {}),
         quantity: line.quantity,
         unitPrice: line.effectiveUnitPriceUSD,

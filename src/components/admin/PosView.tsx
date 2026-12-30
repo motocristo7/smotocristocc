@@ -66,6 +66,7 @@ import {
   EMPTY_SEAT_COVER_LABOR_DRAFT,
 } from './SeatCoverLaborSection';
 import { formatUSD, formatBs, buildInvoiceWhatsAppMessage, buildMercadoLibreDebtWhatsAppMessage } from '../../utils/whatsapp';
+import { getProductImages } from '../../utils/imageUrl';
 import {
   fetchBcvRateForDate,
   formatYmdToVeDisplay,
@@ -1876,7 +1877,11 @@ export const PosView: React.FC = () => {
           unitPrice: price,
           total: price * item.quantity,
           isService: item.product.sku === 'MAN-OBRA',
-          imageUrl: variant?.imageUrl || item.product.imageUrl || undefined,
+          imageUrl:
+            variant?.imageUrl ||
+            getProductImages(item.product, false)[0] ||
+            item.product.imageUrl ||
+            undefined,
         };
       });
 
@@ -2305,7 +2310,11 @@ export const PosView: React.FC = () => {
         unitPrice: price,
         total: Math.round(price * item.quantity * 100) / 100,
         isService: item.product.sku === 'MAN-OBRA',
-        imageUrl: variant?.imageUrl || item.product.imageUrl || undefined,
+        imageUrl:
+          variant?.imageUrl ||
+          getProductImages(item.product, false)[0] ||
+          item.product.imageUrl ||
+          undefined,
       };
     });
 

@@ -64,6 +64,7 @@ import {
 export const AccountsReceivableView: React.FC = () => {
   const {
     sales,
+    products,
     customers,
     serviceOrders,
     technicians,
@@ -1289,7 +1290,7 @@ export const AccountsReceivableView: React.FC = () => {
                       <button
                         type="button"
                         onClick={() =>
-                          downloadInvoicePDF(sale, settings).catch((err) =>
+                          downloadInvoicePDF(sale, settings, products).catch((err) =>
                             console.error('Error descargando PDF de factura:', err)
                           )
                         }
@@ -1872,7 +1873,7 @@ export const AccountsReceivableView: React.FC = () => {
                                 <button
                                   type="button"
                                   onClick={() =>
-                                    downloadInvoicePDF(sale, settings).catch((err) =>
+                                    downloadInvoicePDF(sale, settings, products).catch((err) =>
                                       console.error('Error descargando PDF de factura:', err)
                                     )
                                   }

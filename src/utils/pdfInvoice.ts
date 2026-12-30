@@ -7,8 +7,7 @@ import {
   isGoogleDriveUrl,
   extractGoogleDriveId,
   getGoogleDriveFallbackCandidates,
-  isPresetFallbackImageUrl,
-  isStaleViteAssetUrl,
+  resolveSaleItemImageCandidates,
 } from './imageUrl';
 import { getInMemoryProductsCatalog } from './indexedDbCache';
 import {
@@ -24,7 +23,7 @@ interface LoadedImageInfo {
 
 const PDF_IMAGE_CACHE = new Map<string, LoadedImageInfo>();
 const PDF_IMAGE_FAILED_CACHE = new Map<string, number>();
-const PDF_IMAGE_FAILED_TTL_MS = 3 * 60 * 1000;
+const PDF_IMAGE_FAILED_TTL_MS = 30 * 1000;
 
 function safePdfText(value: unknown, fallback = ''): string {
   if (value === null || value === undefined) return fallback;
@@ -116,86 +115,16 @@ function getCachedProductsCatalog(explicitProducts?: Product[]): Product[] {
   return getInMemoryProductsCatalog();
 }
 
-function normalizeLookupText(raw?: string): string {
-  return (raw || '')
-    .normalize('NFD')
-    .replace(/[\u0300-\u036f]/g, '')
-    .toLowerCase()
-    .replace(/\s+/g, ' ')
-    .trim();
-}
-
-function isRealCustomOrUploadedImage(rawUrl?: string): boolean {
-  if (!rawUrl || !rawUrl.trim()) return false;
-  if (isStaleViteAssetUrl(rawUrl)) return false;
-  const norm = normalizeImageUrl(rawUrl);
-  if (!norm) return false;
-  if (isPresetFallbackImageUrl(norm)) return false;
-  return true;
-}
-
-function findMatchingCatalogProduct(
-  item: { productId?: string; sku?: string; name?: string },
-  catalog: Product[]
-): Product | undefined {
-  if (!catalog || catalog.length === 0) return undefined;
-
-  if (item.productId) {
-    const byId = catalog.find((p) => p.id === item.productId);
-    if (byId) return byId;
-  }
-
-  const normSku = (item.sku || '').trim().toLowerCase();
-  if (normSku && !normSku.startsWith('rep-ext-')) {
-    const bySku = catalog.find((p) => (p.sku || '').trim().toLowerCase() === normSku);
-    if (bySku) return bySku;
-  }
-
-  const normName = normalizeLookupText(item.name);
-  if (normName) {
-    const byName = catalog.find((p) => normalizeLookupText(p.name) === normName);
-    if (byName) return byName;
-  }
-
-  return undefined;
-}
-
 /**
  * Resolves an ordered, deduplicated list of candidate image URLs for a part/product row.
- * Strictly prioritizes real uploaded photos from the live catalog product (imageUrl + imageUrls)
- * and the item's own uploaded photo over stale build-hashed fallback paths.
+ * Prioritizes the item's own saved imageUrl and matched variant photo, then falls back to
+ * the live catalog product by productId, variant SKU, top-level SKU, or normalized name.
  */
 function resolveProductImageCandidates(
-  item: { productId?: string; sku?: string; name?: string; imageUrl?: string },
+  item: { productId?: string; variantId?: string; sku?: string; name?: string; imageUrl?: string },
   catalog: Product[]
 ): string[] {
-  const realCandidates: string[] = [];
-  const fallbackCandidates: string[] = [];
-  const seen = new Set<string>();
-
-  const pushCandidate = (raw?: string) => {
-    if (!raw || !raw.trim()) return;
-    const norm = normalizeImageUrl(raw);
-    if (!norm || seen.has(norm)) return;
-    seen.add(norm);
-    if (isRealCustomOrUploadedImage(raw)) {
-      realCandidates.push(norm);
-    } else {
-      fallbackCandidates.push(norm);
-    }
-  };
-
-  const matchedProduct = findMatchingCatalogProduct(item, catalog);
-  if (matchedProduct) {
-    pushCandidate(matchedProduct.imageUrl);
-    if (Array.isArray(matchedProduct.imageUrls)) {
-      matchedProduct.imageUrls.forEach((u) => pushCandidate(u));
-    }
-  }
-
-  pushCandidate(item.imageUrl);
-
-  return realCandidates.length > 0 ? realCandidates : fallbackCandidates;
+  return resolveSaleItemImageCandidates(item, catalog);
 }
 
 function tryLoadImageToCanvas(
@@ -393,19 +322,24 @@ async function loadPdfImage(rawUrl?: string, maxDimension = 420): Promise<Loaded
 }
 
 /**
- * Loads the first working image for each item in an array using bounded concurrency (3 workers)
- * and a strict overall time budget so broken/slow remote photos never stall or block PDF downloads.
+ * Loads the first working image for each item in an array using bounded concurrency (4 workers)
+ * and a scaled overall time budget so remote/Drive-proxied photos load reliably without stalling forever.
  */
 async function preloadPartImagesByIndex(
-  items: Array<{ productId?: string; sku?: string; name?: string; imageUrl?: string }>,
+  items: Array<{ productId?: string; variantId?: string; sku?: string; name?: string; imageUrl?: string }>,
   catalog: Product[],
   maxDimension = 360,
-  maxTotalMs = 3500
+  maxTotalMs?: number
 ): Promise<Map<number, LoadedImageInfo>> {
   const resultMap = new Map<number, LoadedImageInfo>();
   if (!items || items.length === 0) return resultMap;
 
-  const deadline = Date.now() + maxTotalMs;
+  const effectiveBudgetMs =
+    typeof maxTotalMs === 'number' && maxTotalMs > 0
+      ? maxTotalMs
+      : Math.min(18000, Math.max(8000, items.length * 2500));
+
+  const deadline = Date.now() + effectiveBudgetMs;
   const urlPromiseCache = new Map<string, Promise<LoadedImageInfo | null>>();
   const loadCachedUrl = (url: string): Promise<LoadedImageInfo | null> => {
     let pending = urlPromiseCache.get(url);
@@ -417,13 +351,13 @@ async function preloadPartImagesByIndex(
   };
 
   let cursor = 0;
-  const concurrency = Math.min(3, items.length);
+  const concurrency = Math.min(4, items.length);
 
   const worker = async () => {
     while (cursor < items.length && Date.now() < deadline) {
       const idx = cursor;
       cursor += 1;
-      const candidates = resolveProductImageCandidates(items[idx], catalog).slice(0, 2);
+      const candidates = resolveProductImageCandidates(items[idx], catalog).slice(0, 4);
       for (const url of candidates) {
         if (Date.now() >= deadline) break;
         const loaded = await loadCachedUrl(url);
@@ -438,7 +372,7 @@ async function preloadPartImagesByIndex(
   let budgetTimer: number | undefined;
   const allWorkers = Promise.all(Array.from({ length: concurrency }, () => worker())).catch(() => {});
   const budgetCap = new Promise<void>((resolve) => {
-    budgetTimer = (typeof window !== 'undefined' ? window.setTimeout : setTimeout)(resolve, maxTotalMs) as unknown as number;
+    budgetTimer = (typeof window !== 'undefined' ? window.setTimeout : setTimeout)(resolve, effectiveBudgetMs) as unknown as number;
   });
 
   await Promise.race([allWorkers, budgetCap]);
@@ -568,7 +502,7 @@ export async function generateInvoicePDF(
   const repuestosAll = safeItems.filter((item) => !item.isService && safePdfText(item.sku) !== 'MAN-OBRA');
   let repuestoImageMap = new Map<number, LoadedImageInfo>();
   try {
-    repuestoImageMap = await preloadPartImagesByIndex(repuestosAll, catalog, 360, 3200);
+    repuestoImageMap = await preloadPartImagesByIndex(repuestosAll, catalog, 360);
   } catch {
     repuestoImageMap = new Map<number, LoadedImageInfo>();
   }

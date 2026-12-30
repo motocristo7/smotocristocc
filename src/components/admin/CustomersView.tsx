@@ -93,6 +93,7 @@ export const CustomersView: React.FC = () => {
   const {
     customers,
     sales,
+    products,
     serviceOrders,
     addCustomer,
     updateCustomer,
@@ -993,7 +994,7 @@ export const CustomersView: React.FC = () => {
                                   <button
                                     type="button"
                                     onClick={() =>
-                                      downloadInvoicePDF(sale, settings).catch((err) =>
+                                      downloadInvoicePDF(sale, settings, products).catch((err) =>
                                         console.error('Error descargando PDF de factura:', err)
                                       )
                                     }

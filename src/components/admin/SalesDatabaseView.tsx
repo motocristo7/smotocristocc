@@ -33,6 +33,7 @@ import {
   buildMercadoLibreDeliveryStatusWhatsAppMessage,
 } from '../../utils/whatsapp';
 import { downloadInvoicePDF } from '../../utils/pdfInvoice';
+import { getProductImages } from '../../utils/imageUrl';
 import { doesProductVariantMatchQuery } from '../../utils/productVariants';
 import {
   formatScheduledSettlementVenezuela,
@@ -2023,7 +2024,7 @@ export const SalesDatabaseView: React.FC = () => {
           unitPrice: price,
           total: price,
           isService: false,
-          imageUrl: product.imageUrl,
+          imageUrl: getProductImages(product, false)[0] || product.imageUrl || undefined,
         },
       ];
     });

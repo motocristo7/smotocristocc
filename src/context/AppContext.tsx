@@ -127,6 +127,7 @@ import {
   PRESET_PRODUCT_IMAGES,
   isPresetFallbackImageUrl,
   MAX_PRODUCT_IMAGES,
+  attachPersistedImageToSaleItem,
 } from '../utils/imageUrl';
 import {
   calculateExchangeGap,
@@ -9165,8 +9166,13 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
             : 'USD')
         : undefined;
 
+    const persistedSaleItems: SaleItem[] = Array.isArray(saleData.items)
+      ? saleData.items.map((it) => attachPersistedImageToSaleItem(it, productsRef.current))
+      : [];
+
     const newSale: Sale = {
       ...saleData,
+      items: persistedSaleItems,
       id: saleId,
       invoiceNumber: invoiceNum,
       customerId: customer.id,
@@ -9336,12 +9342,15 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
       ? (saleUpdates.items as SaleItem[]).map((it) => {
           const qty = Math.max(1, Math.round(Number(it.quantity) || 1));
           const unitPrice = Math.max(0, Math.round((Number(it.unitPrice) || 0) * 100) / 100);
-          return {
-            ...it,
-            quantity: qty,
-            unitPrice,
-            total: Math.round(qty * unitPrice * 100) / 100,
-          };
+          return attachPersistedImageToSaleItem(
+            {
+              ...it,
+              quantity: qty,
+              unitPrice,
+              total: Math.round(qty * unitPrice * 100) / 100,
+            },
+            productsRef.current
+          );
         })
       : existing.items;
 
@@ -12318,8 +12327,15 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
       }
     }
 
+    const persistedPartsUsed = Array.isArray(serviceOrderFields.partsUsed)
+      ? serviceOrderFields.partsUsed.map((part) =>
+          attachPersistedImageToSaleItem(part, productsRef.current)
+        )
+      : serviceOrderFields.partsUsed;
+
     const newOrder: ServiceOrder = {
       ...serviceOrderFields,
+      partsUsed: persistedPartsUsed,
       id: orderId,
       orderNumber: orderNum,
       customerId: customer.id,
@@ -12516,9 +12532,16 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
         ? incomingDoc || resolvedCustomer?.documentId || undefined
         : existingOrder.customerDocument;
 
+    const persistedUpdatedParts = Array.isArray(cleanUpdates.partsUsed)
+      ? cleanUpdates.partsUsed.map((part) =>
+          attachPersistedImageToSaleItem(part, productsRef.current)
+        )
+      : undefined;
+
     const mergedDraft: ServiceOrder = {
       ...existingOrder,
       ...cleanUpdates,
+      ...(persistedUpdatedParts !== undefined ? { partsUsed: persistedUpdatedParts } : {}),
       customerId: resolvedCustomer
         ? resolvedCustomer.id
         : cleanUpdates.customerId || existingOrder.customerId,

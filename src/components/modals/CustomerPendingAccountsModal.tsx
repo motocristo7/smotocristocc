@@ -52,6 +52,7 @@ export const CustomerPendingAccountsModal: React.FC<CustomerPendingAccountsModal
   const {
     customers,
     sales,
+    products,
     settings,
     currentUser,
     setSelectedInvoice,
@@ -582,7 +583,7 @@ export const CustomerPendingAccountsModal: React.FC<CustomerPendingAccountsModal
                             <button
                               type="button"
                               onClick={() =>
-                                downloadInvoicePDF(sale, settings).catch((err) =>
+                                downloadInvoicePDF(sale, settings, products).catch((err) =>
                                   console.error('Error descargando PDF de factura:', err)
                                 )
                               }

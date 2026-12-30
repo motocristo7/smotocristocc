@@ -67,8 +67,10 @@ import {
   getDisplayImageUrl,
   getGoogleDriveFallbackCandidates,
   getProductImages,
+  isExternalHttpUrl,
   isPresetFallbackImageUrl,
   isStaleViteAssetUrl,
+  resolveSaleItemImageUrl,
 } from '../../utils/imageUrl';
 import {
   Wrench,
@@ -685,22 +687,7 @@ function getBestRealProductImage(prod?: Product | null): string {
 }
 
 function getBestPartDisplayImage(item: SaleItem, products: Product[]): string {
-  const byId = item.productId ? products.find((p) => p.id === item.productId) : undefined;
-  const bySku =
-    !byId && item.sku && !item.sku.toLowerCase().startsWith('rep-ext-')
-      ? products.find((p) => (p.sku || '').trim().toLowerCase() === item.sku!.trim().toLowerCase())
-      : undefined;
-  const byName =
-    !byId && !bySku && item.name
-      ? products.find((p) => normalizeText(p.name) === normalizeText(item.name))
-      : undefined;
-  const prod = byId || bySku || byName;
-  const prodImg = getBestRealProductImage(prod);
-  if (prodImg) return prodImg;
-  if (item.imageUrl && !isStaleViteAssetUrl(item.imageUrl) && !isPresetFallbackImageUrl(item.imageUrl)) {
-    return normalizeImageUrl(item.imageUrl);
-  }
-  return '';
+  return resolveSaleItemImageUrl(item, products, false);
 }
 
 interface ServicePartsPickerProps {
@@ -1220,6 +1207,7 @@ const SelectedPartsTable: React.FC<SelectedPartsTableProps> = ({
   const [uploadingIdx, setUploadingIdx] = useState<number | null>(null);
   const [photoUploadError, setPhotoUploadError] = useState<string | null>(null);
   const [privatePhotoUrls, setPrivatePhotoUrls] = useState<Record<string, boolean>>({});
+  const [failedPhotoUrls, setFailedPhotoUrls] = useState<Record<string, boolean>>({});
 
   const handleRowPhotoUpload = async (
     index: number,
@@ -1246,7 +1234,19 @@ const SelectedPartsTable: React.FC<SelectedPartsTableProps> = ({
           delete next[previousPhoto];
           return next;
         });
+        setFailedPhotoUrls((prev) => {
+          if (!prev[previousPhoto]) return prev;
+          const next = { ...prev };
+          delete next[previousPhoto];
+          return next;
+        });
       }
+      setFailedPhotoUrls((prev) => {
+        if (!prev[storageUrl]) return prev;
+        const next = { ...prev };
+        delete next[storageUrl];
+        return next;
+      });
       onUpdatePhoto(index, storageUrl);
     } catch (err: any) {
       setPhotoUploadError(err?.message || 'No se pudo subir la foto del repuesto.');
@@ -1292,8 +1292,10 @@ const SelectedPartsTable: React.FC<SelectedPartsTableProps> = ({
           <tbody className="divide-y divide-slate-100">
             {parts.map((item, pIdx) => {
               const resolvedPhoto = getBestPartDisplayImage(item, products);
+              const displayPhotoSrc = resolvedPhoto ? getDisplayImageUrl(resolvedPhoto) : '';
               const isUploading = uploadingIdx === pIdx;
               const isPrivatePhoto = Boolean(resolvedPhoto && privatePhotoUrls[resolvedPhoto]);
+              const isFailedPhoto = Boolean(resolvedPhoto && failedPhotoUrls[resolvedPhoto]);
               return (
                 <tr key={`${item.productId || item.sku || item.name}-${pIdx}`} className="hover:bg-slate-50 transition-colors">
                   <td className="py-2 px-2 text-center align-middle">
@@ -1307,10 +1309,13 @@ const SelectedPartsTable: React.FC<SelectedPartsTableProps> = ({
                       >
                         {isUploading ? (
                           <Loader2 className="w-4 h-4 animate-spin text-amber-600" />
-                        ) : resolvedPhoto ? (
+                        ) : resolvedPhoto && displayPhotoSrc && !isFailedPhoto ? (
                           <img
-                            src={getDisplayImageUrl(resolvedPhoto)}
+                            key={displayPhotoSrc}
+                            src={displayPhotoSrc}
                             alt={item.name}
+                            crossOrigin={isExternalHttpUrl(displayPhotoSrc) ? 'anonymous' : undefined}
+                            referrerPolicy="no-referrer"
                             onError={(e) => {
                               if (
                                 isGoogleDriveUrl(resolvedPhoto) &&
@@ -1320,7 +1325,11 @@ const SelectedPartsTable: React.FC<SelectedPartsTableProps> = ({
                                   prev[resolvedPhoto] ? prev : { ...prev, [resolvedPhoto]: true }
                                 );
                               }
-                              handleServicePhotoImgError(e, resolvedPhoto);
+                              handleServicePhotoImgError(e, resolvedPhoto, () => {
+                                setFailedPhotoUrls((prev) =>
+                                  prev[resolvedPhoto] ? prev : { ...prev, [resolvedPhoto]: true }
+                                );
+                              });
                             }}
                             className="w-full h-full object-cover"
                           />
@@ -2076,6 +2085,7 @@ const OrderPhotoThumbnail: React.FC<OrderPhotoThumbnailProps> = ({
             key={displaySrc}
             src={displaySrc}
             alt={alt}
+            crossOrigin={isExternalHttpUrl(displaySrc) ? 'anonymous' : undefined}
             referrerPolicy="no-referrer"
             onError={(e) => handleServicePhotoImgError(e, url, () => setFailed(true))}
             className="w-full h-full object-cover group-hover:scale-105 transition-transform"
@@ -2260,6 +2270,7 @@ const SeatPhotoUploader: React.FC<SeatPhotoUploaderProps> = ({
               key={displaySrc}
               src={displaySrc}
               alt={label}
+              crossOrigin={isExternalHttpUrl(displaySrc) ? 'anonymous' : undefined}
               referrerPolicy="no-referrer"
               onClick={() => onPreview?.(normalizedValue, label)}
               onError={(e) =>

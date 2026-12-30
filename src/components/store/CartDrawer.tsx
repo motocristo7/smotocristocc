@@ -40,7 +40,9 @@ import {
   UserPlus,
   UserCheck,
   Search,
+  Loader2,
 } from 'lucide-react';
+import { fetchCustomersFromFirestore } from '../../services/firestoreSync';
 import {
   normalizeImageUrl,
   getFallbackProductImage,
@@ -63,7 +65,8 @@ interface CartDrawerProps {
 
 function normalizeDocDigits(raw?: string | null): string {
   const digits = (raw || '').replace(/\D/g, '');
-  return digits.length >= 5 && !/^0+$/.test(digits) ? digits : '';
+  if (digits.length < 5 || /^0+$/.test(digits)) return '';
+  return digits.replace(/^0+/, '');
 }
 
 function normalizeDocAlnum(raw?: string | null): string {
@@ -100,6 +103,7 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({ isOpen, onClose, initial
     setWhatsappModalData,
     currentUser,
     customers,
+    ensureCustomersLoaded,
     addCustomer,
   } = useApp();
 
@@ -115,6 +119,7 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({ isOpen, onClose, initial
   >('idle');
   const [matchedCustomer, setMatchedCustomer] = useState<Customer | null>(null);
   const [justRegisteredNotice, setJustRegisteredNotice] = useState(false);
+  const [isSearchingDoc, setIsSearchingDoc] = useState(false);
   const [docError, setDocError] = useState<string | null>(null);
 
   const [deliveryType, setDeliveryType] = useState<OnlineOrderDeliveryType>('RETIRO_TIENDA');
@@ -133,12 +138,12 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({ isOpen, onClose, initial
   const [completedOrderCode, setCompletedOrderCode] = useState<string>('');
   const [formError, setFormError] = useState<string | null>(null);
 
-  const findCustomerByDoc = (rawDoc: string): Customer | null => {
+  const findCustomerByDoc = (rawDoc: string, list: Customer[] = customers): Customer | null => {
     const qDigits = normalizeDocDigits(rawDoc);
     const qAlnum = normalizeDocAlnum(rawDoc);
     if (!qDigits && qAlnum.length < 5) return null;
     return (
-      customers.find((c) => {
+      list.find((c) => {
         const cDigits = normalizeDocDigits(c.documentId);
         const cAlnum = normalizeDocAlnum(c.documentId);
         if (qDigits && cDigits && cDigits === qDigits) return true;
@@ -162,9 +167,7 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({ isOpen, onClose, initial
     } else if (cust.city) {
       setSelectedCity(cust.city);
     }
-    if (cust.address && !address.trim()) {
-      setAddress(cust.address);
-    }
+    setAddress(cust.address || '');
     setRecipientName(cust.name || '');
     setRecipientPhone(cust.phone || '');
     setRecipientDocument(resolvedDoc);
@@ -173,7 +176,7 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({ isOpen, onClose, initial
     setFormError(null);
   };
 
-  const handleLookupDocument = (rawInput?: string) => {
+  const handleLookupDocument = async (rawInput?: string) => {
     const source = (rawInput ?? docInput).trim();
     const qDigits = normalizeDocDigits(source);
     const qAlnum = normalizeDocAlnum(source);
@@ -185,22 +188,41 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({ isOpen, onClose, initial
       return;
     }
 
+    ensureCustomersLoaded();
     setDocError(null);
     const formatted = formatVenezuelanDoc(source);
     setDocInput(formatted);
     setCustomerDocument(formatted);
 
-    const found = findCustomerByDoc(formatted);
-    if (found) {
-      applyCustomerToForm(found, formatted);
-    } else {
-      setMatchedCustomer(null);
-      setCustomerName('');
-      setCustomerPhone('');
-      setCustomerEmail('');
-      setRecipientDocument(formatted);
-      setDocLookupStatus('not_found');
+    // 1. Check in-memory synced customers first (instant)
+    const localFound = findCustomerByDoc(formatted, customers);
+    if (localFound) {
+      applyCustomerToForm(localFound, formatted);
+      return;
     }
+
+    // 2. Fallback: query Firestore directly in case storefront listener hasn't loaded yet
+    setIsSearchingDoc(true);
+    try {
+      const remoteCustomers = await fetchCustomersFromFirestore();
+      const remoteFound = findCustomerByDoc(formatted, remoteCustomers);
+      if (remoteFound) {
+        applyCustomerToForm(remoteFound, formatted);
+        return;
+      }
+    } catch {
+      // ignore network errors and fall through to not_found
+    } finally {
+      setIsSearchingDoc(false);
+    }
+
+    setMatchedCustomer(null);
+    setCustomerName('');
+    setCustomerPhone('');
+    setCustomerEmail('');
+    setAddress('');
+    setRecipientDocument(formatted);
+    setDocLookupStatus('not_found');
   };
 
   const handleChangeDocument = () => {
@@ -253,6 +275,7 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({ isOpen, onClose, initial
 
   useEffect(() => {
     if (isOpen) {
+      ensureCustomersLoaded();
       setStep(initialStep || 'cart');
       setFormError(null);
       setDocError(null);
@@ -272,6 +295,29 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({ isOpen, onClose, initial
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isOpen, initialStep, currentUser]);
+
+  // Auto-fill immediately while typing if the entered cédula (6+ digits) matches an existing registered customer
+  useEffect(() => {
+    if (!isOpen || step !== 'checkout' || docLookupStatus !== 'idle') return;
+    const digits = normalizeDocDigits(docInput);
+    if (digits.length < 6) return;
+    const found = findCustomerByDoc(docInput, customers);
+    if (found) {
+      applyCustomerToForm(found, formatVenezuelanDoc(docInput));
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isOpen, step, docLookupStatus, docInput, customers]);
+
+  // If real-time customers finish syncing right after a lookup returned not_found, auto-fill immediately
+  useEffect(() => {
+    if (!isOpen || !customerDocument) return;
+    if (docLookupStatus !== 'not_found') return;
+    const found = findCustomerByDoc(customerDocument, customers);
+    if (found) {
+      applyCustomerToForm(found, customerDocument);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isOpen, customers, docLookupStatus, customerDocument]);
 
   if (!isOpen) return null;
 
@@ -759,11 +805,16 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({ isOpen, onClose, initial
                       />
                       <button
                         type="button"
-                        onClick={() => handleLookupDocument()}
-                        className="px-4 py-2.5 bg-slate-900 hover:bg-slate-800 text-white font-bold text-xs rounded-lg flex items-center gap-1.5 cursor-pointer shrink-0"
+                        disabled={isSearchingDoc}
+                        onClick={() => void handleLookupDocument()}
+                        className="px-4 py-2.5 bg-slate-900 hover:bg-slate-800 disabled:bg-slate-500 text-white font-bold text-xs rounded-lg flex items-center gap-1.5 cursor-pointer disabled:cursor-wait shrink-0"
                       >
-                        <Search className="w-3.5 h-3.5 text-amber-400" />
-                        <span>Buscar</span>
+                        {isSearchingDoc ? (
+                          <Loader2 className="w-3.5 h-3.5 text-amber-400 animate-spin" />
+                        ) : (
+                          <Search className="w-3.5 h-3.5 text-amber-400" />
+                        )}
+                        <span>{isSearchingDoc ? 'Buscando...' : 'Buscar'}</span>
                       </button>
                     </div>
                   </div>
@@ -972,19 +1023,39 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({ isOpen, onClose, initial
                       />
                     </div>
 
-                    {(customerEmail || matchedCustomer?.city || matchedCustomer?.state) && (
-                      <div className="text-[11px] text-slate-600 bg-slate-50 border border-slate-200 rounded-lg px-3 py-2 flex flex-wrap gap-x-3 gap-y-1">
+                    {(customerEmail ||
+                      matchedCustomer?.city ||
+                      matchedCustomer?.state ||
+                      matchedCustomer?.address ||
+                      (Array.isArray(matchedCustomer?.motorcycles) &&
+                        matchedCustomer!.motorcycles!.length > 0)) && (
+                      <div className="text-[11px] text-slate-700 bg-slate-50 border border-slate-200 rounded-lg px-3 py-2.5 space-y-1">
                         {customerEmail && (
-                          <span>
+                          <p>
                             <strong>Correo:</strong> {customerEmail}
-                          </span>
+                          </p>
                         )}
                         {(matchedCustomer?.city || matchedCustomer?.state) && (
-                          <span>
+                          <p>
                             <strong>Ubicación:</strong>{' '}
                             {[matchedCustomer?.city, matchedCustomer?.state].filter(Boolean).join(', ')}
-                          </span>
+                          </p>
                         )}
+                        {matchedCustomer?.address && (
+                          <p>
+                            <strong>Dirección:</strong> {matchedCustomer.address}
+                          </p>
+                        )}
+                        {Array.isArray(matchedCustomer?.motorcycles) &&
+                          matchedCustomer!.motorcycles!.length > 0 && (
+                            <p>
+                              <strong>Moto(s):</strong>{' '}
+                              {matchedCustomer!.motorcycles!
+                                .map((m) => [m.brand, m.model, m.plate ? `(${m.plate})` : ''].filter(Boolean).join(' '))
+                                .filter(Boolean)
+                                .join(' · ')}
+                            </p>
+                          )}
                       </div>
                     )}
                   </div>

@@ -198,6 +198,20 @@ export function subscribeToCustomers(callback: (customers: Customer[], meta: Sna
   }
 }
 
+export async function fetchCustomersFromFirestore(): Promise<Customer[]> {
+  try {
+    const snap = await getDocs(collection(db, 'customers'));
+    const list: Customer[] = [];
+    snap.forEach((docSnap) => {
+      list.push({ ...(docSnap.data() as Customer), id: docSnap.id });
+    });
+    return list;
+  } catch (error) {
+    logFirestoreError(error, OperationType.GET, 'customers');
+    return [];
+  }
+}
+
 // Real-time listener for sales
 export function subscribeToSales(callback: (sales: Sale[], meta: SnapshotSyncMeta) => void) {
   try {

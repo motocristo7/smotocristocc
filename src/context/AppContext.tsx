@@ -465,6 +465,7 @@ interface AppContextType {
 
   // Customers (Venezuela)
   customers: Customer[];
+  ensureCustomersLoaded: () => void;
   addCustomer: (customer: Omit<Customer, 'id' | 'createdAt'>) => Customer;
   updateCustomer: (id: string, updates: Partial<Customer>) => void;
   deleteCustomer: (id: string) => void;
@@ -2815,6 +2816,10 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
   const [workshopLookupRequested, setWorkshopLookupRequested] = useState<boolean>(false);
   const [isWorkshopOrdersLoaded, setIsWorkshopOrdersLoaded] = useState<boolean>(false);
   const reconciledWorkshopOrderSigRef = useRef<Map<string, string>>(new Map());
+  const [customersLookupRequested, setCustomersLookupRequested] = useState<boolean>(false);
+  const ensureCustomersLoaded = () => {
+    setCustomersLookupRequested(true);
+  };
   const ensureWorkshopLookupLoaded = () => {
     setWorkshopLookupRequested(true);
   };
@@ -5581,7 +5586,8 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
     isStaff ||
     currentView === 'consulta_cliente' ||
     salesHistoryRequested ||
-    workshopLookupRequested;
+    workshopLookupRequested ||
+    customersLookupRequested;
 
   useEffect(() => {
     if (!needsCustomerAndWorkshopSync) return;
@@ -25399,6 +25405,7 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
         serviceOrders,
         isWorkshopOrdersLoaded,
         ensureWorkshopLookupLoaded,
+        ensureCustomersLoaded,
         createServiceOrder,
         updateServiceOrderStatus,
         updateServiceOrder,

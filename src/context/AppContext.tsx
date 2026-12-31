@@ -274,6 +274,12 @@ import {
   computeDirectCollectionMath,
   deriveDirectCollectionStatus,
 } from '../utils/technicianDirectCollection';
+import {
+  sendTelegramNotificationInBackground,
+  buildTelegramSaleMessage,
+  buildTelegramServiceOrderMessage,
+  buildTelegramDebtPaymentMessage,
+} from '../utils/telegram';
 import { getLocalTodayISO, getLocalTimeHHMM } from '../utils/taskNotifications';
 import {
   parseHashToAdminView,
@@ -9286,6 +9292,13 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
       });
     }
 
+    if (newSale.source !== 'TALLER' && !newSale.serviceOrderId) {
+      sendTelegramNotificationInBackground(
+        settingsRef.current,
+        buildTelegramSaleMessage(newSale, settingsRef.current, currentUser?.name)
+      );
+    }
+
     return newSale;
   };
 
@@ -10366,6 +10379,26 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
       mirrorSalePaymentToLinkedServiceOrder(updatedSale, paymentRecord);
     }
 
+    sendTelegramNotificationInBackground(
+      settingsRef.current,
+      buildTelegramDebtPaymentMessage(
+        {
+          title: 'Abono a Factura Registrado',
+          payerName: updatedSale.customerName,
+          documentRef: `#${updatedSale.invoiceNumber}`,
+          amountUSD: paymentRecord.amountUSD,
+          amountBs: paymentRecord.amountBs,
+          bcvRate: paymentRecord.bcvRate,
+          paymentMethod: paymentRecord.paymentMethod,
+          reference: paymentRecord.reference,
+          remainingUSD: totalCustomerDebtAfterUSD,
+          registeredBy: currentUser?.name,
+          note: paymentRecord.notes,
+        },
+        settingsRef.current
+      )
+    );
+
     return { updatedSale, paymentRecord, totalCustomerDebtAfterUSD };
   };
 
@@ -10849,6 +10882,26 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
     const totalCustomerDebtAfterUSD = Math.max(
       0,
       Math.round((totalCustomerDebtBeforeUSD - appliedTotalUSD) * 100) / 100
+    );
+
+    sendTelegramNotificationInBackground(
+      settingsRef.current,
+      buildTelegramDebtPaymentMessage(
+        {
+          title: 'Abono General de Cliente',
+          payerName: primarySale.customerName,
+          documentRef: invoiceSummaryList.join(', '),
+          amountUSD: appliedTotalUSD,
+          amountBs: appliedTotalBs,
+          bcvRate: rate,
+          paymentMethod: payment.paymentMethod,
+          reference: payment.reference,
+          remainingUSD: totalCustomerDebtAfterUSD,
+          registeredBy: currentUser?.name,
+          note: payment.notes,
+        },
+        settingsRef.current
+      )
     );
 
     return {
@@ -12395,6 +12448,11 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
       syncWorkshopOrderToSale(newOrder, { allowRecreateDeleted: true });
     }
 
+    sendTelegramNotificationInBackground(
+      settingsRef.current,
+      buildTelegramServiceOrderMessage(newOrder, 'CREADA', settingsRef.current)
+    );
+
     return newOrder;
   };
 
@@ -12436,6 +12494,13 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
     }
 
     syncWorkshopOrderToSale(updatedOrder);
+
+    if (newStatus !== existing.status) {
+      sendTelegramNotificationInBackground(
+        settingsRef.current,
+        buildTelegramServiceOrderMessage(updatedOrder, 'ACTUALIZADA', settingsRef.current)
+      );
+    }
 
     return updatedOrder;
   };
@@ -12652,6 +12717,24 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
       allowRecreateDeleted: Boolean(existingOrder.isWarranty) && cleanUpdates.isWarranty === false,
     });
 
+    const partsChanged =
+      JSON.stringify((mergedDraft.partsUsed || []).map((p) => [p.productId || p.name, p.quantity, p.total])) !==
+      JSON.stringify((existingOrder.partsUsed || []).map((p) => [p.productId || p.name, p.quantity, p.total]));
+    const hasMeaningfulOrderChange =
+      mergedDraft.status !== existingOrder.status ||
+      Math.abs((mergedDraft.totalCost || 0) - (existingOrder.totalCost || 0)) > 0.009 ||
+      Math.abs((mergedDraft.laborCost || 0) - (existingOrder.laborCost || 0)) > 0.009 ||
+      (mergedDraft.assignedTechnician || '') !== (existingOrder.assignedTechnician || '') ||
+      (mergedDraft.reportedIssue || '') !== (existingOrder.reportedIssue || '') ||
+      (mergedDraft.diagnosis || '') !== (existingOrder.diagnosis || '') ||
+      partsChanged;
+    if (hasMeaningfulOrderChange) {
+      sendTelegramNotificationInBackground(
+        settingsRef.current,
+        buildTelegramServiceOrderMessage(mergedDraft, 'ACTUALIZADA', settingsRef.current)
+      );
+    }
+
     return mergedDraft;
   };
 
@@ -12777,6 +12860,28 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
     );
 
     syncWorkshopOrderToSale(updatedOrder);
+
+    if (cleanUSD > 0) {
+      sendTelegramNotificationInBackground(
+        settingsRef.current,
+        buildTelegramDebtPaymentMessage(
+          {
+            title: 'Pago / Abono de Orden de Taller',
+            payerName: updatedOrder.customerName,
+            documentRef: `#${updatedOrder.orderNumber}`,
+            amountUSD: paymentRecord.amountUSD,
+            amountBs: paymentRecord.amountBs,
+            bcvRate: paymentRecord.bcvRate,
+            paymentMethod: paymentRecord.paymentMethod,
+            reference: paymentRecord.reference,
+            remainingUSD: Math.max(0, updatedOrder.totalCost - (updatedOrder.paidAmountUSD || 0)),
+            registeredBy: currentUser?.name,
+            note: paymentRecord.notes,
+          },
+          settingsRef.current
+        )
+      );
+    }
 
     return { updatedOrder, paymentRecord };
   };
@@ -13859,6 +13964,27 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
     );
     const updatedOrder: ServiceOrder = { ...existing, payments: nextPayments, updatedAt: nowISO };
     persistUpdatedServiceOrder(updatedOrder);
+
+    sendTelegramNotificationInBackground(
+      settingsRef.current,
+      buildTelegramDebtPaymentMessage(
+        {
+          title: 'Entrega / Abono de Técnico',
+          payerName: dc.technicianName,
+          documentRef: `Orden #${existing.orderNumber} (${existing.customerName})`,
+          amountUSD: repRecord.amountUSD,
+          amountBs: repRecord.amountBs,
+          bcvRate: repRecord.rateUsed,
+          paymentMethod: repRecord.paymentMethod,
+          reference: repRecord.reference,
+          remainingUSD: derived.remainingDebtUSD,
+          registeredBy: currentUser?.name,
+          note: repRecord.notes,
+        },
+        settingsRef.current
+      )
+    );
+
     return { success: true, updatedOrder };
   };
 
@@ -22666,6 +22792,26 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
         .then(() => pendingSyncTreasuryMovementIdsRef.current.delete(personalCreditMovement!.id))
         .catch(() => {});
     }
+
+    sendTelegramNotificationInBackground(
+      settingsRef.current,
+      buildTelegramDebtPaymentMessage(
+        {
+          title: 'Pago de Deuda Registrado',
+          payerName: debt.creditor || debt.title,
+          documentRef: debt.debtNumber,
+          amountUSD,
+          amountBs,
+          bcvRate: rate,
+          paymentMethod: account.name,
+          reference: data.reference,
+          remainingUSD: nextRemainingUSD,
+          registeredBy: currentUser?.name,
+          note: data.notes,
+        },
+        settingsRef.current
+      )
+    );
 
     return {
       debt: updatedDebt || debt,

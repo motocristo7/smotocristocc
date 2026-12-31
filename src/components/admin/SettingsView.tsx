@@ -28,7 +28,12 @@ import {
   Percent,
   UploadCloud,
   Award,
+  Send,
+  Eye,
+  EyeOff,
+  AlertCircle,
 } from 'lucide-react';
+import { sendTelegramMessage, buildTelegramTestMessage } from '../../utils/telegram';
 import { productHasWholesaleTiers } from '../../utils/wholesalePricing';
 import { GoogleDriveConnectCard } from './GoogleDriveConnectCard';
 import {
@@ -63,12 +68,19 @@ export const SettingsView: React.FC = () => {
     firebaseConfigData,
     products,
     currentUser,
+    isAdmin,
     setIsChangePasswordModalOpen,
     setCurrentView,
   } = useApp();
   const [formData, setFormData] = useState({ ...settings });
   const [savedSuccess, setSavedSuccess] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
+  const [showTelegramToken, setShowTelegramToken] = useState(false);
+  const [isTestingTelegram, setIsTestingTelegram] = useState(false);
+  const [telegramTestResult, setTelegramTestResult] = useState<{
+    ok: boolean;
+    message: string;
+  } | null>(null);
   const [copiedLink, setCopiedLink] = useState(false);
   const [copiedFirebaseConfig, setCopiedFirebaseConfig] = useState(false);
   const [firebaseSyncing, setFirebaseSyncing] = useState(false);
@@ -171,6 +183,40 @@ export const SettingsView: React.FC = () => {
       setTimeout(() => setSavedSuccess(false), 3500);
     } finally {
       setIsSaving(false);
+    }
+  };
+
+  const handleTestTelegram = async () => {
+    const token = (formData.telegramBotToken || '').trim();
+    const chatId = (formData.telegramChatId || '').trim();
+    if (!token || !chatId) {
+      setTelegramTestResult({
+        ok: false,
+        message: 'Ingresa primero el Bot Token y el Chat ID para enviar la prueba.',
+      });
+      return;
+    }
+    setIsTestingTelegram(true);
+    setTelegramTestResult(null);
+    try {
+      const result = await sendTelegramMessage({
+        botToken: token,
+        chatId,
+        text: buildTelegramTestMessage(formData),
+      });
+      if (result.ok) {
+        setTelegramTestResult({
+          ok: true,
+          message: 'Mensaje de prueba enviado correctamente. Revisa tu chat de Telegram.',
+        });
+      } else {
+        setTelegramTestResult({
+          ok: false,
+          message: result.error || 'No se pudo enviar el mensaje de prueba a Telegram.',
+        });
+      }
+    } finally {
+      setIsTestingTelegram(false);
     }
   };
 
@@ -1123,6 +1169,145 @@ export const SettingsView: React.FC = () => {
             </div>
           );
         })()}
+
+        {/* Telegram Real-Time Monitoring (Admin Only) */}
+        {isAdmin && (
+          <div className="bg-white rounded-xl border border-slate-200 p-6 shadow-2xs space-y-4">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="flex items-start gap-3">
+                <div className="w-10 h-10 rounded-xl bg-sky-100 text-sky-700 flex items-center justify-center shrink-0 border border-sky-200">
+                  <Send className="w-5 h-5" />
+                </div>
+                <div>
+                  <h3 className="text-sm font-bold text-slate-900 uppercase tracking-wider">
+                    Alertas Automáticas por Telegram
+                  </h3>
+                  <p className="text-xs text-slate-500 mt-0.5">
+                    Monitorea ventas, órdenes de taller y abonos de deuda en tiempo real desde tu celular.
+                  </p>
+                </div>
+              </div>
+
+              <button
+                type="button"
+                role="switch"
+                aria-checked={Boolean(formData.telegramAlertsEnabled)}
+                onClick={() =>
+                  setFormData((prev) => ({
+                    ...prev,
+                    telegramAlertsEnabled: !prev.telegramAlertsEnabled,
+                  }))
+                }
+                className={`inline-flex items-center gap-2 px-3 py-1.5 rounded-lg border text-xs font-bold transition-colors cursor-pointer shrink-0 ${
+                  formData.telegramAlertsEnabled
+                    ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                    : 'bg-slate-100 border-slate-200 text-slate-600'
+                }`}
+              >
+                <span
+                  className={`w-2 h-2 rounded-full ${
+                    formData.telegramAlertsEnabled ? 'bg-emerald-500' : 'bg-slate-400'
+                  }`}
+                />
+                <span>
+                  {formData.telegramAlertsEnabled ? 'Alertas Activas' : 'Alertas Desactivadas'}
+                </span>
+              </button>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">
+                  Bot Token de Telegram:
+                </label>
+                <div className="relative">
+                  <input
+                    type={showTelegramToken ? 'text' : 'password'}
+                    autoComplete="off"
+                    placeholder="123456789:AAH..."
+                    value={formData.telegramBotToken || ''}
+                    onChange={(e) => {
+                      setFormData({ ...formData, telegramBotToken: e.target.value });
+                      setTelegramTestResult(null);
+                    }}
+                    className="w-full p-2.5 pr-10 rounded-lg border border-slate-200 bg-slate-50 font-mono text-xs focus:outline-none focus:ring-2 focus:ring-sky-500/30 focus:border-sky-400"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowTelegramToken((prev) => !prev)}
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 cursor-pointer"
+                    title={showTelegramToken ? 'Ocultar token' : 'Mostrar token'}
+                  >
+                    {showTelegramToken ? (
+                      <EyeOff className="w-4 h-4" />
+                    ) : (
+                      <Eye className="w-4 h-4" />
+                    )}
+                  </button>
+                </div>
+              </div>
+
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">
+                  Chat ID de destino:
+                </label>
+                <input
+                  type="text"
+                  autoComplete="off"
+                  placeholder="Ej: 987654321 o -100123456789"
+                  value={formData.telegramChatId || ''}
+                  onChange={(e) => {
+                    setFormData({ ...formData, telegramChatId: e.target.value });
+                    setTelegramTestResult(null);
+                  }}
+                  className="w-full p-2.5 rounded-lg border border-slate-200 bg-slate-50 font-mono text-xs focus:outline-none focus:ring-2 focus:ring-sky-500/30 focus:border-sky-400"
+                />
+              </div>
+            </div>
+
+            <div className="bg-slate-50 border border-slate-200 rounded-lg p-3 text-[11px] text-slate-600 leading-relaxed">
+              <strong className="text-slate-800">¿Cómo obtener estos datos?</strong> Crea tu bot gratis hablando con{' '}
+              <span className="font-mono font-semibold text-slate-800">@BotFather</span> en Telegram para recibir el{' '}
+              <strong className="text-slate-800">Bot Token</strong>. Luego escríbele a tu bot y consulta tu{' '}
+              <strong className="text-slate-800">Chat ID</strong> con{' '}
+              <span className="font-mono font-semibold text-slate-800">@userinfobot</span>. Recuerda pulsar{' '}
+              <strong className="text-slate-800">Guardar Configuración</strong> para activar las alertas en todos tus equipos.
+            </div>
+
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-1">
+              <button
+                type="button"
+                onClick={handleTestTelegram}
+                disabled={isTestingTelegram}
+                className={`inline-flex items-center justify-center gap-2 px-4 py-2 rounded-lg border border-sky-200 bg-sky-50 hover:bg-sky-100 text-sky-900 text-xs font-bold transition-colors cursor-pointer ${
+                  isTestingTelegram ? 'opacity-70 cursor-not-allowed' : ''
+                }`}
+              >
+                <Send className="w-3.5 h-3.5 text-sky-600" />
+                <span>
+                  {isTestingTelegram ? 'Enviando prueba...' : 'Enviar mensaje de prueba'}
+                </span>
+              </button>
+
+              {telegramTestResult && (
+                <div
+                  className={`flex items-center gap-1.5 text-xs font-semibold px-3 py-1.5 rounded-lg border ${
+                    telegramTestResult.ok
+                      ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                      : 'bg-rose-50 border-rose-200 text-rose-800'
+                  }`}
+                >
+                  {telegramTestResult.ok ? (
+                    <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-600" />
+                  ) : (
+                    <AlertCircle className="w-4 h-4 shrink-0 text-rose-600" />
+                  )}
+                  <span>{telegramTestResult.message}</span>
+                </div>
+              )}
+            </div>
+          </div>
+        )}
 
         {/* Legal & Warranty */}
         <div className="bg-white rounded-xl border border-slate-200 p-6 shadow-2xs space-y-4">

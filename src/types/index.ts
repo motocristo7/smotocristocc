@@ -1494,6 +1494,10 @@ export interface BusinessSettings {
   dismissedPersonalValeKeys?: string[];
   mercadoLibreReputation?: MercadoLibreReputationConfig;
   shippingAgencyLinks?: ShippingAgencyLinkPreset[];
+  // Alertas automáticas por Telegram (solo administrador)
+  telegramBotToken?: string;
+  telegramChatId?: string;
+  telegramAlertsEnabled?: boolean;
 }
 
 export interface Technician {

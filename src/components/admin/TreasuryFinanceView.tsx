@@ -20,6 +20,11 @@ import {
   TreasuryMovementType,
 } from '../../types';
 import { formatUSD, formatBs, buildTreasuryBalancesWhatsAppMessage } from '../../utils/whatsapp';
+import {
+  buildTelegramDailySummaryMessage,
+  isTelegramConfigured,
+  sendTelegramMessage,
+} from '../../utils/telegram';
 import { fetchOfficialEuroBcvRate } from '../../services/bcvService';
 import {
   formatScheduledSettlementVenezuela,
@@ -72,6 +77,7 @@ import {
   Smartphone,
   CreditCard,
   MessageSquare,
+  Send,
 } from 'lucide-react';
 
 const WEEKDAY_OPTIONS: Array<{ day: number; short: string; full: string; plural: string }> = [
@@ -398,6 +404,9 @@ function getCommitmentDisplayStatus(commitment: TreasuryCommitment): {
 export const TreasuryFinanceView: React.FC = () => {
   const {
     settings,
+    sales,
+    serviceOrders,
+    expenses,
     setCurrentView,
     pendingCreditSales,
     totalAccountsReceivableUSD,
@@ -471,6 +480,8 @@ export const TreasuryFinanceView: React.FC = () => {
     type: 'success' | 'info' | 'error';
     message: string;
   } | null>(null);
+
+  const [isSendingTelegramSummary, setIsSendingTelegramSummary] = useState(false);
 
   const showBanner = (type: 'success' | 'info' | 'error', message: string) => {
     setFeedbackBanner({ type, message });
@@ -3094,6 +3105,53 @@ export const TreasuryFinanceView: React.FC = () => {
           >
             <MessageSquare className="w-3.5 h-3.5 text-emerald-600" />
             Reporte WhatsApp
+          </button>
+          <button
+            type="button"
+            onClick={async () => {
+              if (!isTelegramConfigured(settings)) {
+                showBanner(
+                  'error',
+                  'Configura primero el Bot Token y el Chat ID de Telegram en Ajustes (solo administrador).'
+                );
+                return;
+              }
+              setIsSendingTelegramSummary(true);
+              try {
+                const text = buildTelegramDailySummaryMessage({
+                  dateYMD: todayStr,
+                  sales,
+                  serviceOrders,
+                  expenses,
+                  treasuryAccounts,
+                  treasuryMovements,
+                  settings,
+                });
+                const res = await sendTelegramMessage({
+                  botToken: settings.telegramBotToken,
+                  chatId: settings.telegramChatId,
+                  text,
+                });
+                if (res.ok) {
+                  showBanner('success', 'Resumen del día enviado a Telegram correctamente.');
+                } else {
+                  showBanner(
+                    'error',
+                    res.error || 'No se pudo enviar el resumen del día a Telegram.'
+                  );
+                }
+              } finally {
+                setIsSendingTelegramSummary(false);
+              }
+            }}
+            disabled={isSendingTelegramSummary}
+            className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-sky-200 bg-sky-50 hover:bg-sky-100 text-xs font-bold text-sky-900 transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+              isSendingTelegramSummary ? 'opacity-70 cursor-not-allowed' : ''
+            }`}
+            title="Enviar cuadre total del día en un solo mensaje a Telegram"
+          >
+            <Send className="w-3.5 h-3.5 text-sky-600" />
+            {isSendingTelegramSummary ? 'Enviando...' : 'Enviar Resumen del Día a Telegram'}
           </button>
           <button
             type="button"

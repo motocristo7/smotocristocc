@@ -1,6 +1,11 @@
 import React, { useMemo, useState } from 'react';
 import { useApp } from '../../context/AppContext';
 import { formatUSD, formatBs } from '../../utils/whatsapp';
+import {
+  buildTelegramDailySummaryMessage,
+  isTelegramConfigured,
+  sendTelegramMessage,
+} from '../../utils/telegram';
 import { round2 } from '../../utils/pricing';
 import {
   buildProfitabilityReport,
@@ -27,6 +32,7 @@ import {
   Package,
   RefreshCw,
   RotateCcw,
+  Send,
   Sliders,
   TrendingDown,
   TrendingUp,
@@ -90,6 +96,46 @@ export const ProfitabilityView: React.FC = () => {
   const [confirmBulkSync, setConfirmBulkSync] = useState(false);
   const [confirmSingleProductId, setConfirmSingleProductId] = useState<string | null>(null);
   const [feedbackMessage, setFeedbackMessage] = useState<string | null>(null);
+  const [feedbackTone, setFeedbackTone] = useState<'success' | 'error'>('success');
+  const [isSendingTelegramSummary, setIsSendingTelegramSummary] = useState(false);
+
+  const handleSendDailySummaryTelegram = async () => {
+    if (!isTelegramConfigured(settings)) {
+      setFeedbackTone('error');
+      setFeedbackMessage(
+        'Configura primero el Bot Token y el Chat ID de Telegram en Ajustes.'
+      );
+      return;
+    }
+    setIsSendingTelegramSummary(true);
+    try {
+      const text = buildTelegramDailySummaryMessage({
+        dateYMD: todayYMD,
+        sales,
+        serviceOrders,
+        expenses,
+        treasuryAccounts,
+        treasuryMovements,
+        settings,
+      });
+      const res = await sendTelegramMessage({
+        botToken: settings.telegramBotToken,
+        chatId: settings.telegramChatId,
+        text,
+      });
+      if (res.ok) {
+        setFeedbackTone('success');
+        setFeedbackMessage('Resumen del día enviado a Telegram correctamente.');
+      } else {
+        setFeedbackTone('error');
+        setFeedbackMessage(
+          res.error || 'No se pudo enviar el resumen del día a Telegram.'
+        );
+      }
+    } finally {
+      setIsSendingTelegramSummary(false);
+    }
+  };
 
   const report = useMemo(
     () =>
@@ -373,6 +419,22 @@ export const ProfitabilityView: React.FC = () => {
           <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
+              onClick={handleSendDailySummaryTelegram}
+              disabled={isSendingTelegramSummary}
+              className={`px-3.5 py-2 bg-sky-50 hover:bg-sky-100 border border-sky-200 text-sky-900 rounded-xl text-xs font-semibold flex items-center gap-1.5 cursor-pointer transition-colors ${
+                isSendingTelegramSummary ? 'opacity-70 cursor-not-allowed' : ''
+              }`}
+              title="Enviar cuadre total del día en un solo mensaje a Telegram"
+            >
+              <Send className="w-4 h-4 text-sky-600" />
+              <span>
+                {isSendingTelegramSummary
+                  ? 'Enviando...'
+                  : 'Enviar Resumen del Día a Telegram'}
+              </span>
+            </button>
+            <button
+              type="button"
               onClick={handleExportExcel}
               className="px-3.5 py-2 bg-white hover:bg-slate-50 border border-slate-300 text-slate-800 rounded-xl text-xs font-semibold flex items-center gap-1.5 cursor-pointer transition-colors"
             >
@@ -495,15 +557,32 @@ export const ProfitabilityView: React.FC = () => {
 
       {/* Inline Feedback Toast */}
       {feedbackMessage && (
-        <div className="bg-emerald-50 border border-emerald-200 rounded-xl px-4 py-3 flex items-center justify-between gap-3 text-xs text-emerald-900 font-medium">
+        <div
+          className={`border rounded-xl px-4 py-3 flex items-center justify-between gap-3 text-xs font-medium ${
+            feedbackTone === 'error'
+              ? 'bg-rose-50 border-rose-200 text-rose-900'
+              : 'bg-emerald-50 border-emerald-200 text-emerald-900'
+          }`}
+        >
           <div className="flex items-center gap-2">
-            <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+            {feedbackTone === 'error' ? (
+              <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0" />
+            ) : (
+              <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+            )}
             <span>{feedbackMessage}</span>
           </div>
           <button
             type="button"
-            onClick={() => setFeedbackMessage(null)}
-            className="text-emerald-700 hover:text-emerald-950 font-semibold cursor-pointer"
+            onClick={() => {
+              setFeedbackMessage(null);
+              setFeedbackTone('success');
+            }}
+            className={`font-semibold cursor-pointer ${
+              feedbackTone === 'error'
+                ? 'text-rose-700 hover:text-rose-950'
+                : 'text-emerald-700 hover:text-emerald-950'
+            }`}
           >
             Cerrar
           </button>

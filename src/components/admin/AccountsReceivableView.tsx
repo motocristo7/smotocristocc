@@ -24,6 +24,7 @@ import {
   extractWorkshopTechnicianDebts,
   getDebtStatusLabel,
   getPaymentConceptLabel,
+  describeWorkshopDebt,
   WorkshopTechnicianDebtRow,
 } from '../../utils/technicianDirectCollection';
 import { matchesWorkerName, round2 } from '../../utils/payrollAttendance';
@@ -404,10 +405,15 @@ export const AccountsReceivableView: React.FC = () => {
       const tech = technicians.find((t) => t.id === dc.technicianId);
       const techName = (dc.technicianName || tech?.name || 'Técnico Taller').trim();
       const techPhoneRaw = dc.technicianPhone || tech?.phone || '';
+      const techDocRaw = tech?.documentId || '';
+      const normTechDoc = normalizeDoc(techDocRaw);
       const normTechName = normalizeName(techName);
       const normTechPhone = normalizePhone(techPhoneRaw);
 
       const linkedCustomer =
+        (normTechDoc
+          ? customers.find((c) => normalizeDoc(c.documentId) === normTechDoc)
+          : undefined) ||
         (normTechPhone
           ? customers.find((c) => normalizePhone(c.phone) === normTechPhone)
           : undefined) ||
@@ -419,7 +425,7 @@ export const AccountsReceivableView: React.FC = () => {
           ? linkedCustomer.name
           : techName;
       const normCanonicalName = normalizeName(canonicalName);
-      const normDoc = normalizeDoc(linkedCustomer?.documentId);
+      const normDoc = normalizeDoc(linkedCustomer?.documentId || techDocRaw);
 
       let key: string | undefined;
       if (linkedCustomer?.id && custIdToKey.has(linkedCustomer.id)) {
@@ -464,7 +470,7 @@ export const AccountsReceivableView: React.FC = () => {
           customerId: `grp-${key}`,
           customerName: canonicalName,
           customerPhone: techPhoneRaw || linkedCustomer?.phone || 'N/A',
-          customerDocument: linkedCustomer?.documentId,
+          customerDocument: linkedCustomer?.documentId || techDocRaw || undefined,
           totalDebtUSD: 0,
           totalDebtBs: 0,
           pendingSales: [],
@@ -479,8 +485,8 @@ export const AccountsReceivableView: React.FC = () => {
       if ((!entry.customerPhone || entry.customerPhone === 'N/A') && (techPhoneRaw || linkedCustomer?.phone)) {
         entry.customerPhone = techPhoneRaw || linkedCustomer?.phone || 'N/A';
       }
-      if (!entry.customerDocument && linkedCustomer?.documentId) {
-        entry.customerDocument = linkedCustomer.documentId;
+      if (!entry.customerDocument && (linkedCustomer?.documentId || techDocRaw)) {
+        entry.customerDocument = linkedCustomer?.documentId || techDocRaw;
       }
       const pendingWsUSD = round2(dc.remainingDebtUSD);
       entry.workshopDebtUSD = round2(entry.workshopDebtUSD + pendingWsUSD);
@@ -906,10 +912,11 @@ export const AccountsReceivableView: React.FC = () => {
     );
     let finalMessage = baseMessage;
     if (cr.pendingWorkshopDebts.length > 0) {
-      const wsLines = cr.pendingWorkshopDebts.map(
-        (w) =>
-          `• ${w.order.orderNumber} (${w.order.customerName} · ${getPaymentConceptLabel(w.dc.paymentConcept)}): ${formatUSD(w.dc.remainingDebtUSD)}`
-      );
+      const wsLines = cr.pendingWorkshopDebts.map((w) => {
+        const desc = describeWorkshopDebt(w);
+        const detail = [desc.vehicleLabel, desc.workSummary].filter(Boolean).join(' · ');
+        return `• ${w.order.orderNumber} (${w.order.customerName} · ${desc.conceptLabel}${detail ? ` · ${detail}` : ''}): ${formatUSD(w.dc.remainingDebtUSD)}`;
+      });
       const wsSection = [
         ...(cr.pendingSales.length > 0
           ? []
@@ -1508,6 +1515,40 @@ export const AccountsReceivableView: React.FC = () => {
                           </span>
                         )}
                       </div>
+                      {cr.pendingWorkshopDebts.length > 0 && (
+                        <div className="mt-2 space-y-1">
+                          {cr.pendingWorkshopDebts.map((w) => {
+                            const desc = describeWorkshopDebt(w);
+                            return (
+                              <div
+                                key={`summary-${w.order.id}-${w.payment.id}`}
+                                className="flex flex-wrap items-baseline gap-x-1.5 gap-y-0.5 text-[11px] text-amber-950 bg-amber-50/90 border border-amber-200/80 rounded-lg px-2.5 py-1"
+                              >
+                                <span className="font-mono font-bold text-amber-900">
+                                  #{w.order.orderNumber.replace(/^#/, '')}
+                                </span>
+                                <span className="font-semibold text-amber-800">
+                                  · {desc.conceptLabel}
+                                </span>
+                                {w.order.customerName && (
+                                  <span className="text-slate-700">
+                                    · Cliente: <strong className="font-semibold text-slate-900">{w.order.customerName}</strong>
+                                  </span>
+                                )}
+                                {desc.vehicleLabel && (
+                                  <span className="text-slate-700">· {desc.vehicleLabel}</span>
+                                )}
+                                {desc.workSummary && (
+                                  <span className="text-slate-600">— {desc.workSummary}</span>
+                                )}
+                                <span className="font-mono font-bold text-amber-950 ml-auto tabular-nums">
+                                  {formatUSD(w.dc.remainingDebtUSD)}
+                                </span>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
                     </div>
                   </div>
 
@@ -1929,12 +1970,13 @@ export const AccountsReceivableView: React.FC = () => {
                         <div className="space-y-2.5">
                           {cr.pendingWorkshopDebts.map((row) => {
                             const { order, payment, dc } = row;
+                            const desc = describeWorkshopDebt(row);
                             return (
                               <div
                                 key={`${order.id}-${payment.id}`}
                                 className="bg-white rounded-xl border border-amber-300 p-4 shadow-2xs flex flex-col md:flex-row md:items-center justify-between gap-3"
                               >
-                                <div className="space-y-1">
+                                <div className="space-y-1.5">
                                   <div className="flex flex-wrap items-center gap-2">
                                     <span className="px-2 py-0.5 rounded bg-amber-100 text-amber-950 border border-amber-300 text-[10px] font-bold">
                                       Cobro Taller · Deuda Técnico
@@ -1952,11 +1994,29 @@ export const AccountsReceivableView: React.FC = () => {
                                           : 'bg-emerald-50 text-emerald-800 border-emerald-200'
                                       }`}
                                     >
-                                      {getPaymentConceptLabel(dc.paymentConcept)}
+                                      {desc.conceptLabel}
                                     </span>
                                     <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-700 text-[10px] font-semibold">
                                       {getDebtStatusLabel(dc.status)}
                                     </span>
+                                  </div>
+                                  <div className="text-xs text-slate-800 bg-amber-50/70 border border-amber-200/80 rounded-lg px-2.5 py-1.5 space-y-0.5">
+                                    <p>
+                                      <strong className="text-amber-950">Concepto / Trabajo:</strong>{' '}
+                                      <span>{desc.workSummary}</span>
+                                    </p>
+                                    {desc.vehicleLabel && (
+                                      <p className="text-[11px] text-slate-700">
+                                        <strong className="text-slate-900">Moto / Asiento:</strong>{' '}
+                                        {desc.vehicleLabel}
+                                      </p>
+                                    )}
+                                    {desc.extraNote && (
+                                      <p className="text-[11px] text-slate-600">
+                                        <strong className="text-slate-800">Nota del cobro:</strong>{' '}
+                                        {desc.extraNote}
+                                      </p>
+                                    )}
                                   </div>
                                   <p className="text-[11px] font-mono text-slate-600 tabular-nums">
                                     Fecha: {dc.collectionDate} · Cobrado {formatUSD(dc.collectedAmountUSD)} − Com. {formatUSD(dc.commissionAmountUSD)} ={' '}

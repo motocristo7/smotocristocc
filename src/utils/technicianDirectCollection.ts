@@ -6,6 +6,9 @@ import {
   Technician,
   TechnicianDirectCollectionData,
   TechnicianDirectCollectionStatus,
+  isRealMotorcyclePlate,
+  isSeatCoverOrder,
+  isSeatUpholsteryOrder,
 } from '../types';
 import { normalizeMatchText, matchesWorkerName, round2 } from './payrollAttendance';
 
@@ -261,4 +264,100 @@ export function getPaymentConceptLabel(concept?: ServiceOrderPaymentConcept): st
     default:
       return 'General';
   }
+}
+
+export interface WorkshopDebtDescription {
+  conceptLabel: string;
+  vehicleLabel: string;
+  workSummary: string;
+  extraNote: string;
+  shortDetail: string;
+}
+
+/**
+ * Generates a clear human-readable specification of what a technician's
+ * direct workshop collection debt corresponds to (order, vehicle, work/services, parts, notes).
+ */
+export function describeWorkshopDebt(row: WorkshopTechnicianDebtRow): WorkshopDebtDescription {
+  const { order, payment, dc } = row;
+  const conceptLabel = getPaymentConceptLabel(dc.paymentConcept);
+
+  const brandModel = [order.motorcycle?.brand, order.motorcycle?.model]
+    .map((v) => (v || '').trim())
+    .filter(Boolean)
+    .join(' ');
+  const plate = isRealMotorcyclePlate(order.motorcycle?.plate)
+    ? (order.motorcycle?.plate || '').trim().toUpperCase()
+    : '';
+
+  let vehicleLabel = '';
+  if (isSeatCoverOrder(order)) {
+    vehicleLabel = brandModel ? `Solo forro ${brandModel}` : 'Solo forro';
+  } else if (isSeatUpholsteryOrder(order)) {
+    vehicleLabel = brandModel ? `Asiento ${brandModel}` : 'Asiento';
+  } else {
+    vehicleLabel = brandModel ? (plate ? `${brandModel} (${plate})` : brandModel) : plate;
+  }
+
+  const partsList = Array.isArray(order.partsUsed)
+    ? order.partsUsed
+        .filter((p) => (p.name || '').trim())
+        .map((p) => `${p.quantity > 1 ? `${p.quantity}x ` : ''}${p.name.trim()}`)
+    : [];
+
+  const servicesList = Array.isArray(order.servicesList)
+    ? order.servicesList
+        .map((s) => (s.name || '').trim())
+        .filter(Boolean)
+    : [];
+
+  const workChunks: string[] = [];
+  const seenWork = new Set<string>();
+  const addWorkChunk = (raw?: string) => {
+    const clean = (raw || '').trim();
+    if (!clean) return;
+    const key = normalizeMatchText(clean);
+    if (!key || seenWork.has(key)) return;
+    seenWork.add(key);
+    workChunks.push(clean);
+  };
+
+  if (dc.paymentConcept === 'REPUESTOS') {
+    if (partsList.length > 0) addWorkChunk(`Repuestos: ${partsList.join(', ')}`);
+    addWorkChunk(order.reportedIssue);
+  } else if (dc.paymentConcept === 'MANO_DE_OBRA') {
+    if (servicesList.length > 0) addWorkChunk(servicesList.join(', '));
+    addWorkChunk(order.reportedIssue);
+    if (workChunks.length === 0) addWorkChunk(order.diagnosis);
+  } else {
+    if (servicesList.length > 0) addWorkChunk(servicesList.join(', '));
+    addWorkChunk(order.reportedIssue);
+    if (partsList.length > 0) addWorkChunk(`Repuestos: ${partsList.join(', ')}`);
+    if (workChunks.length === 0) addWorkChunk(order.diagnosis);
+  }
+
+  const workSummary =
+    workChunks.join(' · ') ||
+    (order.serviceType ? order.serviceType : 'Trabajo de taller');
+
+  const rawNote = (dc.notes || payment.notes || '').trim();
+  const extraNote =
+    rawNote && normalizeMatchText(rawNote) !== normalizeMatchText(workSummary) ? rawNote : '';
+
+  const compactWork = workChunks[0] || order.serviceType || 'Trabajo de taller';
+  const shortDetailParts = [
+    order.orderNumber ? `#${order.orderNumber.replace(/^#/, '')}` : '',
+    conceptLabel,
+    order.customerName ? `Cliente: ${order.customerName}` : '',
+    vehicleLabel,
+    compactWork,
+  ].filter(Boolean);
+
+  return {
+    conceptLabel,
+    vehicleLabel,
+    workSummary,
+    extraNote,
+    shortDetail: shortDetailParts.join(' · '),
+  };
 }

@@ -1,8 +1,16 @@
 import React, { useState, useMemo, useEffect } from 'react';
 import { useApp } from '../../context/AppContext';
-import { Sale, Customer, isSaleWithCredit } from '../../types';
+import { Sale, Customer, Technician, isSaleWithCredit } from '../../types';
 import { formatUSD, formatBs, buildWhatsAppSendUrl } from '../../utils/whatsapp';
 import { downloadInvoicePDF } from '../../utils/pdfInvoice';
+import {
+  extractWorkshopTechnicianDebts,
+  getDebtStatusLabel,
+  describeWorkshopDebt,
+  WorkshopTechnicianDebtRow,
+} from '../../utils/technicianDirectCollection';
+import { matchesWorkerName, normalizeMatchText, round2 } from '../../utils/payrollAttendance';
+import { fetchTechniciansFromFirestore } from '../../services/firestoreSync';
 import {
   X,
   Search,
@@ -21,6 +29,7 @@ import {
   UserPlus,
   ChevronDown,
   ChevronUp,
+  Wrench,
 } from 'lucide-react';
 
 interface CustomerPendingAccountsModalProps {
@@ -52,6 +61,8 @@ export const CustomerPendingAccountsModal: React.FC<CustomerPendingAccountsModal
   const {
     customers,
     sales,
+    serviceOrders,
+    technicians,
     products,
     settings,
     currentUser,
@@ -65,12 +76,26 @@ export const CustomerPendingAccountsModal: React.FC<CustomerPendingAccountsModal
   const [showPaymentDetails, setShowPaymentDetails] = useState(false);
   const [copiedField, setCopiedField] = useState<string | null>(null);
   const [expandedPaymentsId, setExpandedPaymentsId] = useState<string | null>(null);
+  const [publicTechnicians, setPublicTechnicians] = useState<Technician[]>([]);
 
   useEffect(() => {
     if (isOpen) {
       ensureSalesHistoryLoaded();
+      if (technicians.length === 0 && publicTechnicians.length === 0) {
+        let cancelled = false;
+        fetchTechniciansFromFirestore()
+          .then((list) => {
+            if (!cancelled && list.length > 0) setPublicTechnicians(list);
+          })
+          .catch(() => {});
+        return () => {
+          cancelled = true;
+        };
+      }
     }
-  }, [isOpen]);
+  }, [isOpen, technicians.length, publicTechnicians.length]);
+
+  const effectiveTechnicians = technicians.length > 0 ? technicians : publicTechnicians;
 
   useEffect(() => {
     if (isOpen && currentUser?.documentId && currentUser.role === 'CLIENTE') {
@@ -150,24 +175,140 @@ export const CustomerPendingAccountsModal: React.FC<CustomerPendingAccountsModal
       .sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
   }, [sales, matchedCustomer, submittedDocument, queryDigits, queryAlnum]);
 
-  const isRegisteredOrHasInvoices = Boolean(matchedCustomer || pendingSales.length > 0);
+  const matchedTechnician: Technician | null = useMemo(() => {
+    if (!submittedDocument.trim() || (!queryDigits && !queryAlnum)) return null;
+
+    const byDoc = effectiveTechnicians.find((t) => {
+      const tDigits = normalizeDocDigits(t.documentId);
+      const tAlnum = normalizeDocAlnum(t.documentId);
+      if (queryDigits && tDigits && tDigits === queryDigits) return true;
+      if (queryAlnum && tAlnum && tAlnum === queryAlnum) return true;
+      return false;
+    });
+    if (byDoc) return byDoc;
+
+    if (matchedCustomer) {
+      const customerPhoneKey = normalizePhoneDigits(matchedCustomer.phone);
+      const customerNameNorm = normalizeMatchText(matchedCustomer.name);
+      const byLink =
+        (customerPhoneKey
+          ? effectiveTechnicians.find((t) => normalizePhoneDigits(t.phone) === customerPhoneKey)
+          : undefined) ||
+        (customerNameNorm
+          ? effectiveTechnicians.find(
+              (t) =>
+                normalizeMatchText(t.name) === customerNameNorm ||
+                matchesWorkerName(t.name, matchedCustomer.name)
+            )
+          : undefined);
+      if (byLink) return byLink;
+    }
+
+    if (currentUser?.linkedTechnicianId && currentUser.documentId) {
+      const uDigits = normalizeDocDigits(currentUser.documentId);
+      const uAlnum = normalizeDocAlnum(currentUser.documentId);
+      if ((queryDigits && uDigits === queryDigits) || (queryAlnum && uAlnum === queryAlnum)) {
+        return effectiveTechnicians.find((t) => t.id === currentUser.linkedTechnicianId) || null;
+      }
+    }
+
+    return null;
+  }, [effectiveTechnicians, matchedCustomer, currentUser, submittedDocument, queryDigits, queryAlnum]);
+
+  const pendingWorkshopDebts: WorkshopTechnicianDebtRow[] = useMemo(() => {
+    if (!submittedDocument.trim() || (!queryDigits && !queryAlnum)) return [];
+
+    const activeDebts = extractWorkshopTechnicianDebts(serviceOrders, { includeReversed: false }).filter(
+      (r) => r.dc.remainingDebtUSD > 0.009
+    );
+    if (activeDebts.length === 0) return [];
+
+    const customerPhoneKey = normalizePhoneDigits(matchedCustomer?.phone || matchedTechnician?.phone);
+    const customerName = matchedCustomer?.name || matchedTechnician?.name || '';
+    const customerNameNorm = normalizeMatchText(customerName);
+    const userMatchesQuery = Boolean(
+      currentUser?.documentId &&
+        ((queryDigits && normalizeDocDigits(currentUser.documentId) === queryDigits) ||
+          (queryAlnum && normalizeDocAlnum(currentUser.documentId) === queryAlnum))
+    );
+
+    return activeDebts.filter((row) => {
+      const { dc } = row;
+      const tech = effectiveTechnicians.find((t) => t.id === dc.technicianId);
+
+      if (matchedTechnician && dc.technicianId && dc.technicianId === matchedTechnician.id) {
+        return true;
+      }
+      if (
+        userMatchesQuery &&
+        currentUser?.linkedTechnicianId &&
+        dc.technicianId &&
+        dc.technicianId === currentUser.linkedTechnicianId
+      ) {
+        return true;
+      }
+
+      const techDocDigits = normalizeDocDigits(tech?.documentId);
+      const techDocAlnum = normalizeDocAlnum(tech?.documentId);
+      if (queryDigits && techDocDigits && techDocDigits === queryDigits) return true;
+      if (queryAlnum && techDocAlnum && techDocAlnum === queryAlnum) return true;
+
+      if (customerPhoneKey) {
+        const dcPhoneKey = normalizePhoneDigits(dc.technicianPhone || tech?.phone);
+        if (dcPhoneKey && dcPhoneKey === customerPhoneKey) return true;
+      }
+
+      if (customerNameNorm) {
+        const dcName = dc.technicianName || tech?.name || '';
+        const dcNameNorm = normalizeMatchText(dcName);
+        if (
+          dcNameNorm &&
+          (dcNameNorm === customerNameNorm ||
+            matchesWorkerName(dcName, customerName) ||
+            matchesWorkerName(customerName, dcName))
+        ) {
+          return true;
+        }
+      }
+
+      return false;
+    });
+  }, [
+    serviceOrders,
+    effectiveTechnicians,
+    matchedCustomer,
+    matchedTechnician,
+    currentUser,
+    submittedDocument,
+    queryDigits,
+    queryAlnum,
+  ]);
+
+  const isRegisteredOrHasInvoices = Boolean(
+    matchedCustomer || matchedTechnician || pendingSales.length > 0 || pendingWorkshopDebts.length > 0
+  );
 
   const displayCustomerName =
     matchedCustomer?.name ||
+    matchedTechnician?.name ||
     pendingSales[0]?.customerName ||
+    pendingWorkshopDebts[0]?.dc.technicianName ||
     '';
 
   const displayCustomerPhone =
     matchedCustomer?.phone ||
+    matchedTechnician?.phone ||
     pendingSales[0]?.customerPhone ||
+    pendingWorkshopDebts[0]?.dc.technicianPhone ||
     '';
 
   const displayCustomerDocument =
     matchedCustomer?.documentId ||
+    matchedTechnician?.documentId ||
     pendingSales[0]?.customerDocument ||
     submittedDocument.trim().toUpperCase();
 
-  const totalPendingUSD = useMemo(
+  const totalPendingSalesUSD = useMemo(
     () =>
       pendingSales.reduce(
         (sum, s) => sum + Math.max(0, s.total - (s.creditPaidAmount || 0)),
@@ -175,6 +316,14 @@ export const CustomerPendingAccountsModal: React.FC<CustomerPendingAccountsModal
       ),
     [pendingSales]
   );
+
+  const totalWorkshopDebtUSD = useMemo(
+    () =>
+      round2(pendingWorkshopDebts.reduce((sum, row) => sum + row.dc.remainingDebtUSD, 0)),
+    [pendingWorkshopDebts]
+  );
+
+  const totalPendingUSD = round2(totalPendingSalesUSD + totalWorkshopDebtUSD);
 
   const totalPendingBs = totalPendingUSD * settings.bcvRate;
 
@@ -222,6 +371,22 @@ export const CustomerPendingAccountsModal: React.FC<CustomerPendingAccountsModal
       `*SMCC · Reporte de Pago (${modalidad})*`,
       `Cliente: ${displayCustomerName || 'Cliente'} · CI: ${displayCustomerDocument}`,
       `Factura: #${sale.invoiceNumber}`,
+      `Pendiente: ${formatUSD(pendingUSD)} (${formatBs(pendingBs)}) · BCV ${settings.bcvRate.toFixed(2)}`,
+    ].join('\n');
+    return buildWhatsAppSendUrl(settings.whatsapp, message);
+  };
+
+  const buildReportWorkshopDebtUrl = (row: WorkshopTechnicianDebtRow) => {
+    const desc = describeWorkshopDebt(row);
+    const pendingUSD = row.dc.remainingDebtUSD;
+    const pendingBs = pendingUSD * settings.bcvRate;
+    const message = [
+      `*SMCC · Reporte de Entrega / Abono (Cobro de Taller)*`,
+      `Técnico: ${displayCustomerName || row.dc.technicianName} · CI: ${displayCustomerDocument}`,
+      `Orden: #${row.order.orderNumber.replace(/^#/, '')} (${desc.conceptLabel})`,
+      `Cliente de la orden: ${row.order.customerName}`,
+      ...(desc.vehicleLabel ? [`Moto / Asiento: ${desc.vehicleLabel}`] : []),
+      ...(desc.workSummary ? [`Trabajo: ${desc.workSummary}`] : []),
       `Pendiente: ${formatUSD(pendingUSD)} (${formatBs(pendingBs)}) · BCV ${settings.bcvRate.toFixed(2)}`,
     ].join('\n');
     return buildWhatsAppSendUrl(settings.whatsapp, message);
@@ -345,8 +510,18 @@ export const CustomerPendingAccountsModal: React.FC<CustomerPendingAccountsModal
 
                 <div className="text-left sm:text-right border-t sm:border-t-0 pt-3 sm:pt-0 border-slate-200 shrink-0">
                   <span className="text-xs text-slate-500 block">
-                    Total Pendiente ({pendingSales.length}{' '}
-                    {pendingSales.length === 1 ? 'cuenta' : 'cuentas'})
+                    Total Pendiente (
+                    {[
+                      pendingSales.length > 0
+                        ? `${pendingSales.length} ${pendingSales.length === 1 ? 'factura' : 'facturas'}`
+                        : '',
+                      pendingWorkshopDebts.length > 0
+                        ? `${pendingWorkshopDebts.length} ${pendingWorkshopDebts.length === 1 ? 'cobro taller' : 'cobros taller'}`
+                        : '',
+                    ]
+                      .filter(Boolean)
+                      .join(' · ') || '0 cuentas'}
+                    )
                   </span>
                   <span className="text-xl font-extrabold font-mono tabular-nums text-slate-950 block">
                     {formatUSD(totalPendingUSD)}
@@ -354,10 +529,15 @@ export const CustomerPendingAccountsModal: React.FC<CustomerPendingAccountsModal
                   <span className="text-xs font-bold font-mono tabular-nums text-emerald-700 block">
                     {formatBs(totalPendingBs)}
                   </span>
+                  {pendingSales.length > 0 && pendingWorkshopDebts.length > 0 && (
+                    <span className="text-[11px] font-mono text-slate-500 block mt-0.5 tabular-nums">
+                      Facturas: {formatUSD(totalPendingSalesUSD)} · Taller: {formatUSD(totalWorkshopDebtUSD)}
+                    </span>
+                  )}
                 </div>
               </div>
 
-              {pendingSales.length === 0 ? (
+              {pendingSales.length === 0 && pendingWorkshopDebts.length === 0 ? (
                 <div className="py-8 px-4 text-center space-y-2 bg-emerald-50/70 rounded-xl border border-emerald-200">
                   <CheckCircle2 className="w-10 h-10 text-emerald-600 mx-auto" />
                   <h4 className="text-sm font-bold text-emerald-950">
@@ -447,6 +627,7 @@ export const CustomerPendingAccountsModal: React.FC<CustomerPendingAccountsModal
                   </div>
 
                   {/* Pending Invoices List */}
+                  {pendingSales.length > 0 && (
                   <div className="space-y-3">
                     {pendingSales.map((sale) => {
                       const paidUSD = sale.creditPaidAmount || 0;
@@ -606,6 +787,113 @@ export const CustomerPendingAccountsModal: React.FC<CustomerPendingAccountsModal
                       );
                     })}
                   </div>
+                  )}
+
+                  {/* Pending Workshop Direct-Collection Debts (Mechanics / Technicians) */}
+                  {pendingWorkshopDebts.length > 0 && (
+                    <div className="space-y-3 pt-2 border-t border-amber-200">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex items-center gap-2">
+                          <Wrench className="w-4 h-4 text-amber-700 shrink-0" />
+                          <h4 className="font-bold text-xs uppercase tracking-wider text-amber-900">
+                            Cobros de Taller por Entregar ({pendingWorkshopDebts.length})
+                          </h4>
+                        </div>
+                        <span className="font-mono text-xs font-bold text-amber-900 tabular-nums">
+                          Subtotal taller: {formatUSD(totalWorkshopDebtUSD)} ({formatBs(totalWorkshopDebtUSD * settings.bcvRate)})
+                        </span>
+                      </div>
+
+                      {pendingWorkshopDebts.map((row) => {
+                        const { order, payment, dc } = row;
+                        const desc = describeWorkshopDebt(row);
+                        const pendingUSD = dc.remainingDebtUSD;
+                        const pendingBs = pendingUSD * settings.bcvRate;
+
+                        return (
+                          <div
+                            key={`${order.id}-${payment.id}`}
+                            className="bg-white rounded-xl border border-amber-300 p-4 space-y-3"
+                          >
+                            <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
+                              <div className="space-y-1">
+                                <div className="flex flex-wrap items-center gap-2 text-xs text-slate-600">
+                                  <span className="px-2 py-0.5 rounded bg-amber-100 text-amber-950 border border-amber-300 text-[10px] font-bold">
+                                    Cobro Taller
+                                  </span>
+                                  <span className="font-mono font-bold text-slate-950">
+                                    #{order.orderNumber.replace(/^#/, '')}
+                                  </span>
+                                  <span className="font-semibold text-emerald-800">
+                                    {desc.conceptLabel}
+                                  </span>
+                                  <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-700 text-[10px] font-semibold">
+                                    {getDebtStatusLabel(dc.status)}
+                                  </span>
+                                </div>
+                                <p className="text-xs text-slate-700">
+                                  Cliente: <strong className="font-semibold text-slate-900">{order.customerName}</strong>
+                                  {dc.collectionDate && (
+                                    <span className="text-slate-500 font-mono"> · {dc.collectionDate}</span>
+                                  )}
+                                </p>
+                              </div>
+
+                              <div className="text-left sm:text-right shrink-0">
+                                <span className="text-xs text-amber-800 block">Pendiente por Entregar</span>
+                                <span className="text-lg font-extrabold font-mono tabular-nums text-amber-950 block">
+                                  {formatUSD(pendingUSD)}
+                                </span>
+                                <span className="text-xs font-semibold font-mono tabular-nums text-emerald-700 block">
+                                  {formatBs(pendingBs)}
+                                </span>
+                              </div>
+                            </div>
+
+                            <div className="text-xs text-slate-800 bg-amber-50/70 border border-amber-200/80 rounded-lg px-3 py-2 space-y-0.5">
+                              <p>
+                                <strong className="text-amber-950">Trabajo / Concepto:</strong>{' '}
+                                <span>{desc.workSummary}</span>
+                              </p>
+                              {desc.vehicleLabel && (
+                                <p className="text-[11px] text-slate-700">
+                                  <strong className="text-slate-900">Moto / Asiento:</strong>{' '}
+                                  {desc.vehicleLabel}
+                                </p>
+                              )}
+                              {desc.extraNote && (
+                                <p className="text-[11px] text-slate-600">
+                                  <strong className="text-slate-800">Nota:</strong>{' '}
+                                  {desc.extraNote}
+                                </p>
+                              )}
+                            </div>
+
+                            <div className="pt-2 border-t border-slate-100 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-[11px] font-mono text-slate-600 tabular-nums">
+                              <span>
+                                Cobrado: {formatUSD(dc.collectedAmountUSD)} − Com.: {formatUSD(dc.commissionAmountUSD)} ={' '}
+                                <strong className="text-slate-900">Neto: {formatUSD(dc.netDebtUSD)}</strong>
+                                {(dc.paidToBusinessUSD || 0) > 0 && ` · Abonado: ${formatUSD(dc.paidToBusinessUSD)}`}
+                                {(dc.weeklyDeductedUSD || 0) > 0 && ` · Desc. nómina: ${formatUSD(dc.weeklyDeductedUSD)}`}
+                              </span>
+                            </div>
+
+                            <div className="pt-2 border-t border-slate-100 flex flex-wrap items-center justify-end gap-2">
+                              <a
+                                href={buildReportWorkshopDebtUrl(row)}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="inline-flex items-center gap-1.5 px-3 py-2 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold rounded-lg transition-colors whitespace-nowrap shrink-0"
+                              >
+                                <MessageSquare className="w-3.5 h-3.5" />
+                                <span>Reportar Pago por WhatsApp</span>
+                              </a>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
                 </>
               )}
             </div>

@@ -366,6 +366,20 @@ export function subscribeToTechnicians(callback: (technicians: Technician[], met
   }
 }
 
+export async function fetchTechniciansFromFirestore(): Promise<Technician[]> {
+  try {
+    const snap = await getDocs(collection(db, 'technicians'));
+    const list: Technician[] = [];
+    snap.forEach((docSnap) => {
+      list.push({ ...(docSnap.data() as Technician), id: docSnap.id });
+    });
+    return list;
+  } catch (error) {
+    logFirestoreError(error, OperationType.GET, 'technicians');
+    return [];
+  }
+}
+
 // Real-time listener for service commissions
 export function subscribeToServiceCommissions(callback: (commissions: ServiceCommission[], meta: SnapshotSyncMeta) => void) {
   try {

@@ -5,6 +5,7 @@ import {
   initializeFirestore,
   persistentLocalCache,
   persistentMultipleTabManager,
+  memoryLocalCache,
   enableNetwork,
   doc,
   getDocFromServer,
@@ -63,18 +64,21 @@ const driveOAuthApp =
       ? getApp('servimotos-drive-oauth')
       : initializeApp(driveOAuthConfig, 'servimotos-drive-oauth');
 
-// CRITICAL: Enable multi-tab IndexedDB persistent cache so reloads serve cached docs and only sync deltas,
-// drastically reducing daily Firestore read units while always specifying firestoreDatabaseId.
+// CRITICAL: Force HTTP long-polling so proxied/iframe or high-latency networks never stall 10s
+// waiting on WebChannel streaming negotiation, and keep multi-tab IndexedDB cache for offline resilience.
 export const db = (() => {
+  const transportOptions = {
+    experimentalForceLongPolling: true,
+    experimentalLongPollingOptions: {
+      timeoutSeconds: 15,
+    },
+    ignoreUndefinedProperties: true,
+  };
   try {
     return initializeFirestore(
       firestoreApp,
       {
-        experimentalAutoDetectLongPolling: true,
-        experimentalLongPollingOptions: {
-          timeoutSeconds: 15,
-        },
-        ignoreUndefinedProperties: true,
+        ...transportOptions,
         localCache: persistentLocalCache({
           tabManager: persistentMultipleTabManager(),
         }),
@@ -82,7 +86,18 @@ export const db = (() => {
       activeFirestoreConfig.firestoreDatabaseId
     );
   } catch {
-    return getFirestore(firestoreApp, activeFirestoreConfig.firestoreDatabaseId);
+    try {
+      return initializeFirestore(
+        firestoreApp,
+        {
+          ...transportOptions,
+          localCache: memoryLocalCache(),
+        },
+        activeFirestoreConfig.firestoreDatabaseId
+      );
+    } catch {
+      return getFirestore(firestoreApp, activeFirestoreConfig.firestoreDatabaseId);
+    }
   }
 })();
 
@@ -140,7 +155,7 @@ export async function testFirestoreConnection(): Promise<boolean> {
   }
   try {
     let timerId: ReturnType<typeof setTimeout> | undefined;
-    const probe = getDocFromServer(doc(db, 'settings', 'test-connection')).then(
+    const probe = getDocFromServer(doc(db, 'settings', 'business')).then(
       () => true,
       (error) => {
         const code = (error as { code?: string } | null)?.code;
@@ -159,7 +174,7 @@ export async function testFirestoreConnection(): Promise<boolean> {
       }
     );
     const timeout = new Promise<boolean>((resolve) => {
-      timerId = setTimeout(() => resolve(false), 8000);
+      timerId = setTimeout(() => resolve(false), 12000);
     });
     const result = await Promise.race([probe, timeout]);
     if (timerId !== undefined) clearTimeout(timerId);

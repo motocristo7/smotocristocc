@@ -5039,12 +5039,14 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
 
     async function initFirestore() {
       try {
-        testFirestoreConnection()
+        const connectionPromise = testFirestoreConnection()
           .then((connected) => {
             if (!isCancelled) setIsFirebaseConnected(connected);
+            return connected;
           })
           .catch(() => {
             if (!isCancelled) setIsFirebaseConnected(false);
+            return false;
           });
 
         // 0A. Fetch deletedIds registry FIRST before starting collection listeners so tombstones are fresh
@@ -5066,7 +5068,19 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
           }
         }
 
-        // 0B. Real-time tombstones listener (ensures deletions persist across devices/sessions)
+        // Let the lightweight single-document connectivity probe finish (or cap at 2s)
+        // before opening heavy multi-MB collection listeners on the shared Firestore stream.
+        await Promise.race([
+          connectionPromise,
+          new Promise<boolean>((resolve) => setTimeout(() => resolve(false), 2000)),
+        ]);
+        if (isCancelled) return;
+
+        // 0B. Real-time tombstones listener (tiny single doc: clears Firestore's 10s OnlineStateTracker timer fast)
+        let resolveFirstWatch: () => void = () => {};
+        const firstWatchPromise = new Promise<void>((resolve) => {
+          resolveFirstWatch = resolve;
+        });
         const unsubDeleted = subscribeToDeletedIds((remoteDeleted, meta) => {
           const merged = mergeDeletedMaps(deletedIdsRef.current, remoteDeleted);
           deletedIdsRef.current = merged;
@@ -5077,11 +5091,23 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
           applyTombstonesToState(merged);
           const isServerConfirmed = !meta?.fromCache && !meta?.hasPendingWrites;
           if (isServerConfirmed) {
+            resolveFirstWatch();
             if (!isCancelled) setIsFirebaseConnected(true);
             lastRemoteDeletedIdsRef.current = remoteDeleted;
             pushMissingLocalTombstones(remoteDeleted);
           }
         });
+
+        await Promise.race([
+          firstWatchPromise,
+          new Promise<void>((resolve) => setTimeout(resolve, 1500)),
+        ]);
+        if (isCancelled) {
+          try {
+            unsubDeleted();
+          } catch {}
+          return;
+        }
 
         // 1. Real-time products listener (NON-DESTRUCTIVE merge: preserves & uploads unsynced local items)
         const unsubProducts = subscribeToProducts((firestoreProducts, meta) => {
@@ -5636,9 +5662,16 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
   useEffect(() => {
     if (!needsCustomerAndWorkshopSync) return;
 
+    let isCancelled = false;
     let unsubs: Array<() => void> = [];
-    try {
-      const unsubCustomers = subscribeToCustomers((firestoreCustomers, meta) => {
+
+    const startCustomerAndWorkshopListeners = async () => {
+      await waitForDeletedIdsReady(2500);
+      await new Promise<void>((resolve) => setTimeout(resolve, 400));
+      if (isCancelled) return;
+
+      try {
+        const unsubCustomers = subscribeToCustomers((firestoreCustomers, meta) => {
         if (!Array.isArray(firestoreCustomers)) return;
         const delSet = new Set(deletedIdsRef.current.customers);
         firestoreCustomers.forEach((c) => {
@@ -5847,11 +5880,15 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
       });
 
       unsubs = [unsubCustomers, unsubServiceOrders, unsubOnlineOrders];
-    } catch (err) {
-      console.warn('Error starting customers/serviceOrders/onlineOrders Firestore listeners:', err);
-    }
+      } catch (err) {
+        console.warn('Error starting customers/serviceOrders/onlineOrders Firestore listeners:', err);
+      }
+    };
+
+    void startCustomerAndWorkshopListeners();
 
     return () => {
+      isCancelled = true;
       unsubs.forEach((u) => {
         try {
           u();
@@ -5864,8 +5901,16 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
   useEffect(() => {
     if (!isStaff) return;
 
+    let isCancelled = false;
     let staffUnsubs: Array<() => void> = [];
-    try {
+
+    const startStaffListeners = async () => {
+      // Wait for tombstones + initial watch handshake before attaching the 17 staff listeners
+      await waitForDeletedIdsReady(2500);
+      await new Promise<void>((resolve) => setTimeout(resolve, 800));
+      if (isCancelled) return;
+
+      try {
         // Lightweight invoice counter sync (1 document max) when full sales history isn't requested yet
         if (!salesHistoryRequestedRef.current) {
           fetchLatestInvoiceSequenceFromFirestore()
@@ -6957,11 +7002,15 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
           unsubFichasForros,
           unsubOrdenesFabricacionForros,
         ];
-    } catch (err) {
-      console.warn('Error starting staff Firestore real-time listeners:', err);
-    }
+      } catch (err) {
+        console.warn('Error starting staff Firestore real-time listeners:', err);
+      }
+    };
+
+    void startStaffListeners();
 
     return () => {
+      isCancelled = true;
       staffUnsubs.forEach((u) => {
         try {
           u();

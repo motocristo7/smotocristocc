@@ -4,6 +4,7 @@ import {
   DebtInstallment,
   DebtPaymentFrequency,
   DebtPaymentPlan,
+  DebtPaymentRecord,
   DebtPaymentStrategy,
   DebtPriority,
   TreasuryCommitmentPaymentCurrency,
@@ -359,6 +360,8 @@ export const TreasuryDebtsSection: React.FC<TreasuryDebtsSectionProps> = ({ show
     deleteTreasuryDebt,
     saveDebtPaymentPlan,
     recordDebtPayment,
+    updateDebtPayment,
+    deleteDebtPayment,
     scheduleDebtInstallmentToCommitments,
     totalPendingDebtsUSD,
     totalPendingDebtsBs,
@@ -434,6 +437,32 @@ export const TreasuryDebtsSection: React.FC<TreasuryDebtsSectionProps> = ({ show
   const [newCategoryName, setNewCategoryName] = useState('');
   const [renamingCategory, setRenamingCategory] = useState<string | null>(null);
   const [renameValue, setRenameValue] = useState('');
+
+  // Modal 5: Edit Existing Debt Payment / Abono
+  const [editingPaymentState, setEditingPaymentState] = useState<{
+    debt: TreasuryDebt;
+    payment: DebtPaymentRecord;
+  } | null>(null);
+  const [editPayInstallmentId, setEditPayInstallmentId] = useState<string>('');
+  const [editPayAccountId, setEditPayAccountId] = useState<string>('');
+  const [editPayDate, setEditPayDate] = useState<string>(todayStr);
+  const [editPayInputCurrency, setEditPayInputCurrency] = useState<'USD' | 'BS' | 'USDT'>('USD');
+  const [editPayAmountInput, setEditPayAmountInput] = useState<string>('');
+  const [editPayRate, setEditPayRate] = useState<string>(String(bcvRate));
+  const [editPayReference, setEditPayReference] = useState<string>('');
+  const [editPayNotes, setEditPayNotes] = useState<string>('');
+  const [confirmDeletePaymentKey, setConfirmDeletePaymentKey] = useState<string | null>(null);
+
+  // Modal 6: Edit / Add Single Installment
+  const [editingInstallmentState, setEditingInstallmentState] = useState<{
+    debt: TreasuryDebt;
+    installment: DebtInstallment;
+    isNew?: boolean;
+  } | null>(null);
+  const [editInstDate, setEditInstDate] = useState<string>(todayStr);
+  const [editInstAmount, setEditInstAmount] = useState<string>('');
+  const [editInstStatus, setEditInstStatus] = useState<'PENDIENTE' | 'PAGADA'>('PENDIENTE');
+  const [editInstNotes, setEditInstNotes] = useState<string>('');
 
   // Enriched accounts with live USD balance
   const enrichedAccounts = useMemo(() => {
@@ -949,13 +978,21 @@ export const TreasuryDebtsSection: React.FC<TreasuryDebtsSectionProps> = ({ show
 
   const handleUpdateInstallmentField = (
     instId: string,
-    field: 'dueDate' | 'amountUSD',
+    field: 'dueDate' | 'amountUSD' | 'status',
     value: string
   ) => {
     setPlanInstallments((prev) =>
       prev.map((inst) => {
         if (inst.id !== instId) return inst;
         if (field === 'dueDate') return { ...inst, dueDate: value };
+        if (field === 'status') {
+          const nextStatus = value === 'PAGADA' ? ('PAGADA' as const) : ('PENDIENTE' as const);
+          return {
+            ...inst,
+            status: nextStatus,
+            paidAt: nextStatus === 'PAGADA' ? inst.paidAt || todayStr : undefined,
+          };
+        }
         const parsed = parseFloat(value);
         return { ...inst, amountUSD: Number.isNaN(parsed) ? 0 : Math.max(0, parsed) };
       })
@@ -998,6 +1035,19 @@ export const TreasuryDebtsSection: React.FC<TreasuryDebtsSectionProps> = ({ show
       return next;
     });
     setPlanStrategy('FLEXIBLE');
+  };
+
+  const handleClearPaymentPlan = () => {
+    if (!planModalDebt) return;
+    updateTreasuryDebt(planModalDebt.id, {
+      paymentPlan: undefined,
+      status: planModalDebt.remainingAmountUSD <= 0.009 ? 'PAGADA' : 'ACTIVA',
+    });
+    setPlanModalDebt(null);
+    showBanner(
+      'info',
+      `Plan de cuotas eliminado de "${planModalDebt.title}". Ahora funciona solo con abonos libres.`
+    );
   };
 
   const handleBalanceLastInstallment = () => {
@@ -1076,15 +1126,17 @@ export const TreasuryDebtsSection: React.FC<TreasuryDebtsSectionProps> = ({ show
     );
   };
 
-  // --- Handlers: Modal 3 (Record Payment / Abono) ---
+  // --- Handlers: Modal 3 (Record Payment / Abono — Free payment by default) ---
   const openPayModal = (debt: TreasuryDebt, specificInstallmentId?: string) => {
     setPayModalDebt(debt);
     const pendingInstallments = (debt.paymentPlan?.installments || []).filter(
       (i) => i.status === 'PENDIENTE'
     );
+    // Only pre-select an installment when the user explicitly clicked "Pagar" on that row;
+    // clicking general "Abonar" defaults to Abono Libre so any amount can be entered freely.
     const chosenInst = specificInstallmentId
       ? pendingInstallments.find((i) => i.id === specificInstallmentId)
-      : pendingInstallments[0];
+      : undefined;
 
     setPayInstallmentId(chosenInst?.id || '');
     const defaultAccId =
@@ -1102,18 +1154,20 @@ export const TreasuryDebtsSection: React.FC<TreasuryDebtsSectionProps> = ({ show
         : bcvRate;
     setPayRate(String(effectiveRate));
 
-    const targetUSD = chosenInst ? chosenInst.amountUSD : debt.remainingAmountUSD;
+    const instRemainingUSD = chosenInst
+      ? Math.max(0, round2(chosenInst.amountUSD - (Number(chosenInst.paidAmountUSD) || 0)))
+      : debt.remainingAmountUSD;
     const isBsAcc = defaultAcc?.currency === 'BS' || debt.paymentPlan?.paymentCurrency === 'BS';
     if (defaultAcc?.currency === 'BS') {
       setPayInputCurrency('BS');
-      setPayAmountInput(String(Math.round(targetUSD * effectiveRate * 100) / 100));
+      setPayAmountInput(String(Math.round(instRemainingUSD * effectiveRate * 100) / 100));
     } else if (defaultAcc?.currency === 'USDT') {
       setPayInputCurrency('USDT');
-      setPayAmountInput(String(targetUSD));
+      setPayAmountInput(String(instRemainingUSD));
     } else {
       setPayInputCurrency(isBsAcc ? 'BS' : 'USD');
       setPayAmountInput(
-        isBsAcc ? String(Math.round(targetUSD * effectiveRate * 100) / 100) : String(targetUSD)
+        isBsAcc ? String(Math.round(instRemainingUSD * effectiveRate * 100) / 100) : String(instRemainingUSD)
       );
     }
 
@@ -1126,7 +1180,9 @@ export const TreasuryDebtsSection: React.FC<TreasuryDebtsSectionProps> = ({ show
     setPayInstallmentId(instId);
     if (!payModalDebt) return;
     const inst = payModalDebt.paymentPlan?.installments.find((i) => i.id === instId);
-    const targetUSD = inst ? inst.amountUSD : payModalDebt.remainingAmountUSD;
+    const targetUSD = inst
+      ? Math.max(0, round2(inst.amountUSD - (Number(inst.paidAmountUSD) || 0)))
+      : payModalDebt.remainingAmountUSD;
     const rateNum = parseFloat(payRate) || bcvRate;
     if (payInputCurrency === 'BS') {
       setPayAmountInput(String(Math.round(targetUSD * rateNum * 100) / 100));
@@ -1140,7 +1196,9 @@ export const TreasuryDebtsSection: React.FC<TreasuryDebtsSectionProps> = ({ show
     const acc = treasuryAccounts.find((a) => a.id === newAccId);
     if (!acc || !payModalDebt) return;
     const inst = payModalDebt.paymentPlan?.installments.find((i) => i.id === payInstallmentId);
-    const targetUSD = inst ? inst.amountUSD : payModalDebt.remainingAmountUSD;
+    const targetUSD = inst
+      ? Math.max(0, round2(inst.amountUSD - (Number(inst.paidAmountUSD) || 0)))
+      : payModalDebt.remainingAmountUSD;
     const rateNum = parseFloat(payRate) || bcvRate;
     setPayInputCurrency(acc.currency);
     if (acc.currency === 'BS') {
@@ -1189,6 +1247,168 @@ export const TreasuryDebtsSection: React.FC<TreasuryDebtsSectionProps> = ({ show
       'success',
       `Abono de ${formatUSD(result.payment.amountUSD)} descontado de ${result.account.name}.${paidOffMsg}`
     );
+  };
+
+  // --- Handlers: Modal 5 (Edit Existing Payment / Abono) ---
+  const openEditPaymentModal = (debt: TreasuryDebt, payment: DebtPaymentRecord) => {
+    setEditingPaymentState({ debt, payment });
+    setEditPayInstallmentId(payment.installmentId || '');
+    setEditPayAccountId(payment.accountId || treasuryAccounts[0]?.id || '');
+    setEditPayDate(payment.date || todayStr);
+    const resolvedCur =
+      payment.inputCurrency ||
+      treasuryAccounts.find((a) => a.id === payment.accountId)?.currency ||
+      'USD';
+    setEditPayInputCurrency(resolvedCur);
+    setEditPayAmountInput(
+      resolvedCur === 'BS' ? String(payment.amountBs) : String(payment.amountUSD)
+    );
+    setEditPayRate(String(payment.bcvRate || bcvRate));
+    setEditPayReference(payment.reference || '');
+    setEditPayNotes(payment.notes || '');
+  };
+
+  const handleConfirmEditPayment = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingPaymentState) return;
+    const amt = parseFloat(editPayAmountInput);
+    if (Number.isNaN(amt) || amt <= 0) {
+      showBanner('error', 'Ingresa un monto válido mayor a cero.');
+      return;
+    }
+    if (!editPayAccountId) {
+      showBanner('error', 'Selecciona la cuenta de tesorería.');
+      return;
+    }
+    const rateNum = parseFloat(editPayRate) || bcvRate;
+    const res = updateDebtPayment(editingPaymentState.debt.id, editingPaymentState.payment.id, {
+      date: editPayDate || todayStr,
+      amountInput: amt,
+      inputCurrency: editPayInputCurrency,
+      bcvRate: rateNum,
+      accountId: editPayAccountId,
+      installmentId: editPayInstallmentId || '',
+      reference: editPayReference.trim() || undefined,
+      notes: editPayNotes.trim() || undefined,
+    });
+    if (!res) {
+      showBanner('error', 'No se pudo actualizar el abono. Verifica los datos ingresados.');
+      return;
+    }
+    setEditingPaymentState(null);
+    showBanner(
+      'success',
+      `Abono actualizado a ${formatUSD(res.payment.amountUSD)} en ${res.account.name}. Saldo pendiente: ${formatUSD(res.debt.remainingAmountUSD)}.`
+    );
+  };
+
+  // --- Handlers: Modal 6 (Edit / Add Single Installment) ---
+  const openEditInstallmentModal = (
+    debt: TreasuryDebt,
+    installment: DebtInstallment,
+    isNew = false
+  ) => {
+    setEditingInstallmentState({ debt, installment, isNew });
+    setEditInstDate(installment.dueDate || todayStr);
+    setEditInstAmount(String(round2(Number(installment.amountUSD) || 0)));
+    setEditInstStatus(installment.status);
+    setEditInstNotes(installment.notes || '');
+  };
+
+  const openAddSingleInstallmentModal = (debt: TreasuryDebt) => {
+    const existing = debt.paymentPlan?.installments || [];
+    const last = existing[existing.length - 1];
+    const nextDue = last
+      ? stepDateByFrequency(
+          last.dueDate,
+          1,
+          debt.paymentPlan?.frequency === 'UNICO' ? 'MENSUAL' : debt.paymentPlan?.frequency || 'MENSUAL'
+        )
+      : todayStr;
+    const pendingSum = existing
+      .filter((i) => i.status === 'PENDIENTE')
+      .reduce((s, i) => s + Math.max(0, (Number(i.amountUSD) || 0) - (Number(i.paidAmountUSD) || 0)), 0);
+    const suggestedAmt = Math.max(0, round2(debt.remainingAmountUSD - pendingSum));
+    const newInst: DebtInstallment = {
+      id: `inst-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+      number: existing.length + 1,
+      dueDate: nextDue,
+      amountUSD: suggestedAmt,
+      status: 'PENDIENTE',
+    };
+    openEditInstallmentModal(debt, newInst, true);
+  };
+
+  const handleConfirmSaveInstallment = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingInstallmentState) return;
+    const { debt, installment, isNew } = editingInstallmentState;
+    const amountNum = parseFloat(editInstAmount);
+    if (Number.isNaN(amountNum) || amountNum < 0) {
+      showBanner('error', 'Ingresa un monto válido para la cuota.');
+      return;
+    }
+    const existingPlan = debt.paymentPlan;
+    const baseList = existingPlan?.installments ? [...existingPlan.installments] : [];
+    const updatedInst: DebtInstallment = {
+      ...installment,
+      dueDate: editInstDate || todayStr,
+      amountUSD: round2(amountNum),
+      status: editInstStatus,
+      paidAt: editInstStatus === 'PAGADA' ? installment.paidAt || todayStr : undefined,
+      notes: editInstNotes.trim() || undefined,
+    };
+    const nextInstallments = isNew
+      ? [...baseList, updatedInst]
+      : baseList.map((i) => (i.id === installment.id ? updatedInst : i));
+    const nextPlan: DebtPaymentPlan = existingPlan
+      ? {
+          ...existingPlan,
+          strategy: 'FLEXIBLE',
+          installments: nextInstallments,
+          installmentsCount: nextInstallments.length,
+        }
+      : {
+          strategy: 'FLEXIBLE',
+          frequency: 'MENSUAL',
+          installmentsCount: nextInstallments.length,
+          startDate: editInstDate || todayStr,
+          paymentCurrency: 'EFECTIVO_USD',
+          installments: nextInstallments,
+        };
+    saveDebtPaymentPlan(debt.id, nextPlan);
+    setEditingInstallmentState(null);
+    showBanner('success', isNew ? 'Cuota agregada correctamente.' : `Cuota #${installment.number} actualizada.`);
+  };
+
+  const handleDeleteSingleInstallment = () => {
+    if (!editingInstallmentState) return;
+    const { debt, installment, isNew } = editingInstallmentState;
+    if (isNew) {
+      setEditingInstallmentState(null);
+      return;
+    }
+    const existingPlan = debt.paymentPlan;
+    if (!existingPlan) {
+      setEditingInstallmentState(null);
+      return;
+    }
+    const remaining = existingPlan.installments.filter((i) => i.id !== installment.id);
+    if (remaining.length === 0) {
+      updateTreasuryDebt(debt.id, {
+        paymentPlan: undefined,
+        status: debt.remainingAmountUSD <= 0.009 ? 'PAGADA' : 'ACTIVA',
+      });
+    } else {
+      saveDebtPaymentPlan(debt.id, {
+        ...existingPlan,
+        strategy: 'FLEXIBLE',
+        installments: remaining,
+        installmentsCount: remaining.length,
+      });
+    }
+    setEditingInstallmentState(null);
+    showBanner('info', `Cuota #${installment.number} eliminada.`);
   };
 
   // --- Handlers: Modal 4 (Category Editor) ---
@@ -1285,6 +1505,34 @@ export const TreasuryDebtsSection: React.FC<TreasuryDebtsSectionProps> = ({ show
       : 0;
     return { acc, usd, bs, afterAccountUSD, afterDebtUSD };
   }, [enrichedAccounts, payAccountId, payAmountInput, payInputCurrency, payRate, bcvRate, payModalDebt]);
+
+  // Computed preview values inside Edit Payment Modal
+  const editPayPreview = useMemo(() => {
+    if (!editingPaymentState) return null;
+    const { debt, payment } = editingPaymentState;
+    const acc = enrichedAccounts.find((a) => a.id === editPayAccountId);
+    const raw = parseFloat(editPayAmountInput) || 0;
+    const rateNum = parseFloat(editPayRate) || bcvRate;
+    const usd =
+      editPayInputCurrency === 'BS'
+        ? Math.round((raw / rateNum) * 100) / 100
+        : Math.round(raw * 100) / 100;
+    const bs =
+      editPayInputCurrency === 'BS'
+        ? Math.round(raw * 100) / 100
+        : Math.round(usd * rateNum * 100) / 100;
+    const deltaUSD = round2(usd - (Number(payment.amountUSD) || 0));
+    const afterDebtUSD = round2(Math.max(0, debt.remainingAmountUSD - deltaUSD));
+    return { acc, usd, bs, deltaUSD, afterDebtUSD };
+  }, [
+    editingPaymentState,
+    enrichedAccounts,
+    editPayAccountId,
+    editPayAmountInput,
+    editPayInputCurrency,
+    editPayRate,
+    bcvRate,
+  ]);
 
   return (
     <>
@@ -1812,11 +2060,19 @@ export const TreasuryDebtsSection: React.FC<TreasuryDebtsSectionProps> = ({ show
                     <div className="mt-4 pt-4 border-t border-slate-100 grid grid-cols-1 lg:grid-cols-2 gap-4">
                       {/* Left: Planned Installments */}
                       <div className="space-y-2">
-                        <div className="flex items-center justify-between">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
                           <p className="text-[11px] font-bold text-slate-500 uppercase tracking-wider">
                             Cronograma de Cuotas ({paidInstallments}/{totalInstallments})
                           </p>
-                          {!isPaid && (
+                          <div className="flex items-center gap-2">
+                            <button
+                              type="button"
+                              onClick={() => openAddSingleInstallmentModal(debt)}
+                              className="inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-700 hover:text-emerald-900 cursor-pointer"
+                            >
+                              <Plus className="w-3 h-3" />
+                              Cuota
+                            </button>
                             <button
                               type="button"
                               onClick={() => openPlannerModal(debt)}
@@ -1824,17 +2080,18 @@ export const TreasuryDebtsSection: React.FC<TreasuryDebtsSectionProps> = ({ show
                             >
                               Ajustar plan
                             </button>
-                          )}
+                          </div>
                         </div>
                         {totalInstallments === 0 ? (
                           <p className="text-xs text-slate-400 py-2">
-                            Aún no has creado un cronograma de cuotas para esta deuda.
+                            Sin cronograma de cuotas. Puedes hacer abonos libres por cualquier monto o agregar una cuota.
                           </p>
                         ) : (
                           <div className="divide-y divide-slate-100 rounded-xl border border-slate-200 bg-white overflow-hidden">
                             {plan!.installments.map((inst) => {
                               const instPaid = inst.status === 'PAGADA';
                               const instOverdue = !instPaid && inst.dueDate < todayStr;
+                              const instPaidAmt = Number(inst.paidAmountUSD) || 0;
                               const instRate =
                                 plan?.paymentCurrency === 'BS' && plan.appliedExchangeRate
                                   ? plan.appliedExchangeRate
@@ -1870,9 +2127,14 @@ export const TreasuryDebtsSection: React.FC<TreasuryDebtsSectionProps> = ({ show
                                         · Vencida
                                       </span>
                                     ) : null}
+                                    {!instPaid && instPaidAmt > 0 && (
+                                      <span className="text-[10px] font-semibold text-amber-700">
+                                        · Abonado {formatUSD(instPaidAmt)}
+                                      </span>
+                                    )}
                                   </div>
 
-                                  <div className="flex items-center gap-2">
+                                  <div className="flex items-center gap-1.5">
                                     <div className="text-right">
                                       <span className="font-mono font-bold text-slate-900 tabular-nums">
                                         {formatUSD(inst.amountUSD)}
@@ -1883,6 +2145,15 @@ export const TreasuryDebtsSection: React.FC<TreasuryDebtsSectionProps> = ({ show
                                         </span>
                                       )}
                                     </div>
+
+                                    <button
+                                      type="button"
+                                      onClick={() => openEditInstallmentModal(debt, inst)}
+                                      className="p-1 rounded-md border border-slate-200 text-slate-500 hover:text-slate-900 hover:bg-slate-100 cursor-pointer"
+                                      title="Editar cuota (fecha, monto o estado)"
+                                    >
+                                      <Pencil className="w-3 h-3" />
+                                    </button>
 
                                     {!instPaid && !isPaid && (
                                       <div className="flex items-center gap-1">
@@ -1933,42 +2204,108 @@ export const TreasuryDebtsSection: React.FC<TreasuryDebtsSectionProps> = ({ show
 
                       {/* Right: Payment History */}
                       <div className="space-y-2">
-                        <p className="text-[11px] font-bold text-slate-500 uppercase tracking-wider">
-                          Historial de Abonos ({debt.payments?.length || 0})
-                        </p>
+                        <div className="flex items-center justify-between gap-2">
+                          <p className="text-[11px] font-bold text-slate-500 uppercase tracking-wider">
+                            Historial de Abonos ({debt.payments?.length || 0})
+                          </p>
+                          {!isPaid && (
+                            <button
+                              type="button"
+                              onClick={() => openPayModal(debt)}
+                              className="inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-700 hover:text-emerald-900 cursor-pointer"
+                            >
+                              <Plus className="w-3 h-3" />
+                              Abono libre
+                            </button>
+                          )}
+                        </div>
                         {!debt.payments || debt.payments.length === 0 ? (
                           <p className="text-xs text-slate-400 py-2">
                             Aún no se han registrado abonos para esta deuda.
                           </p>
                         ) : (
                           <div className="divide-y divide-slate-100 rounded-xl border border-slate-200 bg-white overflow-hidden">
-                            {debt.payments.map((pay) => (
-                              <div
-                                key={pay.id}
-                                className="px-3 py-2 flex items-center justify-between gap-2 text-xs"
-                              >
-                                <div className="min-w-0">
-                                  <p className="font-semibold text-slate-800 truncate">
-                                    {pay.installmentNumber
-                                      ? `Cuota #${pay.installmentNumber}`
-                                      : 'Abono directo'}{' '}
-                                    · <span className="font-normal text-slate-600">{pay.accountName}</span>
-                                  </p>
-                                  <p className="text-[11px] text-slate-400 font-mono">
-                                    {pay.date}
-                                    {pay.reference ? ` · Ref: ${pay.reference}` : ''}
-                                  </p>
+                            {debt.payments.map((pay) => {
+                              const payDelKey = `${debt.id}:${pay.id}`;
+                              const isConfirmingDel = confirmDeletePaymentKey === payDelKey;
+                              return (
+                                <div
+                                  key={pay.id}
+                                  className="px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-xs"
+                                >
+                                  <div className="min-w-0 flex-1">
+                                    <p className="font-semibold text-slate-800 truncate">
+                                      {pay.installmentNumber
+                                        ? `Cuota #${pay.installmentNumber}`
+                                        : 'Abono libre'}{' '}
+                                      · <span className="font-normal text-slate-600">{pay.accountName}</span>
+                                    </p>
+                                    <p className="text-[11px] text-slate-400 font-mono truncate">
+                                      {pay.date}
+                                      {pay.reference ? ` · Ref: ${pay.reference}` : ''}
+                                      {pay.notes ? ` · ${pay.notes}` : ''}
+                                    </p>
+                                  </div>
+                                  <div className="flex items-center gap-2 shrink-0">
+                                    <div className="text-right">
+                                      <p className="font-mono font-bold text-emerald-700 tabular-nums">
+                                        {formatUSD(pay.amountUSD)}
+                                      </p>
+                                      <p className="font-mono text-[10px] text-slate-400 tabular-nums">
+                                        {formatBs(pay.amountBs)}
+                                      </p>
+                                    </div>
+                                    {isConfirmingDel ? (
+                                      <div className="inline-flex items-center gap-1 bg-rose-50 border border-rose-200 rounded-lg px-1.5 py-0.5">
+                                        <span className="text-[10px] font-semibold text-rose-700">¿Borrar?</span>
+                                        <button
+                                          type="button"
+                                          onClick={() => {
+                                            const updated = deleteDebtPayment(debt.id, pay.id);
+                                            setConfirmDeletePaymentKey(null);
+                                            if (updated) {
+                                              showBanner(
+                                                'info',
+                                                `Abono de ${formatUSD(pay.amountUSD)} eliminado y devuelto a ${pay.accountName}.`
+                                              );
+                                            }
+                                          }}
+                                          className="px-1.5 py-0.5 rounded bg-rose-600 text-white text-[10px] font-bold hover:bg-rose-700 cursor-pointer"
+                                        >
+                                          Sí
+                                        </button>
+                                        <button
+                                          type="button"
+                                          onClick={() => setConfirmDeletePaymentKey(null)}
+                                          className="px-1.5 py-0.5 rounded bg-white border border-slate-200 text-slate-600 text-[10px] font-semibold cursor-pointer"
+                                        >
+                                          No
+                                        </button>
+                                      </div>
+                                    ) : (
+                                      <div className="flex items-center gap-1">
+                                        <button
+                                          type="button"
+                                          onClick={() => openEditPaymentModal(debt, pay)}
+                                          className="p-1 rounded-md border border-slate-200 text-slate-500 hover:text-slate-900 hover:bg-slate-100 cursor-pointer"
+                                          title="Editar abono"
+                                        >
+                                          <Pencil className="w-3 h-3" />
+                                        </button>
+                                        <button
+                                          type="button"
+                                          onClick={() => setConfirmDeletePaymentKey(payDelKey)}
+                                          className="p-1 rounded-md border border-slate-200 text-slate-400 hover:text-rose-600 hover:border-rose-200 hover:bg-rose-50 cursor-pointer"
+                                          title="Eliminar abono (revierte saldo en Tesorería)"
+                                        >
+                                          <Trash2 className="w-3 h-3" />
+                                        </button>
+                                      </div>
+                                    )}
+                                  </div>
                                 </div>
-                                <div className="text-right shrink-0">
-                                  <p className="font-mono font-bold text-emerald-700 tabular-nums">
-                                    {formatUSD(pay.amountUSD)}
-                                  </p>
-                                  <p className="font-mono text-[10px] text-slate-400 tabular-nums">
-                                    {formatBs(pay.amountBs)}
-                                  </p>
-                                </div>
-                              </div>
-                            ))}
+                              );
+                            })}
                           </div>
                         )}
                         {debt.notes && (
@@ -2845,26 +3182,24 @@ export const TreasuryDebtsSection: React.FC<TreasuryDebtsSectionProps> = ({ show
 
                         <input
                           type="date"
-                          disabled={isPaidInst}
                           value={inst.dueDate}
                           onChange={(e) =>
                             handleUpdateInstallmentField(inst.id, 'dueDate', e.target.value)
                           }
-                          className="px-2 py-1 rounded-lg border border-slate-200 font-mono text-xs disabled:bg-slate-100 disabled:text-slate-400"
+                          className="px-2 py-1 rounded-lg border border-slate-200 font-mono text-xs bg-white"
                         />
 
-                        <div className="flex items-center gap-1 flex-1 min-w-[100px]">
+                        <div className="flex items-center gap-1 flex-1 min-w-[96px]">
                           <span className="text-slate-400 font-mono">$</span>
                           <input
                             type="number"
                             step="any"
                             min="0"
-                            disabled={isPaidInst}
                             value={inst.amountUSD}
                             onChange={(e) =>
                               handleUpdateInstallmentField(inst.id, 'amountUSD', e.target.value)
                             }
-                            className="w-full px-2 py-1 rounded-lg border border-slate-200 font-mono text-xs tabular-nums disabled:bg-slate-100 disabled:text-slate-400"
+                            className="w-full px-2 py-1 rounded-lg border border-slate-200 font-mono text-xs tabular-nums bg-white"
                           />
                         </div>
 
@@ -2874,21 +3209,29 @@ export const TreasuryDebtsSection: React.FC<TreasuryDebtsSectionProps> = ({ show
                           </span>
                         )}
 
-                        {isPaidInst ? (
-                          <span className="text-[11px] font-semibold text-emerald-700 shrink-0">
-                            Pagada
-                          </span>
-                        ) : (
-                          <button
-                            type="button"
-                            onClick={() => handleRemoveInstallment(inst.id)}
-                            disabled={planInstallments.length <= 1}
-                            className="p-1 rounded-md text-slate-400 hover:text-rose-600 hover:bg-rose-50 disabled:opacity-30 cursor-pointer shrink-0"
-                            title="Quitar cuota"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
-                        )}
+                        <select
+                          value={inst.status}
+                          onChange={(e) =>
+                            handleUpdateInstallmentField(inst.id, 'status', e.target.value)
+                          }
+                          className={`px-2 py-1 rounded-lg border text-[11px] font-semibold cursor-pointer shrink-0 ${
+                            isPaidInst
+                              ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
+                              : 'border-slate-200 bg-white text-slate-700'
+                          }`}
+                        >
+                          <option value="PENDIENTE">Pendiente</option>
+                          <option value="PAGADA">Pagada</option>
+                        </select>
+
+                        <button
+                          type="button"
+                          onClick={() => handleRemoveInstallment(inst.id)}
+                          className="p-1 rounded-md text-slate-400 hover:text-rose-600 hover:bg-rose-50 cursor-pointer shrink-0"
+                          title="Quitar cuota"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
                       </div>
                     );
                   })}
@@ -2972,21 +3315,34 @@ export const TreasuryDebtsSection: React.FC<TreasuryDebtsSectionProps> = ({ show
                 />
               </div>
 
-              <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-100">
-                <button
-                  type="button"
-                  onClick={() => setPlanModalDebt(null)}
-                  className="px-4 py-2 rounded-xl border border-slate-200 text-xs font-semibold text-slate-600 hover:bg-slate-50 cursor-pointer"
-                >
-                  Cancelar
-                </button>
-                <button
-                  type="submit"
-                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold cursor-pointer"
-                >
-                  <Check className="w-3.5 h-3.5 text-amber-400" />
-                  Guardar Plan de Pago
-                </button>
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-100">
+                <div>
+                  {planModalDebt.paymentPlan && (
+                    <button
+                      type="button"
+                      onClick={handleClearPaymentPlan}
+                      className="px-3 py-2 rounded-xl border border-rose-200 bg-rose-50 hover:bg-rose-100 text-xs font-semibold text-rose-700 cursor-pointer"
+                    >
+                      Quitar plan (solo abonos libres)
+                    </button>
+                  )}
+                </div>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setPlanModalDebt(null)}
+                    className="px-4 py-2 rounded-xl border border-slate-200 text-xs font-semibold text-slate-600 hover:bg-slate-50 cursor-pointer"
+                  >
+                    Cancelar
+                  </button>
+                  <button
+                    type="submit"
+                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold cursor-pointer"
+                  >
+                    <Check className="w-3.5 h-3.5 text-amber-400" />
+                    Guardar Plan de Pago
+                  </button>
+                </div>
               </div>
             </form>
           </div>
@@ -3018,26 +3374,31 @@ export const TreasuryDebtsSection: React.FC<TreasuryDebtsSectionProps> = ({ show
             </div>
 
             <form onSubmit={handleConfirmDebtPayment} className="p-5 space-y-4">
-              {/* Installment selector if plan exists */}
+              {/* Installment selector (optional — free payment is the default) */}
               {payModalDebt.paymentPlan &&
                 payModalDebt.paymentPlan.installments.some((i) => i.status === 'PENDIENTE') && (
-                  <div>
-                    <label className="block text-xs font-semibold text-slate-700 mb-1">
-                      ¿A cuál cuota planificada corresponde?
+                  <div className="space-y-1.5">
+                    <label className="block text-xs font-semibold text-slate-700">
+                      Vincular a una cuota (opcional — puedes abonar cualquier monto libre)
                     </label>
                     <select
                       value={payInstallmentId}
                       onChange={(e) => handlePayInstallmentSelect(e.target.value)}
                       className="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs bg-white"
                     >
-                      <option value="">Abono libre / parcial (sin marcar cuota específica)</option>
+                      <option value="">Abono libre (cualquier monto, sin cuota específica)</option>
                       {payModalDebt.paymentPlan.installments
                         .filter((i) => i.status === 'PENDIENTE')
-                        .map((inst) => (
-                          <option key={inst.id} value={inst.id}>
-                            Cuota #{inst.number} · {formatUSD(inst.amountUSD)} (vence {inst.dueDate})
-                          </option>
-                        ))}
+                        .map((inst) => {
+                          const paidPart = Number(inst.paidAmountUSD) || 0;
+                          const remPart = Math.max(0, round2(inst.amountUSD - paidPart));
+                          return (
+                            <option key={inst.id} value={inst.id}>
+                              Cuota #{inst.number} · {formatUSD(inst.amountUSD)}
+                              {paidPart > 0 ? ` (resta ${formatUSD(remPart)})` : ''} · vence {inst.dueDate}
+                            </option>
+                          );
+                        })}
                     </select>
                   </div>
                 )}
@@ -3369,6 +3730,323 @@ export const TreasuryDebtsSection: React.FC<TreasuryDebtsSectionProps> = ({ show
                 Listo
               </button>
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* =================================================================== */}
+      {/* MODAL 5: EDITAR ABONO DE DEUDA                                      */}
+      {/* =================================================================== */}
+      {editingPaymentState && (
+        <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl border border-slate-200 shadow-2xl w-full max-w-lg max-h-[92vh] overflow-y-auto">
+            <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between">
+              <div className="min-w-0">
+                <h3 className="text-base font-bold text-slate-900 truncate">
+                  Editar Abono de Deuda
+                </h3>
+                <p className="text-xs text-slate-500 truncate">
+                  {editingPaymentState.debt.debtNumber} · {editingPaymentState.debt.title}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setEditingPaymentState(null)}
+                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <form onSubmit={handleConfirmEditPayment} className="p-5 space-y-4">
+              {editingPaymentState.debt.paymentPlan &&
+                editingPaymentState.debt.paymentPlan.installments.length > 0 && (
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 mb-1">
+                      Vínculo a cuota (opcional)
+                    </label>
+                    <select
+                      value={editPayInstallmentId}
+                      onChange={(e) => setEditPayInstallmentId(e.target.value)}
+                      className="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs bg-white"
+                    >
+                      <option value="">Abono libre (sin cuota específica)</option>
+                      {editingPaymentState.debt.paymentPlan.installments.map((inst) => (
+                        <option key={inst.id} value={inst.id}>
+                          Cuota #{inst.number} · {formatUSD(inst.amountUSD)} ({inst.dueDate}) —{' '}
+                          {inst.status === 'PAGADA' ? 'Pagada' : 'Pendiente'}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                )}
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div className="sm:col-span-2">
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    Cuenta de Tesorería *
+                  </label>
+                  <select
+                    required
+                    value={editPayAccountId}
+                    onChange={(e) => {
+                      const nextId = e.target.value;
+                      setEditPayAccountId(nextId);
+                      const acc = treasuryAccounts.find((a) => a.id === nextId);
+                      if (acc) setEditPayInputCurrency(acc.currency);
+                    }}
+                    className="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs bg-white"
+                  >
+                    {enrichedAccounts.map((acc) => (
+                      <option key={acc.id} value={acc.id}>
+                        {acc.name} · Disponible: {formatUSD(acc.liveUSD)}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    Moneda del Monto
+                  </label>
+                  <select
+                    value={editPayInputCurrency}
+                    onChange={(e) =>
+                      setEditPayInputCurrency(e.target.value as 'USD' | 'BS' | 'USDT')
+                    }
+                    className="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs bg-white"
+                  >
+                    <option value="USD">Dólares (USD)</option>
+                    <option value="BS">Bolívares (Bs)</option>
+                    <option value="USDT">USDT</option>
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    Nuevo Monto ({editPayInputCurrency}) *
+                  </label>
+                  <input
+                    type="number"
+                    step="any"
+                    min="0.01"
+                    required
+                    value={editPayAmountInput}
+                    onChange={(e) => setEditPayAmountInput(e.target.value)}
+                    className="w-full px-3 py-2 rounded-xl border border-slate-200 text-sm font-mono tabular-nums"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    Fecha del Pago
+                  </label>
+                  <input
+                    type="date"
+                    value={editPayDate}
+                    onChange={(e) => setEditPayDate(e.target.value)}
+                    className="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs font-mono"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    Tasa de Cambio (Bs/USD)
+                  </label>
+                  <input
+                    type="number"
+                    step="any"
+                    min="0.01"
+                    value={editPayRate}
+                    onChange={(e) => setEditPayRate(e.target.value)}
+                    className="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs font-mono"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    Referencia (opcional)
+                  </label>
+                  <input
+                    type="text"
+                    value={editPayReference}
+                    onChange={(e) => setEditPayReference(e.target.value)}
+                    className="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs font-mono"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    Nota (opcional)
+                  </label>
+                  <input
+                    type="text"
+                    value={editPayNotes}
+                    onChange={(e) => setEditPayNotes(e.target.value)}
+                    className="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs"
+                  />
+                </div>
+              </div>
+
+              {editPayPreview && (
+                <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 text-xs space-y-1">
+                  <div className="flex items-center justify-between">
+                    <span className="text-slate-600">Monto anterior → nuevo:</span>
+                    <span className="font-mono font-bold text-slate-900 tabular-nums">
+                      {formatUSD(editingPaymentState.payment.amountUSD)} →{' '}
+                      {formatUSD(editPayPreview.usd)} ({formatBs(editPayPreview.bs)})
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between">
+                    <span className="text-slate-600">Nuevo saldo pendiente de la deuda:</span>
+                    <span className="font-mono font-bold text-slate-900 tabular-nums">
+                      {formatUSD(editPayPreview.afterDebtUSD)}
+                      {editPayPreview.afterDebtUSD <= 0.009 ? ' (Liquidada)' : ''}
+                    </span>
+                  </div>
+                  <p className="text-[11px] text-slate-500 pt-1 border-t border-slate-200">
+                    Al guardar se ajustarán automáticamente el saldo de la cuenta bancaria, el movimiento en Tesorería y el estado de la cuota vinculada.
+                  </p>
+                </div>
+              )}
+
+              <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-100">
+                <button
+                  type="button"
+                  onClick={() => setEditingPaymentState(null)}
+                  className="px-4 py-2 rounded-xl border border-slate-200 text-xs font-semibold text-slate-600 hover:bg-slate-50 cursor-pointer"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="submit"
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold cursor-pointer"
+                >
+                  <Check className="w-3.5 h-3.5 text-amber-400" />
+                  Guardar Cambios
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* =================================================================== */}
+      {/* MODAL 6: EDITAR / AGREGAR CUOTA INDIVIDUAL                          */}
+      {/* =================================================================== */}
+      {editingInstallmentState && (
+        <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl border border-slate-200 shadow-2xl w-full max-w-md max-h-[92vh] overflow-y-auto">
+            <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between">
+              <div className="min-w-0">
+                <h3 className="text-base font-bold text-slate-900 truncate">
+                  {editingInstallmentState.isNew
+                    ? 'Agregar Cuota'
+                    : `Editar Cuota #${editingInstallmentState.installment.number}`}
+                </h3>
+                <p className="text-xs text-slate-500 truncate">
+                  {editingInstallmentState.debt.debtNumber} · {editingInstallmentState.debt.title}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setEditingInstallmentState(null)}
+                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <form onSubmit={handleConfirmSaveInstallment} className="p-5 space-y-4">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    Fecha de Vencimiento
+                  </label>
+                  <input
+                    type="date"
+                    required
+                    value={editInstDate}
+                    onChange={(e) => setEditInstDate(e.target.value)}
+                    className="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs font-mono"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    Monto de la Cuota (USD)
+                  </label>
+                  <input
+                    type="number"
+                    step="any"
+                    min="0"
+                    required
+                    value={editInstAmount}
+                    onChange={(e) => setEditInstAmount(e.target.value)}
+                    className="w-full px-3 py-2 rounded-xl border border-slate-200 text-sm font-mono tabular-nums"
+                  />
+                </div>
+                <div className="sm:col-span-2">
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    Estado de la Cuota
+                  </label>
+                  <select
+                    value={editInstStatus}
+                    onChange={(e) =>
+                      setEditInstStatus(
+                        e.target.value === 'PAGADA' ? 'PAGADA' : 'PENDIENTE'
+                      )
+                    }
+                    className="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs bg-white font-semibold"
+                  >
+                    <option value="PENDIENTE">Pendiente</option>
+                    <option value="PAGADA">Pagada</option>
+                  </select>
+                </div>
+                <div className="sm:col-span-2">
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    Nota (opcional)
+                  </label>
+                  <input
+                    type="text"
+                    value={editInstNotes}
+                    onChange={(e) => setEditInstNotes(e.target.value)}
+                    placeholder="Detalle adicional"
+                    className="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs"
+                  />
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-100">
+                <div>
+                  {!editingInstallmentState.isNew && (
+                    <button
+                      type="button"
+                      onClick={handleDeleteSingleInstallment}
+                      className="inline-flex items-center gap-1 px-3 py-2 rounded-xl border border-rose-200 bg-rose-50 hover:bg-rose-100 text-xs font-semibold text-rose-700 cursor-pointer"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                      Eliminar cuota
+                    </button>
+                  )}
+                </div>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setEditingInstallmentState(null)}
+                    className="px-4 py-2 rounded-xl border border-slate-200 text-xs font-semibold text-slate-600 hover:bg-slate-50 cursor-pointer"
+                  >
+                    Cancelar
+                  </button>
+                  <button
+                    type="submit"
+                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold cursor-pointer"
+                  >
+                    <Check className="w-3.5 h-3.5 text-amber-400" />
+                    Guardar Cuota
+                  </button>
+                </div>
+              </div>
+            </form>
           </div>
         </div>
       )}

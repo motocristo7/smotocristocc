@@ -1928,11 +1928,13 @@ export interface DebtInstallment {
   number: number; // Cuota #1, #2, ...
   dueDate: string; // YYYY-MM-DD
   amountUSD: number;
+  paidAmountUSD?: number; // Monto abonado a esta cuota (soporta abonos parciales/libres)
   status: 'PENDIENTE' | 'PAGADA';
   paidAt?: string;
   paidAccountId?: string;
   paidAccountName?: string;
   reference?: string;
+  notes?: string;
   linkedCommitmentId?: string; // Si fue agendada en Planificación de Pagos
 }
 
@@ -1964,6 +1966,7 @@ export interface DebtPaymentRecord {
   amountUSD: number;
   amountBs: number;
   bcvRate: number;
+  inputCurrency?: 'USD' | 'BS' | 'USDT';
   accountId: string;
   accountName: string;
   reference?: string;
@@ -1971,6 +1974,8 @@ export interface DebtPaymentRecord {
   installmentId?: string;
   installmentNumber?: number;
   treasuryMovementId?: string;
+  expenseId?: string;
+  personalMovementId?: string;
   createdAt: string;
 }
 

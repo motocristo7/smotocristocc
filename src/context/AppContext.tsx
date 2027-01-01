@@ -1293,6 +1293,26 @@ interface AppContextType {
     personalCreditMovement?: TreasuryMovement;
     expense?: BusinessExpense;
   } | null;
+  updateDebtPayment: (
+    debtId: string,
+    paymentId: string,
+    updates: {
+      date: string;
+      amountInput: number;
+      inputCurrency?: 'USD' | 'BS' | 'USDT';
+      bcvRate?: number;
+      accountId: string;
+      installmentId?: string; // '' o undefined => Abono libre
+      reference?: string;
+      notes?: string;
+    }
+  ) => {
+    debt: TreasuryDebt;
+    payment: DebtPaymentRecord;
+    movement?: TreasuryMovement;
+    account: TreasuryAccount;
+  } | null;
+  deleteDebtPayment: (debtId: string, paymentId: string) => TreasuryDebt | null;
   scheduleDebtInstallmentToCommitments: (
     debtId: string,
     installmentId: string
@@ -22728,13 +22748,25 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
       }
     }
 
-    // 5. Update Debt record
+    // 5. Update Debt record (supports free payments AND partial payments on installments)
+    const paymentId = `dpay-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    const willCreatePersonalMov = Boolean(
+      debt.linkedPersonalAccountId &&
+        treasuryAccountsRef.current.some(
+          (a) => a.id === debt.linkedPersonalAccountId && a.isPersonalAccount
+        )
+    );
+    const personalMovId = willCreatePersonalMov
+      ? `pmov-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`
+      : undefined;
+
     const paymentRecord: DebtPaymentRecord = {
-      id: `dpay-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      id: paymentId,
       date: payDate,
       amountUSD,
       amountBs,
       bcvRate: rate,
+      inputCurrency: effectiveCurrency,
       accountId: account.id,
       accountName: account.name,
       reference: data.reference?.trim() || undefined,
@@ -22742,9 +22774,12 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
       installmentId: matchedInstallment?.id,
       installmentNumber: matchedInstallment?.number,
       treasuryMovementId: newMovement.id,
+      expenseId: createdExpense?.id,
+      personalMovementId: personalMovId,
       createdAt: now,
     };
 
+    const nextPaymentsList = [paymentRecord, ...(debt.payments || [])];
     const nextPaidUSD =
       Math.round(((Number(debt.paidAmountUSD) || 0) + amountUSD) * 100) / 100;
     const nextRemainingUSD =
@@ -22752,17 +22787,27 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
 
     let nextPlan = debt.paymentPlan;
     if (nextPlan && matchedInstallment) {
+      const paidForInstUSD =
+        Math.round(
+          nextPaymentsList
+            .filter((p) => p.installmentId === matchedInstallment.id)
+            .reduce((sum, p) => sum + (Number(p.amountUSD) || 0), 0) * 100
+        ) / 100;
+      const instFullyPaid =
+        matchedInstallment.amountUSD <= 0.01 ||
+        paidForInstUSD >= matchedInstallment.amountUSD - 0.02;
       nextPlan = {
         ...nextPlan,
         installments: nextPlan.installments.map((inst) =>
           inst.id === matchedInstallment.id
             ? {
                 ...inst,
-                status: 'PAGADA' as const,
-                paidAt: now,
+                paidAmountUSD: paidForInstUSD,
+                status: instFullyPaid ? ('PAGADA' as const) : ('PENDIENTE' as const),
+                paidAt: instFullyPaid ? now : inst.paidAt,
                 paidAccountId: account.id,
                 paidAccountName: account.name,
-                reference: data.reference?.trim() || undefined,
+                reference: data.reference?.trim() || inst.reference,
               }
             : inst
         ),
@@ -22774,7 +22819,7 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
       paidAmountUSD: nextPaidUSD,
       remainingAmountUSD: nextRemainingUSD,
       paymentPlan: nextPlan,
-      payments: [paymentRecord, ...(debt.payments || [])],
+      payments: nextPaymentsList,
       status:
         nextRemainingUSD <= 0.009
           ? 'PAGADA'
@@ -22791,7 +22836,7 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
           (a) => a.id === debt.linkedPersonalAccountId && a.isPersonalAccount
         )
       : undefined;
-    if (targetPersonalAcc) {
+    if (targetPersonalAcc && personalMovId) {
       const explicitPersonalNativeDelta =
         targetPersonalAcc.currency === 'BS' ? amountBs : amountUSD;
       personalCreditAccount = applyAccountDelta(
@@ -22800,7 +22845,6 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
         rate,
         explicitPersonalNativeDelta
       );
-      const personalMovId = `pmov-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
       personalCreditMovement = {
         id: personalMovId,
         movementNumber: nextMovementNumber(),
@@ -22871,6 +22915,461 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
       personalCreditMovement,
       expense: createdExpense,
     };
+  };
+
+  const recomputeDebtInstallmentsFromPayments = (
+    plan: DebtPaymentPlan | undefined,
+    payments: DebtPaymentRecord[],
+    touchedInstallmentIds: Set<string>,
+    nowIso: string
+  ): DebtPaymentPlan | undefined => {
+    if (!plan || touchedInstallmentIds.size === 0) return plan;
+    return {
+      ...plan,
+      installments: plan.installments.map((inst) => {
+        if (!touchedInstallmentIds.has(inst.id)) return inst;
+        const linkedPayments = payments.filter((p) => p.installmentId === inst.id);
+        const totalPaidForInst =
+          Math.round(
+            linkedPayments.reduce((s, p) => s + (Number(p.amountUSD) || 0), 0) * 100
+          ) / 100;
+        const isPaid =
+          linkedPayments.length > 0 &&
+          (inst.amountUSD <= 0.01 || totalPaidForInst >= inst.amountUSD - 0.02);
+        const latestPay = linkedPayments[0];
+        return {
+          ...inst,
+          paidAmountUSD: totalPaidForInst > 0 ? totalPaidForInst : undefined,
+          status: isPaid ? ('PAGADA' as const) : ('PENDIENTE' as const),
+          paidAt: isPaid ? latestPay?.date || inst.paidAt || nowIso : undefined,
+          paidAccountId: latestPay?.accountId || undefined,
+          paidAccountName: latestPay?.accountName || undefined,
+          reference: latestPay?.reference || undefined,
+        };
+      }),
+      updatedAt: nowIso,
+    };
+  };
+
+  const updateDebtPayment: AppContextType['updateDebtPayment'] = (
+    debtId,
+    paymentId,
+    updates
+  ) => {
+    const debt = treasuryDebtsRef.current.find((d) => d.id === debtId);
+    if (!debt) return null;
+    const oldPayment = (debt.payments || []).find((p) => p.id === paymentId);
+    if (!oldPayment) return null;
+    const newAccount = treasuryAccountsRef.current.find((a) => a.id === updates.accountId);
+    if (!newAccount) return null;
+
+    const newRate =
+      Number(updates.bcvRate) > 0
+        ? Number(updates.bcvRate)
+        : oldPayment.bcvRate || settingsRef.current.bcvRate || 1;
+    const rawInput = Math.max(0, Number(updates.amountInput) || 0);
+    if (rawInput <= 0) return null;
+
+    const effectiveCurrency = updates.inputCurrency || newAccount.currency;
+    const newAmountUSD =
+      effectiveCurrency === 'BS'
+        ? Math.round((rawInput / newRate) * 100) / 100
+        : Math.round(rawInput * 100) / 100;
+    const newAmountBs =
+      effectiveCurrency === 'BS'
+        ? Math.round(rawInput * 100) / 100
+        : Math.round(newAmountUSD * newRate * 100) / 100;
+    if (newAmountUSD <= 0) return null;
+
+    const now = new Date().toISOString();
+    const newDate = updates.date || oldPayment.date || now.split('T')[0];
+
+    // 1. Reverse old payment on old Treasury account, then apply new payment on new account
+    const oldAccount = treasuryAccountsRef.current.find((a) => a.id === oldPayment.accountId);
+    if (oldAccount) {
+      const oldNativeRefund =
+        oldAccount.currency === 'BS'
+          ? Number(oldPayment.amountBs) || Math.round(oldPayment.amountUSD * (oldPayment.bcvRate || newRate) * 100) / 100
+          : Number(oldPayment.amountUSD) || 0;
+      applyAccountDelta(
+        oldAccount,
+        Number(oldPayment.amountUSD) || 0,
+        oldPayment.bcvRate || newRate,
+        oldNativeRefund
+      );
+    }
+
+    const freshNewAccount =
+      treasuryAccountsRef.current.find((a) => a.id === newAccount.id) || newAccount;
+    const newNativeDelta =
+      freshNewAccount.currency === 'BS' && effectiveCurrency === 'BS'
+        ? -Math.round(rawInput * 100) / 100
+        : freshNewAccount.currency !== 'BS' && effectiveCurrency !== 'BS'
+          ? -Math.round(rawInput * 100) / 100
+          : undefined;
+    const updatedAccount = applyAccountDelta(
+      freshNewAccount,
+      -newAmountUSD,
+      newRate,
+      newNativeDelta
+    );
+
+    // 2. Match installment (or keep free payment)
+    const cleanInstId = updates.installmentId?.trim() || '';
+    const matchedInstallment = cleanInstId
+      ? debt.paymentPlan?.installments.find((inst) => inst.id === cleanInstId)
+      : undefined;
+
+    const descriptionText = matchedInstallment
+      ? `Pago Deuda (${debt.debtNumber}): ${debt.title} · Cuota #${matchedInstallment.number}`
+      : `Abono libre a Deuda (${debt.debtNumber}): ${debt.title}`;
+
+    // 3. Reconcile linked TreasuryMovement (exact ID or fallback)
+    const matchedMov =
+      (oldPayment.treasuryMovementId
+        ? treasuryMovementsRef.current.find((m) => m.id === oldPayment.treasuryMovementId)
+        : undefined) ||
+      treasuryMovementsRef.current.find(
+        (m) =>
+          m.debtId === debt.id &&
+          !m.isPersonalMovement &&
+          m.date === oldPayment.date &&
+          Math.abs((Number(m.amountUSD) || 0) - (Number(oldPayment.amountUSD) || 0)) < 0.02
+      );
+
+    let updatedMovement: TreasuryMovement | undefined;
+    if (matchedMov) {
+      updatedMovement = {
+        ...matchedMov,
+        date: newDate,
+        accountId: updatedAccount.id,
+        accountName: updatedAccount.name,
+        accountGroup: updatedAccount.group,
+        description: descriptionText,
+        amountUSD: newAmountUSD,
+        bcvRate: newRate,
+        amountBs: newAmountBs,
+        reference: updates.reference?.trim() || undefined,
+        notes: updates.notes?.trim() || (debt.creditor ? `Acreedor: ${debt.creditor}` : undefined),
+        updatedAt: now,
+      };
+      pendingSyncTreasuryMovementIdsRef.current.add(updatedMovement.id);
+      const nextMovs = treasuryMovementsRef.current
+        .map((m) => (m.id === updatedMovement!.id ? updatedMovement! : m))
+        .sort(
+          (a, b) =>
+            (b.date || b.createdAt || '').localeCompare(a.date || a.createdAt || '') ||
+            (b.createdAt || '').localeCompare(a.createdAt || '')
+        );
+      treasuryMovementsRef.current = nextMovs;
+      setTreasuryMovements(nextMovs);
+      try {
+        safeSetStorageItem(STORAGE_KEYS.TREASURY_MOVEMENTS, JSON.stringify(nextMovs));
+      } catch {}
+      syncTreasuryMovementToFirestore(updatedMovement)
+        .then(() => pendingSyncTreasuryMovementIdsRef.current.delete(updatedMovement!.id))
+        .catch(() => {});
+    }
+
+    // 4. Reconcile linked Personal Owner Loan credit movement & personal account balance
+    const linkedPersonalMov =
+      (oldPayment.personalMovementId
+        ? treasuryMovementsRef.current.find((m) => m.id === oldPayment.personalMovementId)
+        : undefined) ||
+      (matchedMov
+        ? treasuryMovementsRef.current.find(
+            (m) =>
+              m.isPersonalMovement &&
+              m.personalMovementKind === 'COBRO_DEUDA_NEGOCIO' &&
+              m.linkedMovementId === matchedMov.id
+          )
+        : undefined);
+    if (linkedPersonalMov) {
+      const pAcc = treasuryAccountsRef.current.find(
+        (a) => a.id === linkedPersonalMov.accountId && a.isPersonalAccount
+      );
+      if (pAcc) {
+        const oldPRefund =
+          pAcc.currency === 'BS' ? linkedPersonalMov.amountBs : linkedPersonalMov.amountUSD;
+        applyAccountDelta(
+          pAcc,
+          -linkedPersonalMov.amountUSD,
+          linkedPersonalMov.bcvRate || newRate,
+          -oldPRefund
+        );
+        const freshPAcc = treasuryAccountsRef.current.find((a) => a.id === pAcc.id) || pAcc;
+        const newPDelta = freshPAcc.currency === 'BS' ? newAmountBs : newAmountUSD;
+        applyAccountDelta(freshPAcc, newAmountUSD, newRate, newPDelta);
+      }
+      const nextPersonalMov: TreasuryMovement = {
+        ...linkedPersonalMov,
+        date: newDate,
+        amountUSD: newAmountUSD,
+        bcvRate: newRate,
+        amountBs: newAmountBs,
+        reference: updates.reference?.trim() || undefined,
+        counterpartyAccountId: updatedAccount.id,
+        counterpartyAccountName: updatedAccount.name,
+        notes: updates.notes?.trim() || `Pagado desde ${updatedAccount.name}`,
+        updatedAt: now,
+      };
+      pendingSyncTreasuryMovementIdsRef.current.add(nextPersonalMov.id);
+      const withPMov = treasuryMovementsRef.current
+        .map((m) => (m.id === nextPersonalMov.id ? nextPersonalMov : m))
+        .sort(
+          (a, b) =>
+            (b.date || b.createdAt || '').localeCompare(a.date || a.createdAt || '') ||
+            (b.createdAt || '').localeCompare(a.createdAt || '')
+        );
+      treasuryMovementsRef.current = withPMov;
+      setTreasuryMovements(withPMov);
+      try {
+        safeSetStorageItem(STORAGE_KEYS.TREASURY_MOVEMENTS, JSON.stringify(withPMov));
+      } catch {}
+      syncTreasuryMovementToFirestore(nextPersonalMov)
+        .then(() => pendingSyncTreasuryMovementIdsRef.current.delete(nextPersonalMov.id))
+        .catch(() => {});
+    }
+
+    // 5. Reconcile linked BusinessExpense copy if it exists
+    const linkedExpense =
+      (oldPayment.expenseId
+        ? expensesRef.current.find((ex) => ex.id === oldPayment.expenseId)
+        : undefined) ||
+      (matchedMov
+        ? expensesRef.current.find((ex) => ex.treasuryMovementId === matchedMov.id)
+        : undefined);
+    if (linkedExpense) {
+      const mapped = mapAccountToExpensePayment(updatedAccount);
+      const updatedExp: BusinessExpense = {
+        ...linkedExpense,
+        date: newDate,
+        description: descriptionText,
+        amountUSD: newAmountUSD,
+        amountBs: newAmountBs,
+        bcvRate: newRate,
+        paymentCurrencyType: mapped.currencyType,
+        paymentMethod: mapped.method,
+        reference: updates.reference?.trim() || undefined,
+        notes: updates.notes?.trim() || undefined,
+        treasuryAccountId: updatedAccount.id,
+        treasuryAccountName: updatedAccount.name,
+        updatedAt: now,
+      };
+      pendingSyncExpenseIdsRef.current.add(updatedExp.id);
+      const nextExps = expensesRef.current.map((ex) => (ex.id === updatedExp.id ? updatedExp : ex));
+      expensesRef.current = nextExps;
+      setExpenses(nextExps);
+      try {
+        safeSetStorageItem(STORAGE_KEYS.EXPENSES, JSON.stringify(nextExps));
+      } catch {}
+      syncExpenseToFirestore(updatedExp)
+        .then(() => pendingSyncExpenseIdsRef.current.delete(updatedExp.id))
+        .catch(() => {});
+    }
+
+    // 6. Update payment record, debt balance, and affected installments
+    const updatedPayment: DebtPaymentRecord = {
+      ...oldPayment,
+      date: newDate,
+      amountUSD: newAmountUSD,
+      amountBs: newAmountBs,
+      bcvRate: newRate,
+      inputCurrency: effectiveCurrency,
+      accountId: updatedAccount.id,
+      accountName: updatedAccount.name,
+      reference: updates.reference?.trim() || undefined,
+      notes: updates.notes?.trim() || undefined,
+      installmentId: matchedInstallment?.id,
+      installmentNumber: matchedInstallment?.number,
+    };
+
+    const nextPayments = (debt.payments || []).map((p) =>
+      p.id === paymentId ? updatedPayment : p
+    );
+    const nextPaidUSD =
+      Math.round(
+        Math.max(0, (Number(debt.paidAmountUSD) || 0) - (Number(oldPayment.amountUSD) || 0) + newAmountUSD) *
+          100
+      ) / 100;
+    const nextRemainingUSD =
+      Math.round(Math.max(0, (Number(debt.totalAmountUSD) || 0) - nextPaidUSD) * 100) / 100;
+
+    const touchedInstIds = new Set<string>();
+    if (oldPayment.installmentId) touchedInstIds.add(oldPayment.installmentId);
+    if (matchedInstallment?.id) touchedInstIds.add(matchedInstallment.id);
+    const nextPlan = recomputeDebtInstallmentsFromPayments(
+      debt.paymentPlan,
+      nextPayments,
+      touchedInstIds,
+      now
+    );
+
+    const updatedDebt = updateTreasuryDebt(debt.id, {
+      paidAmountUSD: nextPaidUSD,
+      remainingAmountUSD: nextRemainingUSD,
+      paymentPlan: nextPlan,
+      payments: nextPayments,
+      status:
+        nextRemainingUSD <= 0.009
+          ? 'PAGADA'
+          : nextPlan && nextPlan.installments.length > 0
+            ? 'EN_PLAN'
+            : 'ACTIVA',
+    });
+
+    sendTelegramNotificationInBackground(
+      settingsRef.current,
+      buildTelegramDebtPaymentMessage(
+        {
+          title: 'Abono de Deuda Editado',
+          payerName: debt.creditor || debt.title,
+          documentRef: debt.debtNumber,
+          amountUSD: newAmountUSD,
+          amountBs: newAmountBs,
+          bcvRate: newRate,
+          paymentMethod: updatedAccount.name,
+          reference: updates.reference,
+          remainingUSD: nextRemainingUSD,
+          registeredBy: currentUser?.name,
+          note: updates.notes,
+        },
+        settingsRef.current
+      )
+    );
+
+    return {
+      debt: updatedDebt || debt,
+      payment: updatedPayment,
+      movement: updatedMovement,
+      account: updatedAccount,
+    };
+  };
+
+  const deleteDebtPayment: AppContextType['deleteDebtPayment'] = (debtId, paymentId) => {
+    const debt = treasuryDebtsRef.current.find((d) => d.id === debtId);
+    if (!debt) return null;
+    const oldPayment = (debt.payments || []).find((p) => p.id === paymentId);
+    if (!oldPayment) return null;
+
+    const now = new Date().toISOString();
+    const safeRate = oldPayment.bcvRate || settingsRef.current.bcvRate || 1;
+
+    // 1. Refund old Treasury account
+    const oldAccount = treasuryAccountsRef.current.find((a) => a.id === oldPayment.accountId);
+    if (oldAccount) {
+      const oldNativeRefund =
+        oldAccount.currency === 'BS'
+          ? Number(oldPayment.amountBs) || Math.round(oldPayment.amountUSD * safeRate * 100) / 100
+          : Number(oldPayment.amountUSD) || 0;
+      applyAccountDelta(oldAccount, Number(oldPayment.amountUSD) || 0, safeRate, oldNativeRefund);
+    }
+
+    // 2. Remove linked TreasuryMovement
+    const matchedMov =
+      (oldPayment.treasuryMovementId
+        ? treasuryMovementsRef.current.find((m) => m.id === oldPayment.treasuryMovementId)
+        : undefined) ||
+      treasuryMovementsRef.current.find(
+        (m) =>
+          m.debtId === debt.id &&
+          !m.isPersonalMovement &&
+          m.date === oldPayment.date &&
+          Math.abs((Number(m.amountUSD) || 0) - (Number(oldPayment.amountUSD) || 0)) < 0.02
+      );
+    const movIdsToDelete: string[] = [];
+    if (matchedMov) movIdsToDelete.push(matchedMov.id);
+
+    // 3. Reverse & remove linked Personal Owner Loan credit movement if any
+    const linkedPersonalMov =
+      (oldPayment.personalMovementId
+        ? treasuryMovementsRef.current.find((m) => m.id === oldPayment.personalMovementId)
+        : undefined) ||
+      (matchedMov
+        ? treasuryMovementsRef.current.find(
+            (m) =>
+              m.isPersonalMovement &&
+              m.personalMovementKind === 'COBRO_DEUDA_NEGOCIO' &&
+              m.linkedMovementId === matchedMov.id
+          )
+        : undefined);
+    if (linkedPersonalMov) {
+      const pAcc = treasuryAccountsRef.current.find(
+        (a) => a.id === linkedPersonalMov.accountId && a.isPersonalAccount
+      );
+      if (pAcc) {
+        const oldPRefund =
+          pAcc.currency === 'BS' ? linkedPersonalMov.amountBs : linkedPersonalMov.amountUSD;
+        applyAccountDelta(
+          pAcc,
+          -linkedPersonalMov.amountUSD,
+          linkedPersonalMov.bcvRate || safeRate,
+          -oldPRefund
+        );
+      }
+      movIdsToDelete.push(linkedPersonalMov.id);
+    }
+
+    if (movIdsToDelete.length > 0) {
+      const delSet = new Set(movIdsToDelete);
+      recordDeleted('treasuryMovements', movIdsToDelete);
+      movIdsToDelete.forEach((id) => removeTreasuryMovementFromFirestore(id).catch(() => {}));
+      const nextMovs = treasuryMovementsRef.current.filter((m) => !delSet.has(m.id));
+      treasuryMovementsRef.current = nextMovs;
+      setTreasuryMovements(nextMovs);
+      try {
+        safeSetStorageItem(STORAGE_KEYS.TREASURY_MOVEMENTS, JSON.stringify(nextMovs));
+      } catch {}
+    }
+
+    // 4. Remove linked BusinessExpense copy if any
+    const linkedExpense =
+      (oldPayment.expenseId
+        ? expensesRef.current.find((ex) => ex.id === oldPayment.expenseId)
+        : undefined) ||
+      (matchedMov
+        ? expensesRef.current.find((ex) => ex.treasuryMovementId === matchedMov.id)
+        : undefined);
+    if (linkedExpense) {
+      recordDeleted('expenses', [linkedExpense.id]);
+      removeExpenseFromFirestore(linkedExpense.id).catch(() => {});
+      const nextExps = expensesRef.current.filter((ex) => ex.id !== linkedExpense.id);
+      expensesRef.current = nextExps;
+      setExpenses(nextExps);
+      try {
+        safeSetStorageItem(STORAGE_KEYS.EXPENSES, JSON.stringify(nextExps));
+      } catch {}
+    }
+
+    // 5. Update debt balance, payments list, and affected installment
+    const nextPayments = (debt.payments || []).filter((p) => p.id !== paymentId);
+    const nextPaidUSD =
+      Math.round(Math.max(0, (Number(debt.paidAmountUSD) || 0) - (Number(oldPayment.amountUSD) || 0)) * 100) /
+      100;
+    const nextRemainingUSD =
+      Math.round(Math.max(0, (Number(debt.totalAmountUSD) || 0) - nextPaidUSD) * 100) / 100;
+
+    const touchedInstIds = new Set<string>();
+    if (oldPayment.installmentId) touchedInstIds.add(oldPayment.installmentId);
+    const nextPlan = recomputeDebtInstallmentsFromPayments(
+      debt.paymentPlan,
+      nextPayments,
+      touchedInstIds,
+      now
+    );
+
+    return updateTreasuryDebt(debt.id, {
+      paidAmountUSD: nextPaidUSD,
+      remainingAmountUSD: nextRemainingUSD,
+      paymentPlan: nextPlan,
+      payments: nextPayments,
+      status:
+        nextRemainingUSD <= 0.009
+          ? 'PAGADA'
+          : nextPlan && nextPlan.installments.length > 0
+            ? 'EN_PLAN'
+            : 'ACTIVA',
+    });
   };
 
   // =========================================================================
@@ -26332,6 +26831,8 @@ const DEMO_ONLINE_ORDER_IDS = new Set(['ord-onl-1', 'ord-onl-2']);
         deleteTreasuryDebt,
         saveDebtPaymentPlan,
         recordDebtPayment,
+        updateDebtPayment,
+        deleteDebtPayment,
         scheduleDebtInstallmentToCommitments,
         totalPendingDebtsUSD,
         totalPendingDebtsBs,
